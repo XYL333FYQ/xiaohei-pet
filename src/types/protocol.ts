@@ -107,6 +107,10 @@ export interface FormChangedEvent {
   humanoid_variant: HumanoidVariant;
 }
 
+export interface BossToggleEvent {
+  hidden: boolean;
+}
+
 export interface PetRigAdapter {
   readonly kind: 'cat' | 'humanoid';
   readonly root: THREE.Group;

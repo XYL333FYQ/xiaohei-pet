@@ -3,9 +3,12 @@ import {
   adjustSystemVolume,
   getSettings,
   isTauriRuntime,
+  onBossToggle,
   onCursorGlobal,
   onFormChanged,
+  onOpenSettings,
   onSystemState,
+  saveSettings,
   setForm,
   updateHitboxes,
   type UnlistenFn,
@@ -20,6 +23,13 @@ import {
   unprojectNdcToZ0,
 } from './scene/petFSM';
 import { createFlatSceneLights } from './scene/toonMaterial';
+import {
+  SettingsModal,
+  areHitboxesEqual,
+  buildHitboxes,
+  computeEffectiveHidden,
+  computeEffectivePetScale,
+} from './ui/SettingsModal';
 import type {
   ActiveForm,
   AppSettings,
@@ -88,7 +98,7 @@ async function bootstrap(): Promise<void> {
   const renderer = new THREE.WebGLRenderer({
     alpha: true,
     antialias: true,
-    powerPreference: 'high-performance',
+    powerPreference: 'low-power',
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setClearColor(0x000000, 0);
@@ -146,6 +156,21 @@ async function bootstrap(): Promise<void> {
   let currentSpeech = false;
   let stage0OrbitMode = !inTauri;
   let stage0GridBackdrop = false;
+  let documentHidden = document.hidden;
+  let bossHidden = false;
+  let fullscreenActive = false;
+  let cornerMiniActive = false;
+  let lastReportedHitboxes: HitboxRect[] | null = null;
+  let lastSyncedRedDot = false;
+  let settingsModal: SettingsModal | null = null;
+
+  const isEffectivelyHidden = (): boolean =>
+    computeEffectiveHidden({
+      documentHidden,
+      bossHidden,
+      fullscreenActive,
+      fullscreenMode: currentSettings.fullscreen_mode,
+    });
 
   const boneController = new BoneController();
   const formCoordinator = new FormCoordinator({
@@ -161,15 +186,9 @@ async function bootstrap(): Promise<void> {
           boneController.setTargetPose({ eye: currentEye });
         }
       }
-      if (!petFSM.isRedDotMode()) {
-        redDotEl.style.display = 'none';
-        if (redDotBtn) {
-          redDotBtn.textContent = '红点逗猫: 关';
-          redDotBtn.style.background = '#262b36';
-        }
-      }
+      syncRedDotUi();
       syncPetStageTransform();
-      refreshPetHitbox(true);
+      refreshHitboxes(inTauri, performance.now(), true);
     },
   });
 
@@ -283,6 +302,8 @@ async function bootstrap(): Promise<void> {
       const btn = makeBtn(label, () => {
         petFSM.notifyActivity();
         if (form === 'cat') {
+          currentSettings = { ...currentSettings, form_mode: 'cat_only' };
+          settingsModal?.updateSettings(currentSettings);
           void setForm('cat_only', currentSettings.humanoid_variant);
           void formCoordinator.setSettings(
             'cat_only',
@@ -291,7 +312,12 @@ async function bootstrap(): Promise<void> {
           );
         } else {
           const variant = form === 'humanoid_white' ? 'white' : 'black';
-          currentSettings = { ...currentSettings, humanoid_variant: variant };
+          currentSettings = {
+            ...currentSettings,
+            form_mode: 'humanoid_only',
+            humanoid_variant: variant,
+          };
+          settingsModal?.updateSettings(currentSettings);
           void setForm('humanoid_only', variant);
           void formCoordinator.setSettings(
             'humanoid_only',
@@ -355,21 +381,7 @@ async function bootstrap(): Promise<void> {
     });
 
     redDotBtn = makeBtn('红点逗猫: 关', () => {
-      const next = !petFSM.isRedDotMode();
-      petFSM.setRedDotMode(next, window.innerWidth * 0.72, window.innerHeight * 0.84);
-      const active = petFSM.isRedDotMode();
-      redDotEl.style.display = active ? 'block' : 'none';
-      if (active) {
-        const target = petFSM.getRedDotTarget();
-        if (target) {
-          redDotEl.style.left = `${target.x}px`;
-          redDotEl.style.top = `${target.y}px`;
-        }
-      }
-      if (redDotBtn) {
-        redDotBtn.textContent = active ? '红点逗猫: 开' : '红点逗猫: 关';
-        redDotBtn.style.background = active ? '#b33a3a' : '#262b36';
-      }
+      toggleRedDotMode();
     });
 
     heixiuBtn = makeBtn('黑咻: 0', () => {
@@ -417,6 +429,10 @@ async function bootstrap(): Promise<void> {
       petFSM.setPosition(window.innerWidth * 0.5, window.innerHeight * 0.86);
     });
 
+    const settingsBtn = makeBtn('设置', () => {
+      settingsModal?.toggle();
+    });
+
     statsEl = document.createElement('span');
     statsEl.style.cssText =
       'padding:4px 8px;border-radius:6px;background:rgba(0,0,0,0.35);color:#9be7c4;font-variant-numeric:tabular-nums;';
@@ -433,13 +449,68 @@ async function bootstrap(): Promise<void> {
       interactionBtn,
       backdropBtn,
       resetViewBtn,
+      settingsBtn,
       statsEl
     );
     document.body.appendChild(toolbarEl);
     syncFormButtons('cat');
   }
 
-  // Cached screen hitbox (updated at <=15Hz or on form/resize) for O(1) pointer hit tests & Tauri IPC
+  const syncRedDotUi = (): void => {
+    const active = petFSM.isRedDotMode();
+    lastSyncedRedDot = active;
+    redDotEl.style.display = active && !isEffectivelyHidden() ? 'block' : 'none';
+    if (active) {
+      const target = petFSM.getRedDotTarget();
+      if (target) {
+        redDotEl.style.left = `${target.x}px`;
+        redDotEl.style.top = `${target.y}px`;
+      }
+    }
+    if (redDotBtn) {
+      redDotBtn.textContent = active ? '红点逗猫: 开' : '红点逗猫: 关';
+      redDotBtn.style.background = active ? '#b33a3a' : '#262b36';
+    }
+    settingsModal?.setRedDotActive(active);
+  };
+
+  const toggleRedDotMode = (requested?: boolean): void => {
+    const next = requested ?? !petFSM.isRedDotMode();
+    petFSM.setRedDotMode(next, window.innerWidth * 0.72, window.innerHeight * 0.84);
+    syncRedDotUi();
+  };
+
+  let saveSettingsTimer: number | null = null;
+  let pendingSettingsPatch: Partial<AppSettings> | null = null;
+
+  const flushPendingSettingsSave = (): void => {
+    if (saveSettingsTimer !== null) {
+      window.clearTimeout(saveSettingsTimer);
+      saveSettingsTimer = null;
+    }
+    if (pendingSettingsPatch) {
+      const patch = pendingSettingsPatch;
+      pendingSettingsPatch = null;
+      void saveSettings(patch).catch((err) => {
+        console.error('Failed to save settings:', err);
+      });
+    }
+  };
+
+  const scheduleSettingsSave = (patch: Partial<AppSettings>): void => {
+    pendingSettingsPatch = {
+      ...(pendingSettingsPatch ?? {}),
+      ...patch,
+    };
+    if (saveSettingsTimer !== null) {
+      window.clearTimeout(saveSettingsTimer);
+    }
+    saveSettingsTimer = window.setTimeout(() => {
+      flushPendingSettingsSave();
+    }, 120);
+  };
+
+  // Cached screen hitbox (updated at <=15Hz or on discrete layout changes) for O(1) hit tests & Tauri IPC
   let cachedPetHitbox: HitboxRect = { id: 'pet', x: 0, y: 0, w: 0, h: 0 };
   let lastHitboxReportMs = 0;
 
@@ -451,24 +522,103 @@ async function bootstrap(): Promise<void> {
     y >= cachedPetHitbox.y &&
     y <= cachedPetHitbox.y + cachedPetHitbox.h;
 
-  const refreshPetHitbox = (reportTauri = false, nowMs = performance.now()): void => {
+  const refreshHitboxes = (
+    reportTauri = false,
+    nowMs = performance.now(),
+    forceReport = false
+  ): void => {
+    const hidden = isEffectivelyHidden();
     const adapter = formCoordinator.getAdapter();
-    if (!adapter) {
+    if (hidden || !adapter) {
       cachedPetHitbox = { id: 'pet', x: 0, y: 0, w: 0, h: 0 };
-      return;
+    } else {
+      cachedPetHitbox = projectScreenHitbox(
+        adapter.root,
+        camera,
+        window.innerWidth,
+        window.innerHeight,
+        'pet'
+      );
     }
-    cachedPetHitbox = projectScreenHitbox(
-      adapter.root,
-      camera,
-      window.innerWidth,
-      window.innerHeight,
-      'pet'
-    );
+    const modalHitbox = hidden ? null : (settingsModal?.getHitboxRect() ?? null);
+    const nextBoxes = hidden ? [] : buildHitboxes(cachedPetHitbox, modalHitbox);
     lastHitboxReportMs = nowMs;
-    if (reportTauri && inTauri) {
-      void updateHitboxes([cachedPetHitbox]);
+
+    if (
+      reportTauri &&
+      inTauri &&
+      (forceReport || !areHitboxesEqual(lastReportedHitboxes, nextBoxes))
+    ) {
+      lastReportedHitboxes = nextBoxes;
+      void updateHitboxes(nextBoxes);
     }
   };
+
+  settingsModal = new SettingsModal({
+    container,
+    initialSettings: currentSettings,
+    initialRedDotActive: petFSM.isRedDotMode(),
+    onSettingsChange: (next) => {
+      const prev = currentSettings;
+      currentSettings = { ...next };
+
+      const formChanged =
+        prev.form_mode !== next.form_mode ||
+        prev.humanoid_variant !== next.humanoid_variant;
+      const delayChanged = prev.auto_return_delay_sec !== next.auto_return_delay_sec;
+      const fullscreenChanged = prev.fullscreen_mode !== next.fullscreen_mode;
+      const scaleChanged = Math.abs(prev.pet_scale - next.pet_scale) > 1e-4;
+
+      if (formChanged) {
+        void setForm(next.form_mode, next.humanoid_variant).catch((err) => {
+          console.error('Failed to set form:', err);
+        });
+      }
+      if (formChanged || delayChanged) {
+        void formCoordinator.setSettings(
+          next.form_mode,
+          next.humanoid_variant,
+          next.auto_return_delay_sec
+        );
+      }
+
+      if (delayChanged || fullscreenChanged) {
+        if (saveSettingsTimer !== null) {
+          window.clearTimeout(saveSettingsTimer);
+          saveSettingsTimer = null;
+        }
+        pendingSettingsPatch = null;
+        void saveSettings({
+          auto_return_delay_sec: next.auto_return_delay_sec,
+          fullscreen_mode: next.fullscreen_mode,
+          pet_scale: next.pet_scale,
+        }).catch((err) => {
+          console.error('Failed to save settings:', err);
+        });
+      } else if (scaleChanged) {
+        scheduleSettingsSave({ pet_scale: next.pet_scale });
+      }
+
+      if (fullscreenChanged) {
+        syncVisibilityAndFullscreen();
+      } else if (scaleChanged) {
+        syncPetStageTransform();
+        refreshHitboxes(inTauri, performance.now(), false);
+      }
+    },
+    onToggleRedDot: (nextActive) => {
+      toggleRedDotMode(nextActive);
+    },
+    onOpenChange: (isOpen) => {
+      if (!isOpen) {
+        flushPendingSettingsSave();
+      }
+      refreshHitboxes(inTauri, performance.now(), true);
+    },
+    onHitboxChange: () => {
+      refreshHitboxes(inTauri, performance.now(), false);
+    },
+  });
 
   // Pointer & wheel interaction handling
   const headRubDetector = new HeadRubDetector();
@@ -573,6 +723,24 @@ async function bootstrap(): Promise<void> {
   );
 
   renderer.domElement.addEventListener(
+    'contextmenu',
+    (evt) => {
+      if (inTauri) {
+        evt.preventDefault();
+        if (isPointInCachedHitbox(evt.clientX, evt.clientY)) {
+          settingsModal?.open();
+        }
+        return;
+      }
+      if (!stage0OrbitMode && isPointInCachedHitbox(evt.clientX, evt.clientY)) {
+        evt.preventDefault();
+        settingsModal?.open();
+      }
+    },
+    { signal: ac.signal }
+  );
+
+  renderer.domElement.addEventListener(
     'wheel',
     (evt) => {
       evt.preventDefault();
@@ -584,7 +752,7 @@ async function bootstrap(): Promise<void> {
           6.0
         );
         applyCameraOrbit();
-      } else {
+      } else if (evt.deltaY !== 0 && isPointInCachedHitbox(evt.clientX, evt.clientY)) {
         const steps = evt.deltaY < 0 ? 1 : -1;
         void adjustSystemVolume(steps);
       }
@@ -620,7 +788,11 @@ async function bootstrap(): Promise<void> {
 
   const syncPetStageTransform = (): void => {
     const adapter = formCoordinator.getAdapter();
-    const scaleFactor = THREE.MathUtils.clamp(currentSettings.pet_scale || 1, 0.5, 2.5);
+    const scaleFactor = computeEffectivePetScale(
+      currentSettings.pet_scale || 1,
+      fullscreenActive,
+      currentSettings.fullscreen_mode
+    );
     const bounce = petFSM.getBounceScale();
     const tilt = petFSM.getDragTilt();
     const yaw = petFSM.getFacingYaw();
@@ -648,8 +820,8 @@ async function bootstrap(): Promise<void> {
       scaleFactor
     );
 
-    if (adapter && !petFSM.isRedDotMode() && redDotEl.style.display !== 'none') {
-      redDotEl.style.display = 'none';
+    if (adapter && petFSM.isRedDotMode() !== lastSyncedRedDot) {
+      syncRedDotUi();
     }
   };
 
@@ -706,7 +878,7 @@ async function bootstrap(): Promise<void> {
     renderer.render(scene, camera);
 
     if (nowMs - lastHitboxReportMs >= 66) {
-      refreshPetHitbox(inTauri, nowMs);
+      refreshHitboxes(inTauri, nowMs);
     }
 
     fpsFrameCount += 1;
@@ -729,18 +901,54 @@ async function bootstrap(): Promise<void> {
     if (disposed) {
       return;
     }
+    const changed = petFSM.getIsHidden() !== hidden;
     petFSM.setHidden(hidden);
     renderer.domElement.style.visibility = hidden ? 'hidden' : 'visible';
     if (hidden) {
+      redDotEl.style.display = 'none';
+      if (settingsModal?.isOpen()) {
+        settingsModal.close();
+      }
       stopRenderLoop();
+      refreshHitboxes(inTauri, performance.now(), changed);
     } else {
+      syncRedDotUi();
       lastRenderMs = null;
       scheduleNextFrame();
+      refreshHitboxes(inTauri, performance.now(), changed);
     }
   };
 
+  const syncVisibilityAndFullscreen = (): void => {
+    const hidden = isEffectivelyHidden();
+    const wantCornerMini =
+      !hidden &&
+      fullscreenActive &&
+      currentSettings.fullscreen_mode === 'corner_mini';
+
+    if (wantCornerMini && !cornerMiniActive) {
+      cornerMiniActive = true;
+      petFSM.setPosition(
+        Math.max(60, window.innerWidth - 96),
+        Math.max(60, window.innerHeight - 32)
+      );
+    } else if (!wantCornerMini && cornerMiniActive) {
+      cornerMiniActive = false;
+      const safeX = Math.min(
+        Math.max(140, petFSM.getPosition().x),
+        Math.max(140, window.innerWidth - 140)
+      );
+      petFSM.setPosition(safeX);
+    }
+
+    syncPetStageTransform();
+    updateVisibilityState(hidden);
+  };
+
   teardownRuntime = (): void => {
+    flushPendingSettingsSave();
     stopRenderLoop();
+    settingsModal?.dispose();
     petFSM.dispose();
     formCoordinator.dispose();
     heixiu.dispose();
@@ -753,7 +961,8 @@ async function bootstrap(): Promise<void> {
   document.addEventListener(
     'visibilitychange',
     () => {
-      updateVisibilityState(document.hidden);
+      documentHidden = document.hidden;
+      syncVisibilityAndFullscreen();
     },
     { signal: ac.signal }
   );
@@ -767,8 +976,11 @@ async function bootstrap(): Promise<void> {
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       petFSM.setViewportSize(w, h);
+      if (cornerMiniActive) {
+        petFSM.setPosition(Math.max(60, w - 96), Math.max(60, h - 32));
+      }
       syncPetStageTransform();
-      refreshPetHitbox(true);
+      refreshHitboxes(true);
     },
     { signal: ac.signal }
   );
@@ -788,43 +1000,83 @@ async function bootstrap(): Promise<void> {
   await Promise.all([
     registerListener(
       onCursorGlobal((evt) => {
-        petFSM.setCursorPosition(evt.x, evt.y);
+        if (isEffectivelyHidden()) {
+          return;
+        }
+        if (petFSM.isRedDotMode()) {
+          petFSM.updateRedDotTarget(evt.x, evt.y);
+          redDotEl.style.left = `${evt.x}px`;
+          redDotEl.style.top = `${evt.y}px`;
+        } else {
+          petFSM.setCursorPosition(evt.x, evt.y);
+        }
       })
     ),
     registerListener(
       onSystemState((evt) => {
-        if (evt.is_fullscreen) {
-          if (currentSettings.fullscreen_mode === 'hide') {
-            updateVisibilityState(true);
-          } else if (currentSettings.fullscreen_mode === 'corner_mini') {
-            updateVisibilityState(false);
-            petFSM.setPosition(window.innerWidth - 96, window.innerHeight - 32);
-          } else {
-            updateVisibilityState(false);
-          }
-        } else if (petFSM.getIsHidden() && !document.hidden) {
-          updateVisibilityState(false);
+        const nextFullscreen = Boolean(evt.is_fullscreen);
+        if (nextFullscreen !== fullscreenActive) {
+          fullscreenActive = nextFullscreen;
+          syncVisibilityAndFullscreen();
         }
       })
     ),
     registerListener(
       onFormChanged((evt) => {
+        const changed =
+          currentSettings.form_mode !== evt.form_mode ||
+          currentSettings.humanoid_variant !== evt.humanoid_variant;
         currentSettings = {
           ...currentSettings,
           form_mode: evt.form_mode,
           humanoid_variant: evt.humanoid_variant,
         };
-        void formCoordinator.setSettings(
-          evt.form_mode,
-          evt.humanoid_variant,
-          currentSettings.auto_return_delay_sec
-        );
+        settingsModal?.updateSettings(currentSettings);
+        if (changed) {
+          void formCoordinator.setSettings(
+            evt.form_mode,
+            evt.humanoid_variant,
+            currentSettings.auto_return_delay_sec
+          );
+        }
+      })
+    ),
+    registerListener(
+      onOpenSettings(() => {
+        if (inTauri) {
+          bossHidden = false;
+          documentHidden = false;
+        }
+        if (!(fullscreenActive && currentSettings.fullscreen_mode === 'hide')) {
+          syncVisibilityAndFullscreen();
+          settingsModal?.open();
+        }
+      })
+    ),
+    registerListener(
+      onBossToggle((evt) => {
+        const wasBossHidden = bossHidden;
+        bossHidden = Boolean(evt.hidden);
+        if (!bossHidden && inTauri) {
+          documentHidden = false;
+        }
+        syncVisibilityAndFullscreen();
+        if (wasBossHidden && !bossHidden && !isEffectivelyHidden()) {
+          petFSM.notifyActivity();
+          if (!heixiu.isTransitionActive()) {
+            void heixiu.playPortalTransition(() => undefined);
+          }
+        }
       })
     ),
   ]);
 
   if (disposed) {
     return;
+  }
+
+  if (isEffectivelyHidden()) {
+    updateVisibilityState(true);
   }
 
   // Start render loop before mounting initial rig so Heixiu portal transition ticks smoothly

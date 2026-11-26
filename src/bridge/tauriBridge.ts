@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AppSettings,
+  BossToggleEvent,
   CursorGlobalEvent,
   FormChangedEvent,
   FormMode,
@@ -53,6 +54,7 @@ export async function saveSettings(
     await getSettings().catch(() => undefined);
   }
 
+  const prev = browserSettings;
   const merged: AppSettings = {
     ...browserSettings,
     ...settings,
@@ -64,7 +66,12 @@ export async function saveSettings(
     return { ...merged };
   }
 
-  await invoke<void>('cmd_save_settings', { settings: merged });
+  try {
+    await invoke<void>('cmd_save_settings', { settings: merged });
+  } catch (err) {
+    browserSettings = prev;
+    throw err;
+  }
   tauriSettingsHydrated = true;
   return { ...merged };
 }
@@ -78,6 +85,7 @@ export async function setForm(
     await getSettings().catch(() => undefined);
   }
 
+  const prev = browserSettings;
   const resolvedVariant = humanoidVariant ?? browserSettings.humanoid_variant;
   browserSettings = {
     ...browserSettings,
@@ -100,10 +108,16 @@ export async function setForm(
     return { ...browserSettings };
   }
 
-  const updated = await invoke<AppSettings>('cmd_set_form', {
-    form_mode: formMode,
-    humanoid_variant: resolvedVariant,
-  });
+  let updated: AppSettings;
+  try {
+    updated = await invoke<AppSettings>('cmd_set_form', {
+      form_mode: formMode,
+      humanoid_variant: resolvedVariant,
+    });
+  } catch (err) {
+    browserSettings = prev;
+    throw err;
+  }
   browserSettings = { ...DEFAULT_APP_SETTINGS, ...updated };
   tauriSettingsHydrated = true;
   return { ...browserSettings };
@@ -162,6 +176,33 @@ export async function onFormChanged(
     };
   }
   return listen<FormChangedEvent>('evt_form_changed', (evt) => {
+    browserSettings = {
+      ...browserSettings,
+      form_mode: evt.payload.form_mode,
+      humanoid_variant: evt.payload.humanoid_variant,
+    };
+    handler(evt.payload);
+  });
+}
+
+export async function onOpenSettings(
+  handler: () => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<void>('evt_open_settings', () => {
+    handler();
+  });
+}
+
+export async function onBossToggle(
+  handler: (event: BossToggleEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<BossToggleEvent>('evt_boss_toggle', (evt) => {
     handler(evt.payload);
   });
 }
