@@ -27,8 +27,8 @@
 
 ### 2.1 技术选型
 - **桌面壳与系统层**：Tauri v2 (Rust) + `windows` crate (Win32 API / SMTC / 电池 / 全局鼠标) + `rusqlite` (本地存储)
-- **前端与 3D 渲染**：TypeScript + Vite + `three` (Three.js) + 轻量原生 DOM/CSS 或 Preact/React（避免重型 UI 库）
-- **模型格式**：标准 `glTF 2.0 (.glb)`，存放于 `public/models/xiaohei.glb`（需内置几何体兜底程序化占位模型，确保在 `.glb` 未放入前工程仍可直接运行调试）
+- **前端与 3D 渲染**：TypeScript + Vite + `three` (Three.js) + `@pixiv/three-vrm` + 轻量原生 DOM/CSS 或 Preact/React（避免重型 UI 库）
+- **模型格式**：标准 `glTF 2.0 (.glb)` 与 `VRM 0.x (.vrm)`，存放于 `public/models/xiaohei-cat.glb`、`public/models/xiaohei-black.vrm`、`public/models/xiaohei-white.vrm`（需内置几何体兜底程序化占位模型，确保在模型未放入前工程仍可直接运行调试）
 
 ### 2.2 仓库目录规范
 ```text
@@ -36,13 +36,19 @@ xiaohei-pet/
 ├─ SPEC.md                         # 本规格书
 ├─ public/
 │  └─ models/
-│     └─ xiaohei.glb               # 罗小黑 3D 模型（带骨骼）
+│     ├─ xiaohei-cat.glb           # 猫形态运行时 3D 模型（带骨骼，瘦身目标 1~3 MB）
+│     ├─ xiaohei-black.vrm         # 黑发长大人形态 3D 模型（VRM 0.x，贴图压缩版）
+│     └─ xiaohei-white.vrm         # 白发长大人形态 3D 模型（VRM 0.x，贴图压缩版）
 ├─ src/
 │  ├─ types/
 │  │  └─ protocol.ts               # 前后端 IPC 事件与 AI 动作 JSON 唯一类型定义
 │  ├─ scene/
 │  │  ├─ toonMaterial.ts           # 三渲二无光纯色材质 + 背面法线外扩描边 Shader
-│  │  ├─ modelLoader.ts            # .glb 加载、骨骼映射表 & 缺失模型占位兜底
+│  │  ├─ modelLoader.ts            # .glb / .vrm 加载、字节解析、骨骼映射 & 缺失模型占位兜底
+│  │  ├─ rigAdapter.ts             # 双形态统一骨骼/表情适配器接口与规范化控制层
+│  │  ├─ catRig.ts                 # 猫形态（.glb 40 骨 + faceOverlay）适配器实现
+│  │  ├─ vrmRig.ts                 # 长大人形态（.vrm 113 骨 + Blink/A + SpringBone）适配器实现
+│  │  ├─ formCoordinator.ts        # 双形态流转、预拉取字节、先卸后载与显存回收协调器
 │  │  ├─ boneController.ts         # 双层骨骼混合器（Base 动画 + 程序化阻尼覆盖 + 安全限位）
 │  │  ├─ faceOverlay.ts            # 眼眶动态 2D 表情层（追鼠标瞳孔、眯眼、星星眼、蚊香眼）
 │  │  ├─ heixiuEffect.ts           # 黑咻分身粒子、头顶状态牌与空间传送门特效
@@ -111,6 +117,10 @@ export interface PetActionPayload {
 | Rust -> Frontend | `evt_active_window_rect` | `{ title: string; x: number; y: number; width: number } \| null` | 前台普通窗口顶栏坐标（供小黑跳上窗口坐着） |
 | Rust -> Frontend | `evt_crush_approval` | `{ request_id: string; tool_name: string; target_path: string; summary: string }` | Crush 写/删文件挂起审批请求 |
 | Frontend -> Rust | `cmd_resolve_approval` | `{ request_id: string; approved: boolean }` | 用户点击“准了/不行”回传给 Hook 桥 |
+| Frontend -> Rust | `cmd_get_settings` | `void` | 读取 SQLite 持久化设置（含 `form_mode`、`humanoid_variant`、`auto_return_delay_sec` 等） |
+| Frontend -> Rust | `cmd_save_settings` | `PetSettings`（含 `form_mode?: 'auto' \| 'cat_only' \| 'humanoid_only'`、`humanoid_variant?: 'black' \| 'white'`、`auto_return_delay_sec?: number` 等） | 保存并持久化用户配置到 SQLite |
+| Frontend -> Rust | `cmd_set_form` | `{ form_mode: 'auto' \| 'cat_only' \| 'humanoid_only'; humanoid_variant?: 'black' \| 'white' }` | 手动或通过托盘切换形态模式与人形态发色 |
+| Rust -> Frontend | `evt_form_changed` | `{ form_mode: 'auto' \| 'cat_only' \| 'humanoid_only'; humanoid_variant: 'black' \| 'white' }` | 托盘或后端触发形态/发色切换后广播给前端 |
 
 ---
 
@@ -123,7 +133,7 @@ export interface PetActionPayload {
 2. **骨骼安全限位器（`boneController.ts`）**：
    - 所有外部（包括大模型 JSON）传入的骨骼角度，在应用前**必须经过 `MathUtils.clamp` 硬限位**，并通过二阶弹簧阻尼（Spring Damping）逐帧逼近目标值，严禁直接赋值突变。
 3. **未导入 `.glb` 时的兜底**：
-   - 若 `public/models/xiaohei.glb` 加载 404，自动生成一个由胶囊体+双耳锥体+链式尾节组成的临时三渲二黑猫骨架，保证工程随时可编译运行、交互可测。
+   - 若 `public/models/xiaohei-cat.glb` 加载 404，自动生成一个由胶囊体+双耳锥体+链式尾节组成的临时三渲二黑猫骨架，保证工程随时可编译运行、交互可测；人形态 `.vrm` 保留原生 `VRM/MToon` 材质并在加载失败时维持/回退猫形态。
 
 ### 4.2 Windows 动态鼠标穿透与 DPI 对齐（`src-tauri/src/win_platform.rs`）
 1. **DPI 换算铁律**：Win32 `GetCursorPos` 返回的是物理像素坐标，必须除以主显示器 `scale_factor` 转换为与前端 CSS 一致的逻辑像素后再与 `hitboxes` 碰撞检测。
@@ -145,11 +155,12 @@ AI 必须按以下顺序逐阶段交付，**当前阶段未通过验收前，严
 ### 阶段 1（M1）：透明桌面壳 + 三渲二罗小黑物理原型
 - **交付内容**：
   1. Tauri v2 全屏透明置顶窗口 + 动态鼠标穿透 + 系统托盘 + 老板键（`Alt+H` 一键钻空间门隐身）+ 全屏策略设置。
-  2. Three.js 渲染器 + 三渲二材质描边 + `.glb` 加载器（含内置占位骨架）+ 动态表情眼部层。
-  3. 完整物理交互：鼠标眼神/转头追踪、头顶抚摸眯眼、连戳炸毛、拖拽拎起重力摆动与落回任务栏回弹、推至屏幕边缘扒框偷看、红点逗猫、滚轮悬停调系统音量。
+  2. Three.js 渲染器 + 三渲二材质描边 + 多形态加载器（`xiaohei-cat.glb` / `xiaohei-black.vrm` / `xiaohei-white.vrm`，含猫占位骨架与先卸后载切换协调）+ 动态表情眼部层。
+  3. 完整物理交互：猫形态实现鼠标眼神/转头追踪、头顶抚摸眯眼、连戳炸毛、拖拽拎起重力摆动与落回任务栏回弹、推至屏幕边缘扒框偷看、红点逗猫、滚轮悬停调系统音量；人形态实现自然站立/坐姿、呼吸眨眼、耳尾微动、追鼠标、摸头闭眼笑、戳击反应、拖拽回弹与滚轮调音量，其中双足 `walk` 位移由黑咻空间传送门短距瞬移替代（扒框偷看与追红点专属于猫形态）。
 - **验收标准（DoD）**：
-  - 125% / 150% DPI 缩放下，鼠标划过宠物 100% 可交互，划出轮廓外立即点穿操作底层窗口。
-  - 挂机 30 分钟内存稳定在 `220MB` 以内，空闲降帧正常，无内存泄漏。
+  - 125% / 150% DPI 缩放下，鼠标划过宠物（含猫形态与人形态）100% 可交互，划出轮廓外立即点穿操作底层窗口。
+  - M1 阶段 `'auto'` 默认维持猫形态待机，人形态通过**设置面板或系统托盘快捷切换**直接验收（不提前引入 M2 对话气泡与快捷键）。
+  - 日常猫形态挂机 30 分钟内存稳定在 `220MB` 以内，空闲降帧正常；人形态切回猫形态后彻底释放 VRM 显存，无内存泄漏。
 
 ### 阶段 2（M2）：系统感知 + DeepSeek 快脑与自由动作联动
 - **交付内容**：
