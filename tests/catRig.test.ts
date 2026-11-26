@@ -150,6 +150,71 @@ describe('CatFaceOverlay', () => {
   });
 });
 
+function createMinimalWalkGlbWithUnkeyedEar(): ArrayBuffer {
+  // Minimal valid GLB with root -> spine_02 -> head -> ear.L and a Walking clip
+  // that ONLY animates spine_02, leaving head and ear.L un-keyed.
+  const times = new Float32Array([0, 0.5]);
+  const rots = new Float32Array([0, 0, 0, 1, 0, 0.1, 0, Math.sqrt(1 - 0.01)]);
+  const bin = new Uint8Array(times.byteLength + rots.byteLength);
+  bin.set(new Uint8Array(times.buffer), 0);
+  bin.set(new Uint8Array(rots.buffer), times.byteLength);
+  const binPad = (4 - (bin.byteLength % 4)) % 4;
+  const binPaddedLen = bin.byteLength + binPad;
+
+  const gltf = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [
+      { name: 'spine_02', children: [1] },
+      { name: 'head', children: [2], translation: [0, 0.2, 0] },
+      { name: 'ear.L', translation: [0.1, 0.1, 0] },
+    ],
+    buffers: [{ byteLength: binPaddedLen }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: times.byteLength },
+      { buffer: 0, byteOffset: times.byteLength, byteLength: rots.byteLength },
+    ],
+    accessors: [
+      {
+        bufferView: 0,
+        componentType: 5126,
+        count: 2,
+        type: 'SCALAR',
+        min: [0],
+        max: [0.5],
+      },
+      { bufferView: 1, componentType: 5126, count: 2, type: 'VEC4' },
+    ],
+    animations: [
+      {
+        name: 'Walking',
+        channels: [{ sampler: 0, target: { node: 0, path: 'rotation' } }],
+        samplers: [{ input: 0, interpolation: 'LINEAR', output: 1 }],
+      },
+    ],
+  };
+
+  const jsonRaw = new TextEncoder().encode(JSON.stringify(gltf));
+  const jsonPad = (4 - (jsonRaw.byteLength % 4)) % 4;
+  const jsonLen = jsonRaw.byteLength + jsonPad;
+  const totalLen = 12 + 8 + jsonLen + 8 + binPaddedLen;
+  const out = new Uint8Array(totalLen);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, 0x46546c67, true); // glTF
+  view.setUint32(4, 2, true);
+  view.setUint32(8, totalLen, true);
+  view.setUint32(12, jsonLen, true);
+  view.setUint32(16, 0x4e4f534a, true); // JSON
+  out.set(jsonRaw, 20);
+  out.fill(0x20, 20 + jsonRaw.byteLength, 20 + jsonLen);
+  const binHeader = 20 + jsonLen;
+  view.setUint32(binHeader, binPaddedLen, true);
+  view.setUint32(binHeader + 4, 0x004e4942, true); // BIN
+  out.set(bin, binHeader + 8);
+  return out.buffer;
+}
+
 describe('loadCatRig', () => {
   it('builds procedural fallback cat rig when buffer is undefined, grounded at y=0 with targetHeight', async () => {
     const adapter = await loadCatRig(undefined, { targetHeight: 0.45 });
@@ -284,21 +349,72 @@ describe('loadCatRig', () => {
     const restEarL = earL!.quaternion.clone();
 
     adapter.setBaseAnim('walk');
-    adapter.update(0.15);
     adapter.applyPose(
       createPose({
         ears: 'airplane_angry',
         eye: 'star',
         head_yaw: 20,
+        head_pitch: -15,
+        spine_arch: 0.5,
+        tail_speed: 2.0,
       })
     );
-    expect(earL!.quaternion.angleTo(restEarL)).toBeGreaterThan(0.1);
+
+    const earAngles: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      adapter.update(1 / 60);
+      earAngles.push(earL!.quaternion.angleTo(restEarL));
+    }
+    expect(earAngles[0]).toBeGreaterThan(0.1);
+    // Ear angle must remain bounded across 30 walk ticks (no unbounded accumulation)
+    for (const angle of earAngles) {
+      expect(angle).toBeLessThan(1.4);
+    }
 
     // Switching back to idle + neutral pose restores rest ear orientation
     adapter.setBaseAnim('idle');
     adapter.applyPose(createPose());
     adapter.update(0.016);
     expect(earL!.quaternion.angleTo(restEarL)).toBeLessThan(1e-3);
+
+    adapter.dispose();
+  });
+
+  it('does not accumulate pose offsets on un-keyed tracked bones across multi-frame walk updates', async () => {
+    const glbBuffer = createMinimalWalkGlbWithUnkeyedEar();
+    const adapter = await loadCatRig(glbBuffer);
+
+    const earL = adapter.root.getObjectByName('earL')!;
+    const head = adapter.root.getObjectByName('head')!;
+    expect(earL).toBeDefined();
+    expect(head).toBeDefined();
+
+    const restEarL = earL.quaternion.clone();
+    const restHead = head.quaternion.clone();
+
+    adapter.setBaseAnim('walk');
+    adapter.applyPose(
+      createPose({
+        ears: 'airplane_angry',
+        head_yaw: 25,
+        head_pitch: -15,
+        head_roll: 10,
+      })
+    );
+
+    adapter.update(1 / 60);
+    const earAngleTick1 = earL.quaternion.angleTo(restEarL);
+    const headAngleTick1 = head.quaternion.angleTo(restHead);
+    expect(earAngleTick1).toBeGreaterThan(0.1);
+    expect(headAngleTick1).toBeGreaterThan(0.1);
+
+    for (let i = 0; i < 29; i++) {
+      adapter.update(1 / 60);
+    }
+
+    // Un-keyed ear.L and head must hold the exact same offset after 30 walk frames
+    expect(earL.quaternion.angleTo(restEarL)).toBeCloseTo(earAngleTick1, 5);
+    expect(head.quaternion.angleTo(restHead)).toBeCloseTo(headAngleTick1, 5);
 
     adapter.dispose();
   });

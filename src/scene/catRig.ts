@@ -353,6 +353,12 @@ function createCatRigAdapter(built: BuiltCatModel, targetHeight: number): PetRig
     modelRoot.quaternion.copy(restModelQuat);
 
     if (currentAnim === 'walk' && mixer && walkAction) {
+      for (const bone of trackedBones) {
+        const rest = restQuaternions.get(bone);
+        if (rest) {
+          bone.quaternion.copy(rest);
+        }
+      }
       walkAction.enabled = true;
       walkAction.play();
       mixer.update(safeDt);
