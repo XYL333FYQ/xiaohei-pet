@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { collectMaterialTextures } from './rigAdapter';
 
 export interface CatToonShadingOptions {
   bodyColor?: number;
@@ -152,24 +153,38 @@ export function applyCatToonShading(
     outlineMesh.renderOrder = mesh.renderOrder;
 
     mesh.userData.hasToonOutline = true;
+    // Attach directly as a child of `mesh` with identity local transform so visibility,
+    // transforms, SkinnedMesh world matrix, and tree disposal stay scoped to `mesh`.
+    mesh.add(outlineMesh);
+  }
 
-    if (mesh.parent) {
-      outlineMesh.position.copy(mesh.position);
-      outlineMesh.quaternion.copy(mesh.quaternion);
-      outlineMesh.scale.copy(mesh.scale);
-      outlineMesh.matrixAutoUpdate = mesh.matrixAutoUpdate;
-      if (!mesh.matrixAutoUpdate) {
-        outlineMesh.matrix.copy(mesh.matrix);
+  const retainedTextures = new Set<THREE.Texture>();
+  root.traverse((obj) => {
+    if ('material' in obj) {
+      const mat = (obj as { material?: unknown }).material;
+      if (Array.isArray(mat)) {
+        for (const item of mat) {
+          if (item instanceof THREE.Material) {
+            collectMaterialTextures(item, retainedTextures);
+          }
+        }
+      } else if (mat instanceof THREE.Material) {
+        collectMaterialTextures(mat, retainedTextures);
       }
-      mesh.parent.add(outlineMesh);
-    } else {
-      mesh.add(outlineMesh);
+    }
+  });
+
+  const replacedTextures = new Set<THREE.Texture>();
+  for (const [oldMat, newMat] of convertedMaterials) {
+    if (oldMat !== newMat) {
+      collectMaterialTextures(oldMat, replacedTextures);
+      oldMat.dispose();
     }
   }
 
-  for (const [oldMat, newMat] of convertedMaterials) {
-    if (oldMat !== newMat) {
-      oldMat.dispose();
+  for (const texture of replacedTextures) {
+    if (!retainedTextures.has(texture)) {
+      texture.dispose();
     }
   }
 }

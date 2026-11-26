@@ -56,7 +56,10 @@ export function normalizeAndGroundObject(
   return scale;
 }
 
-function collectMaterialTextures(
+/**
+ * Collects all THREE.Texture instances referenced by a material's properties or ShaderMaterial uniforms.
+ */
+export function collectMaterialTextures(
   material: THREE.Material,
   textures: Set<THREE.Texture>
 ): void {

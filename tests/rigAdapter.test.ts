@@ -170,6 +170,83 @@ describe('applyCatToonShading & createFlatSceneLights', () => {
     expect(outlineSkinned.skeleton).toBe(skinned.skeleton);
   });
 
+  it('disposes orphaned textures on material replacement while keeping retained textures', () => {
+    const mapTex = createMockTexture('albedo');
+    const normalTex = createMockTexture('normal');
+    const roughTex = createMockTexture('roughness');
+    const emissiveTex = createMockTexture('emissive');
+
+    const mapSpy = vi.spyOn(mapTex, 'dispose');
+    const normalSpy = vi.spyOn(normalTex, 'dispose');
+    const roughSpy = vi.spyOn(roughTex, 'dispose');
+    const emissiveSpy = vi.spyOn(emissiveTex, 'dispose');
+
+    // Case 1: preserveMap = false disposes all replaced PBR textures
+    const flatGroup = new THREE.Group();
+    const flatMat = new THREE.MeshStandardMaterial({
+      map: mapTex,
+      normalMap: normalTex,
+      roughnessMap: roughTex,
+    });
+    const flatMatSpy = vi.spyOn(flatMat, 'dispose');
+    flatGroup.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), flatMat));
+
+    applyCatToonShading(flatGroup);
+
+    expect(flatMatSpy).toHaveBeenCalledTimes(1);
+    expect(mapSpy).toHaveBeenCalledTimes(1);
+    expect(normalSpy).toHaveBeenCalledTimes(1);
+    expect(roughSpy).toHaveBeenCalledTimes(1);
+
+    // Case 2: preserveMap = true retains `map` and disposes unretained auxiliary textures
+    const keptMap = createMockTexture('kept-albedo');
+    const keptMapSpy = vi.spyOn(keptMap, 'dispose');
+    const preservedGroup = new THREE.Group();
+    const preservedMat = new THREE.MeshStandardMaterial({
+      map: keptMap,
+      emissiveMap: emissiveTex,
+    });
+    preservedGroup.add(
+      new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), preservedMat)
+    );
+
+    applyCatToonShading(preservedGroup, { preserveMap: true });
+
+    expect(keptMapSpy).not.toHaveBeenCalled();
+    expect(emissiveSpy).toHaveBeenCalledTimes(1);
+
+    disposeObject3DTree(preservedGroup);
+    expect(keptMapSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches outline directly as a child of mesh so root scoping and transforms stay synchronized', () => {
+    const outerScene = new THREE.Scene();
+    const mesh: THREE.Mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: 0x333333 })
+    );
+    outerScene.add(mesh);
+
+    // Scope shading directly to `mesh` even though it already has a parent Scene
+    applyCatToonShading(mesh);
+
+    expect(outerScene.children).toEqual([mesh]);
+    expect(mesh.children).toHaveLength(1);
+    const outline = mesh.children[0] as THREE.Mesh;
+    expect(outline.userData.isToonOutline).toBe(true);
+
+    // Transforming `mesh` propagates to `outline` world matrix
+    mesh.position.set(1.5, 0.25, -0.5);
+    mesh.rotation.set(0, Math.PI / 4, 0);
+    mesh.scale.set(2, 2, 2);
+    mesh.updateMatrixWorld(true);
+    expect(outline.matrixWorld.elements).toEqual(mesh.matrixWorld.elements);
+
+    // Disposing `mesh` captures both base material and outline material
+    const counts = disposeObject3DTree(mesh);
+    expect(counts).toEqual({ geometries: 1, materials: 2, textures: 0 });
+  });
+
   it('creates a flat lighting group with lights', () => {
     const lights = createFlatSceneLights();
     expect(lights).toBeInstanceOf(THREE.Group);
