@@ -21,6 +21,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 };
 
 let browserSettings: AppSettings = { ...DEFAULT_APP_SETTINGS };
+let tauriSettingsHydrated = false;
 const browserFormListeners = new Set<(event: FormChangedEvent) => void>();
 
 /**
@@ -38,24 +39,33 @@ export async function getSettings(): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     return { ...browserSettings };
   }
-  return invoke<AppSettings>('cmd_get_settings');
+  const loaded = await invoke<AppSettings>('cmd_get_settings');
+  browserSettings = { ...DEFAULT_APP_SETTINGS, ...loaded };
+  tauriSettingsHydrated = true;
+  return { ...browserSettings };
 }
 
 export async function saveSettings(
   settings: Partial<AppSettings>
 ): Promise<AppSettings> {
+  const inTauri = isTauriRuntime();
+  if (inTauri && !tauriSettingsHydrated) {
+    await getSettings().catch(() => undefined);
+  }
+
   const merged: AppSettings = {
     ...browserSettings,
     ...settings,
   };
   browserSettings = merged;
 
-  if (!isTauriRuntime()) {
+  if (!inTauri) {
     console.info('[tauriBridge:browser] saveSettings', merged);
     return { ...merged };
   }
 
   await invoke<void>('cmd_save_settings', { settings: merged });
+  tauriSettingsHydrated = true;
   return { ...merged };
 }
 
@@ -63,6 +73,11 @@ export async function setForm(
   formMode: FormMode,
   humanoidVariant?: HumanoidVariant
 ): Promise<AppSettings> {
+  const inTauri = isTauriRuntime();
+  if (inTauri && !tauriSettingsHydrated) {
+    await getSettings().catch(() => undefined);
+  }
+
   const resolvedVariant = humanoidVariant ?? browserSettings.humanoid_variant;
   browserSettings = {
     ...browserSettings,
@@ -70,7 +85,7 @@ export async function setForm(
     humanoid_variant: resolvedVariant,
   };
 
-  if (!isTauriRuntime()) {
+  if (!inTauri) {
     console.info('[tauriBridge:browser] setForm', {
       form_mode: formMode,
       humanoid_variant: resolvedVariant,
@@ -89,8 +104,9 @@ export async function setForm(
     form_mode: formMode,
     humanoid_variant: resolvedVariant,
   });
-  browserSettings = { ...updated };
-  return updated;
+  browserSettings = { ...DEFAULT_APP_SETTINGS, ...updated };
+  tauriSettingsHydrated = true;
+  return { ...browserSettings };
 }
 
 export async function updateHitboxes(boxes: HitboxRect[]): Promise<void> {

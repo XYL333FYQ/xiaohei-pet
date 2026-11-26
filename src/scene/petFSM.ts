@@ -149,6 +149,88 @@ export function projectScreenHitbox(
 }
 
 /**
+ * Unprojects screen NDC coordinates onto the world `z = 0` plane along the camera ray.
+ */
+export function unprojectNdcToZ0(
+  ndcX: number,
+  ndcY: number,
+  camera: THREE.Camera,
+  target = new THREE.Vector3()
+): THREE.Vector3 {
+  camera.updateMatrixWorld();
+  const origin = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+  const point = new THREE.Vector3(ndcX, ndcY, 0.5).unproject(camera);
+  const dir = point.sub(origin);
+  if (Math.abs(dir.z) < 1e-6) {
+    return target.set(point.x, point.y, 0);
+  }
+  const t = -origin.z / dir.z;
+  return target.copy(origin).addScaledVector(dir, t).setZ(0);
+}
+
+/**
+ * Accumulates smooth horizontal pointer motion within the pet's upper head region
+ * and detects back-and-forth rubbing gestures (>= 2 direction reversals & >= 24px).
+ */
+export class HeadRubDetector {
+  private lastDir: -1 | 0 | 1 = 0;
+  private reversals = 0;
+  private accumDist = 0;
+  private lastTriggerMs = Number.NEGATIVE_INFINITY;
+
+  reset(): void {
+    this.lastDir = 0;
+    this.reversals = 0;
+    this.accumDist = 0;
+  }
+
+  update(
+    x: number,
+    y: number,
+    dx: number,
+    hitbox: HitboxRect,
+    nowMs = performance.now()
+  ): boolean {
+    const inHeadZone =
+      hitbox.w > 0 &&
+      hitbox.h > 0 &&
+      x >= hitbox.x &&
+      x <= hitbox.x + hitbox.w &&
+      y >= hitbox.y &&
+      y <= hitbox.y + hitbox.h * 0.42;
+
+    if (!inHeadZone) {
+      this.reset();
+      return false;
+    }
+
+    if (!Number.isFinite(dx) || Math.abs(dx) <= 0.5) {
+      return false;
+    }
+
+    this.accumDist += Math.abs(dx);
+    const dir: -1 | 1 = dx > 0 ? 1 : -1;
+    if (this.lastDir !== 0 && dir !== this.lastDir) {
+      this.reversals += 1;
+    }
+    this.lastDir = dir;
+
+    if (
+      this.reversals >= 2 &&
+      this.accumDist >= 24 &&
+      nowMs - this.lastTriggerMs >= 350
+    ) {
+      this.reversals = 0;
+      this.accumDist = 0;
+      this.lastTriggerMs = nowMs;
+      return true;
+    }
+
+    return false;
+  }
+}
+
+/**
  * Pure Three.js-compatible interaction state machine & priority arbiter:
  * dragging > petting / startled > red_dot / peek_edge > ai_action > patrol / idle.
  * Enforces dt <= 0.1s clamping across all subsystems (including unhide recovery).
@@ -182,6 +264,8 @@ export class PetFSM {
   private patrolDirection = 1;
 
   private dragTilt = 0;
+  private dragOffsetX = 0;
+  private dragOffsetY = 0;
   private fallVelY = 0;
   private isFalling = false;
   private squashTimer = 0;
@@ -455,8 +539,11 @@ export class PetFSM {
     this.squashTimer = 0;
     this.dragTilt = 0;
 
-    this.screenX = clampFinite(screenX, 0, this.viewportWidth, this.screenX);
-    this.screenY = clampFinite(screenY, 0, this.viewportHeight, this.screenY);
+    // Preserve grab offset from initial pointer anchor so clicking/picking up never teleports the pet.
+    const safePointerX = clampFinite(screenX, 0, this.viewportWidth, this.screenX);
+    const safePointerY = clampFinite(screenY, 0, this.viewportHeight, this.screenY);
+    this.dragOffsetX = this.screenX - safePointerX;
+    this.dragOffsetY = this.screenY - safePointerY;
 
     this.setBaseAnimSafe('idle');
     this.formCoordinator.getAdapter()?.setSpeechActive(false);
@@ -476,8 +563,30 @@ export class PetFSM {
 
     const safeDt =
       Number.isFinite(dt) && dt > 0 ? Math.min(dt, MAX_FRAME_DT) : 1 / 60;
-    const nextX = clampFinite(screenX, 0, this.viewportWidth, this.screenX);
-    const nextY = clampFinite(screenY, 0, this.viewportHeight, this.screenY);
+    const safePointerX = clampFinite(
+      screenX,
+      0,
+      this.viewportWidth,
+      this.screenX - this.dragOffsetX
+    );
+    const safePointerY = clampFinite(
+      screenY,
+      0,
+      this.viewportHeight,
+      this.screenY - this.dragOffsetY
+    );
+    const nextX = clampFinite(
+      safePointerX + this.dragOffsetX,
+      0,
+      this.viewportWidth,
+      this.screenX
+    );
+    const nextY = clampFinite(
+      safePointerY + this.dragOffsetY,
+      0,
+      this.viewportHeight,
+      this.screenY
+    );
     const vx = (nextX - this.screenX) / safeDt;
 
     this.screenX = nextX;
@@ -501,6 +610,8 @@ export class PetFSM {
     }
     this.idleSec = 0;
     this.dragTilt = 0;
+    this.dragOffsetX = 0;
+    this.dragOffsetY = 0;
 
     const edge = this.detectEdgeSide(this.screenX);
     if (edge !== null) {

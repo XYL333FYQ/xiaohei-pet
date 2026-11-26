@@ -8,11 +8,17 @@ import {
   onSystemState,
   setForm,
   updateHitboxes,
+  type UnlistenFn,
 } from './bridge/tauriBridge';
 import { BoneController } from './scene/boneController';
 import { FormCoordinator } from './scene/formCoordinator';
 import { HeixiuEffect } from './scene/heixiuEffect';
-import { PetFSM, projectScreenHitbox } from './scene/petFSM';
+import {
+  HeadRubDetector,
+  PetFSM,
+  projectScreenHitbox,
+  unprojectNdcToZ0,
+} from './scene/petFSM';
 import { createFlatSceneLights } from './scene/toonMaterial';
 import type {
   ActiveForm,
@@ -51,6 +57,30 @@ interface OrbitState {
 async function bootstrap(): Promise<void> {
   const container = document.getElementById('app') ?? document.body;
   const inTauri = isTauriRuntime();
+  const ac = new AbortController();
+  const unlistenFns: UnlistenFn[] = [];
+  let disposed = false;
+  let teardownRuntime: (() => void) | null = null;
+  const triggerDispose = (): void => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    ac.abort();
+    while (unlistenFns.length > 0) {
+      const unlisten = unlistenFns.pop();
+      try {
+        unlisten?.();
+      } catch {
+        // ignore unlisten failure during teardown
+      }
+    }
+    teardownRuntime?.();
+  };
+
+  window.addEventListener('pagehide', triggerDispose, { once: true, signal: ac.signal });
+  window.addEventListener('beforeunload', triggerDispose, { once: true, signal: ac.signal });
+  (import.meta as { hot?: { dispose(cb: () => void): void } }).hot?.dispose(triggerDispose);
 
   document.documentElement.style.background = inTauri ? 'transparent' : '#2c303a';
   document.body.style.background = inTauri ? 'transparent' : '#2c303a';
@@ -105,6 +135,13 @@ async function bootstrap(): Promise<void> {
   petStage.add(heixiu.group);
 
   let currentSettings: AppSettings = await getSettings();
+  if (disposed) {
+    heixiu.dispose();
+    renderer.dispose();
+    renderer.domElement.remove();
+    return;
+  }
+
   let currentEye: EyeStyleType = 'normal';
   let currentSpeech = false;
   let stage0OrbitMode = !inTauri;
@@ -131,9 +168,8 @@ async function bootstrap(): Promise<void> {
           redDotBtn.style.background = '#262b36';
         }
       }
-      if (inTauri) {
-        reportHitboxesNow();
-      }
+      syncPetStageTransform();
+      refreshPetHitbox(true);
     },
   });
 
@@ -232,7 +268,7 @@ async function bootstrap(): Promise<void> {
         'font: inherit',
         'transition: background 120ms ease',
       ].join(';');
-      btn.addEventListener('click', onClick);
+      btn.addEventListener('click', onClick, { signal: ac.signal });
       return btn;
     };
 
@@ -278,11 +314,15 @@ async function bootstrap(): Promise<void> {
       opt.textContent = `动作: ${anim}`;
       animSelect.appendChild(opt);
     }
-    animSelect.addEventListener('change', () => {
-      petFSM.notifyActivity();
-      const anim = animSelect.value as BaseAnimType;
-      petFSM.setManualBaseAnim(anim);
-    });
+    animSelect.addEventListener(
+      'change',
+      () => {
+        petFSM.notifyActivity();
+        const anim = animSelect.value as BaseAnimType;
+        petFSM.setManualBaseAnim(anim);
+      },
+      { signal: ac.signal }
+    );
 
     const eyeSelect = document.createElement('select');
     eyeSelect.title = '眼部表情';
@@ -294,11 +334,15 @@ async function bootstrap(): Promise<void> {
       opt.textContent = `表情: ${eye}`;
       eyeSelect.appendChild(opt);
     }
-    eyeSelect.addEventListener('change', () => {
-      petFSM.notifyActivity();
-      currentEye = eyeSelect.value as EyeStyleType;
-      boneController.setTargetPose({ eye: currentEye });
-    });
+    eyeSelect.addEventListener(
+      'change',
+      () => {
+        petFSM.notifyActivity();
+        currentEye = eyeSelect.value as EyeStyleType;
+        boneController.setTargetPose({ eye: currentEye });
+      },
+      { signal: ac.signal }
+    );
 
     speechBtn = makeBtn('说话口型: 关', () => {
       petFSM.notifyActivity();
@@ -395,135 +439,138 @@ async function bootstrap(): Promise<void> {
     syncFormButtons('cat');
   }
 
-  // Hitbox reporting (for Tauri DPI click-through)
+  // Cached screen hitbox (updated at <=15Hz or on form/resize) for O(1) pointer hit tests & Tauri IPC
+  let cachedPetHitbox: HitboxRect = { id: 'pet', x: 0, y: 0, w: 0, h: 0 };
   let lastHitboxReportMs = 0;
-  const reportHitboxesNow = (): void => {
+
+  const isPointInCachedHitbox = (x: number, y: number): boolean =>
+    cachedPetHitbox.w > 0 &&
+    cachedPetHitbox.h > 0 &&
+    x >= cachedPetHitbox.x &&
+    x <= cachedPetHitbox.x + cachedPetHitbox.w &&
+    y >= cachedPetHitbox.y &&
+    y <= cachedPetHitbox.y + cachedPetHitbox.h;
+
+  const refreshPetHitbox = (reportTauri = false, nowMs = performance.now()): void => {
     const adapter = formCoordinator.getAdapter();
     if (!adapter) {
+      cachedPetHitbox = { id: 'pet', x: 0, y: 0, w: 0, h: 0 };
       return;
     }
-    const boxes: HitboxRect[] = [
-      projectScreenHitbox(
-        adapter.root,
-        camera,
-        window.innerWidth,
-        window.innerHeight,
-        'pet'
-      ),
-    ];
-    void updateHitboxes(boxes);
+    cachedPetHitbox = projectScreenHitbox(
+      adapter.root,
+      camera,
+      window.innerWidth,
+      window.innerHeight,
+      'pet'
+    );
+    lastHitboxReportMs = nowMs;
+    if (reportTauri && inTauri) {
+      void updateHitboxes([cachedPetHitbox]);
+    }
   };
 
   // Pointer & wheel interaction handling
+  const headRubDetector = new HeadRubDetector();
   let pointerDown = false;
   let pointerMoved = false;
+  let pointerOnPet = false;
+  let dragStarted = false;
   let pointerStartX = 0;
   let pointerStartY = 0;
   let lastPointerX = 0;
   let lastPointerY = 0;
   let lastPointerTime = performance.now();
-  let lastHeadRubX = 0;
-  let lastHeadRubDist = 0;
 
-  renderer.domElement.addEventListener('pointerdown', (evt) => {
-    pointerDown = true;
-    pointerMoved = false;
-    pointerStartX = evt.clientX;
-    pointerStartY = evt.clientY;
-    lastPointerX = evt.clientX;
-    lastPointerY = evt.clientY;
-    lastPointerTime = performance.now();
+  renderer.domElement.addEventListener(
+    'pointerdown',
+    (evt) => {
+      pointerDown = true;
+      pointerMoved = false;
+      dragStarted = false;
+      pointerOnPet = isPointInCachedHitbox(evt.clientX, evt.clientY);
+      pointerStartX = evt.clientX;
+      pointerStartY = evt.clientY;
+      lastPointerX = evt.clientX;
+      lastPointerY = evt.clientY;
+      lastPointerTime = performance.now();
+    },
+    { signal: ac.signal }
+  );
 
-    if (inTauri || !stage0OrbitMode) {
-      petFSM.startDrag(evt.clientX, evt.clientY);
-    }
-  });
+  window.addEventListener(
+    'pointermove',
+    (evt) => {
+      const now = performance.now();
+      const dt = Math.max(0.001, (now - lastPointerTime) / 1000);
+      const dx = evt.clientX - lastPointerX;
+      const dy = evt.clientY - lastPointerY;
+      lastPointerX = evt.clientX;
+      lastPointerY = evt.clientY;
+      lastPointerTime = now;
 
-  window.addEventListener('pointermove', (evt) => {
-    const now = performance.now();
-    const dt = Math.max(0.001, (now - lastPointerTime) / 1000);
-    const dx = evt.clientX - lastPointerX;
-    const dy = evt.clientY - lastPointerY;
-    lastPointerX = evt.clientX;
-    lastPointerY = evt.clientY;
-    lastPointerTime = now;
-
-    if (petFSM.isRedDotMode()) {
-      petFSM.updateRedDotTarget(evt.clientX, evt.clientY);
-      redDotEl.style.left = `${evt.clientX}px`;
-      redDotEl.style.top = `${evt.clientY}px`;
-    }
-
-    if (pointerDown) {
-      const totalMove = Math.hypot(
-        evt.clientX - pointerStartX,
-        evt.clientY - pointerStartY
-      );
-      if (totalMove > 4) {
-        pointerMoved = true;
+      if (petFSM.isRedDotMode()) {
+        petFSM.updateRedDotTarget(evt.clientX, evt.clientY);
+        redDotEl.style.left = `${evt.clientX}px`;
+        redDotEl.style.top = `${evt.clientY}px`;
       }
 
-      if (!inTauri && stage0OrbitMode && evt.buttons === 1) {
-        orbit.azimuth -= dx * 0.008;
-        orbit.polar = THREE.MathUtils.clamp(orbit.polar - dy * 0.006, 0.35, 2.55);
-        applyCameraOrbit();
-        petFSM.notifyActivity();
-        return;
-      }
+      if (pointerDown) {
+        const totalMove = Math.hypot(
+          evt.clientX - pointerStartX,
+          evt.clientY - pointerStartY
+        );
+        if (totalMove > 4) {
+          pointerMoved = true;
+        }
 
-      if (petFSM.getState() === 'dragging') {
-        petFSM.dragMove(evt.clientX, evt.clientY, dt);
-        return;
-      }
-    }
+        if (!inTauri && stage0OrbitMode && evt.buttons === 1) {
+          orbit.azimuth -= dx * 0.008;
+          orbit.polar = THREE.MathUtils.clamp(orbit.polar - dy * 0.006, 0.35, 2.55);
+          applyCameraOrbit();
+          petFSM.notifyActivity();
+          return;
+        }
 
-    petFSM.setCursorPosition(evt.clientX, evt.clientY);
-
-    // Detect continuous horizontal rubbing over upper pet region to trigger petting
-    const adapter = formCoordinator.getAdapter();
-    if (adapter && !pointerDown) {
-      const box = projectScreenHitbox(
-        adapter.root,
-        camera,
-        window.innerWidth,
-        window.innerHeight
-      );
-      const inHeadZone =
-        box.w > 0 &&
-        evt.clientX >= box.x &&
-        evt.clientX <= box.x + box.w &&
-        evt.clientY >= box.y &&
-        evt.clientY <= box.y + box.h * 0.42;
-
-      if (inHeadZone) {
-        if (Math.sign(dx) !== Math.sign(lastHeadRubX) && Math.abs(dx) > 1) {
-          lastHeadRubDist += Math.abs(dx);
-          if (lastHeadRubDist >= 24) {
-            petFSM.onPetHead();
-            lastHeadRubDist = 0;
+        if ((inTauri || !stage0OrbitMode) && pointerOnPet) {
+          if (!dragStarted && totalMove > 4) {
+            dragStarted = true;
+            petFSM.startDrag(pointerStartX, pointerStartY);
+          }
+          if (dragStarted) {
+            petFSM.dragMove(evt.clientX, evt.clientY, dt);
           }
         }
-        lastHeadRubX = dx;
-      } else {
-        lastHeadRubDist = 0;
+        return;
       }
-    }
-  });
 
-  window.addEventListener('pointerup', () => {
-    if (!pointerDown) {
-      return;
-    }
-    pointerDown = false;
+      petFSM.setCursorPosition(evt.clientX, evt.clientY);
 
-    if (petFSM.getState() === 'dragging') {
-      petFSM.endDrag();
-    }
+      if (headRubDetector.update(evt.clientX, evt.clientY, dx, cachedPetHitbox, now)) {
+        petFSM.onPetHead();
+      }
+    },
+    { signal: ac.signal }
+  );
 
-    if (!pointerMoved) {
-      petFSM.onClick();
-    }
-  });
+  window.addEventListener(
+    'pointerup',
+    () => {
+      if (!pointerDown) {
+        return;
+      }
+      pointerDown = false;
+
+      if (dragStarted) {
+        dragStarted = false;
+        petFSM.endDrag();
+      } else if (!pointerMoved && pointerOnPet) {
+        petFSM.onClick();
+      }
+      pointerOnPet = false;
+    },
+    { signal: ac.signal }
+  );
 
   renderer.domElement.addEventListener(
     'wheel',
@@ -542,10 +589,35 @@ async function bootstrap(): Promise<void> {
         void adjustSystemVolume(steps);
       }
     },
-    { passive: false }
+    { passive: false, signal: ac.signal }
   );
 
-  // Sync Stage position & bounce transform from PetFSM to petStage
+  // Sync stage world position via exact camera ray unprojection + bounce transform
+  const stageWorldPos = new THREE.Vector3();
+  const stageDragPlane = new THREE.Plane();
+  const stageRay = new THREE.Ray();
+  const stageCamDir = new THREE.Vector3();
+  const stageOrigin = new THREE.Vector3();
+  const stageHitPoint = new THREE.Vector3();
+  const stageAnchorPoint = new THREE.Vector3();
+  const stageUnprojOrigin = new THREE.Vector3();
+  const stageUnprojTip = new THREE.Vector3();
+
+  const intersectCameraOriginPlane = (
+    ndcX: number,
+    ndcY: number,
+    out: THREE.Vector3
+  ): THREE.Vector3 => {
+    camera.updateMatrixWorld();
+    camera.getWorldDirection(stageCamDir);
+    stageDragPlane.setFromNormalAndCoplanarPoint(stageCamDir, stageOrigin);
+    stageUnprojOrigin.setFromMatrixPosition(camera.matrixWorld);
+    stageUnprojTip.set(ndcX, ndcY, 0.5).unproject(camera).sub(stageUnprojOrigin).normalize();
+    stageRay.set(stageUnprojOrigin, stageUnprojTip);
+    const hit = stageRay.intersectPlane(stageDragPlane, out);
+    return hit ?? out.set(0, 0, 0);
+  };
+
   const syncPetStageTransform = (): void => {
     const adapter = formCoordinator.getAdapter();
     const scaleFactor = THREE.MathUtils.clamp(currentSettings.pet_scale || 1, 0.5, 2.5);
@@ -553,20 +625,20 @@ async function bootstrap(): Promise<void> {
     const tilt = petFSM.getDragTilt();
     const yaw = petFSM.getFacingYaw();
 
+    const pos = petFSM.getPosition();
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const ndcX = (pos.x / w) * 2 - 1;
+    const ndcY = -(pos.y / h) * 2 + 1;
+
     if (inTauri) {
-      const pos = petFSM.getPosition();
-      const ndcX = (pos.x / Math.max(1, window.innerWidth)) * 2 - 1;
-      const ndcY = -(pos.y / Math.max(1, window.innerHeight)) * 2 + 1;
-      const worldX = ndcX * 1.8;
-      const worldY = ndcY * 1.05;
-      petStage.position.set(worldX, worldY, 0);
+      unprojectNdcToZ0(ndcX, ndcY, camera, stageWorldPos);
+      petStage.position.set(stageWorldPos.x, stageWorldPos.y, 0);
     } else {
-      const pos = petFSM.getPosition();
-      const offsetX =
-        ((pos.x - window.innerWidth * 0.5) / Math.max(1, window.innerWidth)) * 1.8;
-      const offsetY =
-        ((window.innerHeight * 0.86 - pos.y) / Math.max(1, window.innerHeight)) * 1.1;
-      petStage.position.set(offsetX, Math.max(-0.2, offsetY), 0);
+      const groundNdcY = -(0.86 * 2 - 1);
+      intersectCameraOriginPlane(0, groundNdcY, stageAnchorPoint);
+      intersectCameraOriginPlane(ndcX, ndcY, stageHitPoint);
+      petStage.position.copy(stageHitPoint).sub(stageAnchorPoint);
     }
 
     petStage.rotation.set(0, yaw, tilt);
@@ -589,7 +661,7 @@ async function bootstrap(): Promise<void> {
   let measuredFps = 60;
 
   const scheduleNextFrame = (): void => {
-    if (rafId !== null || petFSM.getTargetFps() === 0) {
+    if (disposed || rafId !== null || petFSM.getTargetFps() === 0) {
       return;
     }
     rafId = window.requestAnimationFrame(renderTick);
@@ -605,6 +677,9 @@ async function bootstrap(): Promise<void> {
 
   const renderTick = (nowMs: number): void => {
     rafId = null;
+    if (disposed) {
+      return;
+    }
 
     const targetFps = petFSM.getTargetFps();
     if (targetFps === 0) {
@@ -630,6 +705,10 @@ async function bootstrap(): Promise<void> {
     syncPetStageTransform();
     renderer.render(scene, camera);
 
+    if (nowMs - lastHitboxReportMs >= 66) {
+      refreshPetHitbox(inTauri, nowMs);
+    }
+
     fpsFrameCount += 1;
     const fpsWindowElapsed = nowMs - fpsWindowStart;
     if (fpsWindowElapsed >= 500) {
@@ -643,15 +722,13 @@ async function bootstrap(): Promise<void> {
       statsEl.textContent = `Tris: ${tris} | FPS: ${measuredFps} (Target ${targetFps}, ${petFSM.getState()})`;
     }
 
-    if (inTauri && nowMs - lastHitboxReportMs >= 66) {
-      lastHitboxReportMs = nowMs;
-      reportHitboxesNow();
-    }
-
     scheduleNextFrame();
   };
 
   const updateVisibilityState = (hidden: boolean): void => {
+    if (disposed) {
+      return;
+    }
     petFSM.setHidden(hidden);
     renderer.domElement.style.visibility = hidden ? 'hidden' : 'visible';
     if (hidden) {
@@ -662,51 +739,93 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  document.addEventListener('visibilitychange', () => {
-    updateVisibilityState(document.hidden);
-  });
+  teardownRuntime = (): void => {
+    stopRenderLoop();
+    petFSM.dispose();
+    formCoordinator.dispose();
+    heixiu.dispose();
+    renderer.dispose();
+    renderer.domElement.remove();
+    redDotEl.remove();
+    toolbarEl?.remove();
+  };
 
-  window.addEventListener('resize', () => {
-    const w = Math.max(1, window.innerWidth);
-    const h = Math.max(1, window.innerHeight);
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
-    petFSM.setViewportSize(w, h);
-  });
+  document.addEventListener(
+    'visibilitychange',
+    () => {
+      updateVisibilityState(document.hidden);
+    },
+    { signal: ac.signal }
+  );
+
+  window.addEventListener(
+    'resize',
+    () => {
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      petFSM.setViewportSize(w, h);
+      syncPetStageTransform();
+      refreshPetHitbox(true);
+    },
+    { signal: ac.signal }
+  );
 
   // Tauri IPC event listeners (graceful no-ops in browser mode)
-  await onCursorGlobal((evt) => {
-    petFSM.setCursorPosition(evt.x, evt.y);
-  });
-
-  await onSystemState((evt) => {
-    if (evt.is_fullscreen) {
-      if (currentSettings.fullscreen_mode === 'hide') {
-        updateVisibilityState(true);
-      } else if (currentSettings.fullscreen_mode === 'corner_mini') {
-        updateVisibilityState(false);
-        petFSM.setPosition(window.innerWidth - 96, window.innerHeight - 32);
-      } else {
-        updateVisibilityState(false);
-      }
-    } else if (petFSM.getIsHidden() && !document.hidden) {
-      updateVisibilityState(false);
+  const registerListener = async (
+    factory: Promise<UnlistenFn>
+  ): Promise<void> => {
+    const unlisten = await factory;
+    if (disposed) {
+      unlisten();
+      return;
     }
-  });
+    unlistenFns.push(unlisten);
+  };
 
-  await onFormChanged((evt) => {
-    currentSettings = {
-      ...currentSettings,
-      form_mode: evt.form_mode,
-      humanoid_variant: evt.humanoid_variant,
-    };
-    void formCoordinator.setSettings(
-      evt.form_mode,
-      evt.humanoid_variant,
-      currentSettings.auto_return_delay_sec
-    );
-  });
+  await Promise.all([
+    registerListener(
+      onCursorGlobal((evt) => {
+        petFSM.setCursorPosition(evt.x, evt.y);
+      })
+    ),
+    registerListener(
+      onSystemState((evt) => {
+        if (evt.is_fullscreen) {
+          if (currentSettings.fullscreen_mode === 'hide') {
+            updateVisibilityState(true);
+          } else if (currentSettings.fullscreen_mode === 'corner_mini') {
+            updateVisibilityState(false);
+            petFSM.setPosition(window.innerWidth - 96, window.innerHeight - 32);
+          } else {
+            updateVisibilityState(false);
+          }
+        } else if (petFSM.getIsHidden() && !document.hidden) {
+          updateVisibilityState(false);
+        }
+      })
+    ),
+    registerListener(
+      onFormChanged((evt) => {
+        currentSettings = {
+          ...currentSettings,
+          form_mode: evt.form_mode,
+          humanoid_variant: evt.humanoid_variant,
+        };
+        void formCoordinator.setSettings(
+          evt.form_mode,
+          evt.humanoid_variant,
+          currentSettings.auto_return_delay_sec
+        );
+      })
+    ),
+  ]);
+
+  if (disposed) {
+    return;
+  }
 
   // Start render loop before mounting initial rig so Heixiu portal transition ticks smoothly
   scheduleNextFrame();
