@@ -76,8 +76,26 @@ describe('CatFaceOverlay', () => {
       visibleMeshSignatures.add(visibleNames.sort().join('|'));
     }
 
-    // Each of the 7 eye styles renders a distinct visible state
+    // Each of the 7 eye styles renders a distinct visible state and includes the #505050 mouth
     expect(visibleMeshSignatures.size).toBe(ALL_EYE_STYLES.length);
+    const mouthMesh = overlay.group.getObjectByName('cat-mouth-fill') as THREE.Mesh;
+    expect(mouthMesh).toBeDefined();
+    expect((mouthMesh.material as THREE.MeshBasicMaterial).color.getHex()).toBe(0x505050);
+
+    // Speech modulation animates mouth scale, and half_lidded keeps pupils below lid bar at max up gaze
+    overlay.setEyeStyle('half_lidded');
+    overlay.setGaze(0, 1);
+    const halfPupil = overlay.group.getObjectByName('half-pupil-L')!;
+    const halfLid = overlay.group.getObjectByName('half-lid-L')!;
+    expect(halfPupil.position.y).toBeLessThan(halfLid.position.y);
+
+    overlay.setEyeStyle('normal');
+    overlay.setSpeechActive(true);
+    overlay.update(0.08);
+    const mouthPivot = overlay.group.getObjectByName('cat-mouth')!;
+    expect(mouthPivot.scale.y).not.toBe(1);
+    overlay.setSpeechActive(false);
+    expect(mouthPivot.scale.y).toBe(1);
     overlay.dispose();
   });
 
