@@ -6,6 +6,7 @@ import type {
   BaseAnimType,
   HitboxRect,
   PetActionPayload,
+  PetRigAdapter,
 } from '../types/protocol';
 
 export type PetInteractionState =
@@ -277,6 +278,8 @@ export class PetFSM {
   private redDotActive = false;
   private redDotTarget: { x: number; y: number } = { x: 0, y: 0 };
   private clickTimestamps: number[] = [];
+  private cornerMini = false;
+  private preCornerMiniAnim: BaseAnimType = 'idle';
   private disposed = false;
 
   constructor(deps: PetFSMDeps) {
@@ -334,7 +337,7 @@ export class PetFSM {
   }
 
   private triggerPortalReposition(targetX?: number): void {
-    if (this.portalMoveInFlight) {
+    if (this.disposed || this.portalMoveInFlight) {
       return;
     }
 
@@ -354,6 +357,9 @@ export class PetFSM {
     this.portalMoveInFlight = true;
     void this.heixiu
       .playPortalTransition(() => {
+        if (this.disposed || this.state === 'dragging') {
+          return;
+        }
         this.screenX = resolvedX;
         this.screenY = this.groundY;
         this.edgeSide = null;
@@ -429,7 +435,67 @@ export class PetFSM {
     this.edgeSide = null;
     this.facingYaw = 0;
     this.redDotActive = false;
+    if (!this.cornerMini) {
+      this.preCornerMiniAnim = anim;
+    }
     this.setBaseAnimSafe(anim);
+  }
+
+  isCornerMini(): boolean {
+    return this.cornerMini;
+  }
+
+  setCornerMini(active: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    const next = Boolean(active);
+    if (next === this.cornerMini) {
+      return;
+    }
+    this.cornerMini = next;
+
+    if (next) {
+      this.preCornerMiniAnim =
+        this.baseAnim === 'walk' || this.baseAnim === 'peek_edge'
+          ? 'idle'
+          : this.baseAnim;
+      this.facingYaw = 0;
+      this.edgeSide = null;
+      if (this.state === 'patrol' || this.state === 'peek_edge') {
+        this.state = 'idle';
+      }
+      if (
+        this.state !== 'dragging' &&
+        this.state !== 'red_dot' &&
+        this.baseAnim !== 'sleep'
+      ) {
+        this.setBaseAnimSafe('sit');
+      }
+      return;
+    }
+
+    this.patrolCooldown = this.patrolIntervalSec;
+    if (
+      this.state !== 'dragging' &&
+      this.state !== 'red_dot' &&
+      this.baseAnim === 'sit'
+    ) {
+      this.setBaseAnimSafe(this.preCornerMiniAnim === 'sit' ? 'sit' : 'idle');
+    }
+  }
+
+  syncMountedAdapter(
+    adapter: PetRigAdapter | null = this.formCoordinator.getAdapter()
+  ): void {
+    if (this.disposed || !adapter) {
+      return;
+    }
+    const resolvedAnim: BaseAnimType =
+      adapter.kind !== 'cat' && this.baseAnim === 'peek_edge'
+        ? 'idle'
+        : this.baseAnim;
+    adapter.setBaseAnim(resolvedAnim);
   }
 
   getPosition(): { x: number; y: number } {
@@ -613,10 +679,12 @@ export class PetFSM {
     this.dragOffsetX = 0;
     this.dragOffsetY = 0;
 
-    const edge = this.detectEdgeSide(this.screenX);
-    if (edge !== null) {
-      this.applyEdgeReaction(edge);
-      return;
+    if (!this.cornerMini) {
+      const edge = this.detectEdgeSide(this.screenX);
+      if (edge !== null) {
+        this.applyEdgeReaction(edge);
+        return;
+      }
     }
 
     if (this.screenY < this.groundY - 2) {
@@ -629,7 +697,7 @@ export class PetFSM {
 
     this.state = 'idle';
     this.patrolCooldown = this.patrolIntervalSec;
-    this.setBaseAnimSafe('idle');
+    this.setBaseAnimSafe(this.cornerMini ? 'sit' : 'idle');
     this.boneController.setTargetPose(undefined);
   }
 
@@ -641,9 +709,11 @@ export class PetFSM {
     this.screenX = clampFinite(screenX, 0, this.viewportWidth, this.screenX);
     this.screenY = clampFinite(screenY, 0, this.viewportHeight, this.groundY);
 
-    const edge = this.detectEdgeSide(this.screenX);
-    if (edge !== null) {
-      this.applyEdgeReaction(edge);
+    if (!this.cornerMini) {
+      const edge = this.detectEdgeSide(this.screenX);
+      if (edge !== null) {
+        this.applyEdgeReaction(edge);
+      }
     }
   }
 
@@ -889,7 +959,7 @@ export class PetFSM {
         if (this.stateTimer <= 0) {
           this.state = 'idle';
           this.patrolCooldown = this.patrolIntervalSec;
-          this.setBaseAnimSafe('idle');
+          this.setBaseAnimSafe(this.cornerMini ? 'sit' : 'idle');
           this.boneController.setTargetPose(undefined);
           this.formCoordinator.getAdapter()?.setSpeechActive(false);
         }
@@ -897,20 +967,23 @@ export class PetFSM {
       }
       case 'peek_edge': {
         this.idleSec += dt;
-        if (!this.isCatForm()) {
+        if (!this.isCatForm() || this.cornerMini) {
           this.edgeSide = null;
           this.state = 'idle';
-          this.setBaseAnimSafe('idle');
+          this.setBaseAnimSafe(this.cornerMini ? 'sit' : 'idle');
           this.boneController.setTargetPose(undefined);
-          this.triggerPortalReposition();
+          if (!this.cornerMini) {
+            this.triggerPortalReposition();
+          }
         }
         break;
       }
       case 'patrol': {
         this.idleSec += dt;
-        if (!this.isCatForm()) {
+        if (!this.isCatForm() || this.cornerMini) {
           this.state = 'idle';
-          this.setBaseAnimSafe('idle');
+          this.facingYaw = 0;
+          this.setBaseAnimSafe(this.cornerMini ? 'sit' : 'idle');
           break;
         }
         this.stateTimer -= dt;
@@ -929,6 +1002,9 @@ export class PetFSM {
       case 'idle':
       default: {
         this.idleSec += dt;
+        if (this.cornerMini) {
+          break;
+        }
         this.patrolCooldown -= dt;
         if (this.patrolCooldown <= 0) {
           this.patrolCooldown = this.patrolIntervalSec;
@@ -969,5 +1045,271 @@ export class PetFSM {
     this.disposed = true;
     this.redDotActive = false;
     this.clickTimestamps = [];
+  }
+}
+
+export interface PetPointerControllerOptions {
+  domElement: HTMLElement;
+  windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
+  petFSM: PetFSM;
+  headRubDetector: HeadRubDetector;
+  getPetHitbox: () => HitboxRect;
+  isPointInPetHitbox: (x: number, y: number) => boolean;
+  isOrbitMode?: () => boolean;
+  onOrbitMove?: (dx: number, dy: number) => void;
+  onDragStateChange?: (dragging: boolean) => void;
+  onRedDotMove?: (x: number, y: number) => void;
+  now?: () => number;
+}
+
+/**
+ * Coordinates pointer capture, active-drag hitbox expansion notifications, and
+ * pointerup / pointercancel / window.blur cleanup so fast drags never drop mid-air.
+ */
+export class PetPointerController {
+  private readonly domElement: HTMLElement;
+  private readonly windowTarget: Pick<Window, 'addEventListener' | 'removeEventListener'>;
+  private readonly petFSM: PetFSM;
+  private readonly headRubDetector: HeadRubDetector;
+  private readonly getPetHitbox: () => HitboxRect;
+  private readonly isPointInPetHitbox: (x: number, y: number) => boolean;
+  private readonly isOrbitMode?: () => boolean;
+  private readonly onOrbitMove?: (dx: number, dy: number) => void;
+  private readonly onDragStateChange?: (dragging: boolean) => void;
+  private readonly onRedDotMove?: (x: number, y: number) => void;
+  private readonly now: () => number;
+  private readonly ac = new AbortController();
+
+  private pointerDown = false;
+  private pointerMoved = false;
+  private pointerOnPet = false;
+  private dragStarted = false;
+  private activePointerId: number | null = null;
+  private capturedPointerId: number | null = null;
+  private pointerStartX = 0;
+  private pointerStartY = 0;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private lastPointerTime: number;
+  private disposed = false;
+
+  constructor(options: PetPointerControllerOptions) {
+    this.domElement = options.domElement;
+    this.windowTarget = options.windowTarget ?? window;
+    this.petFSM = options.petFSM;
+    this.headRubDetector = options.headRubDetector;
+    this.getPetHitbox = options.getPetHitbox;
+    this.isPointInPetHitbox = options.isPointInPetHitbox;
+    this.isOrbitMode = options.isOrbitMode;
+    this.onOrbitMove = options.onOrbitMove;
+    this.onDragStateChange = options.onDragStateChange;
+    this.onRedDotMove = options.onRedDotMove;
+    this.now = options.now ?? (() => performance.now());
+    this.lastPointerTime = this.now();
+
+    this.domElement.addEventListener(
+      'pointerdown',
+      (evt) => {
+        this.handlePointerDown(evt);
+      },
+      { signal: this.ac.signal }
+    );
+    this.domElement.addEventListener(
+      'pointercancel',
+      (evt) => {
+        this.endInteraction(false, evt.pointerId);
+      },
+      { signal: this.ac.signal }
+    );
+    this.windowTarget.addEventListener(
+      'pointermove',
+      (evt) => {
+        this.handlePointerMove(evt as PointerEvent);
+      },
+      { signal: this.ac.signal }
+    );
+    this.windowTarget.addEventListener(
+      'pointerup',
+      (evt) => {
+        this.endInteraction(true, (evt as PointerEvent).pointerId);
+      },
+      { signal: this.ac.signal }
+    );
+    this.windowTarget.addEventListener(
+      'pointercancel',
+      (evt) => {
+        this.endInteraction(false, (evt as PointerEvent).pointerId);
+      },
+      { signal: this.ac.signal }
+    );
+    this.windowTarget.addEventListener(
+      'blur',
+      () => {
+        this.endInteraction(false);
+      },
+      { signal: this.ac.signal }
+    );
+  }
+
+  private releaseCapture(): void {
+    if (this.capturedPointerId === null) {
+      return;
+    }
+    const pointerId = this.capturedPointerId;
+    this.capturedPointerId = null;
+    try {
+      const hasCapture =
+        typeof this.domElement.hasPointerCapture === 'function'
+          ? this.domElement.hasPointerCapture(pointerId)
+          : true;
+      if (hasCapture) {
+        this.domElement.releasePointerCapture?.(pointerId);
+      }
+    } catch {
+      // Ignore release errors when browser already dropped capture
+    }
+  }
+
+  private handlePointerDown(evt: PointerEvent): void {
+    if (this.disposed) {
+      return;
+    }
+    if (evt.button !== undefined && evt.button !== 0) {
+      return;
+    }
+
+    this.pointerDown = true;
+    this.pointerMoved = false;
+    this.dragStarted = false;
+    this.pointerOnPet = this.isPointInPetHitbox(evt.clientX, evt.clientY);
+    this.pointerStartX = evt.clientX;
+    this.pointerStartY = evt.clientY;
+    this.lastPointerX = evt.clientX;
+    this.lastPointerY = evt.clientY;
+    this.lastPointerTime = this.now();
+    this.activePointerId = typeof evt.pointerId === 'number' ? evt.pointerId : null;
+    this.releaseCapture();
+
+    if (this.pointerOnPet && typeof evt.pointerId === 'number') {
+      try {
+        this.domElement.setPointerCapture?.(evt.pointerId);
+        this.capturedPointerId = evt.pointerId;
+      } catch {
+        // Ignore capture errors in non-DOM/unsupported test environments
+      }
+    }
+  }
+
+  private handlePointerMove(evt: PointerEvent): void {
+    if (this.disposed) {
+      return;
+    }
+
+    const currentNow = this.now();
+    const dt = Math.max(0.001, (currentNow - this.lastPointerTime) / 1000);
+    const dx = evt.clientX - this.lastPointerX;
+    const dy = evt.clientY - this.lastPointerY;
+    this.lastPointerX = evt.clientX;
+    this.lastPointerY = evt.clientY;
+    this.lastPointerTime = currentNow;
+
+    if (this.petFSM.isRedDotMode()) {
+      this.petFSM.updateRedDotTarget(evt.clientX, evt.clientY);
+      this.onRedDotMove?.(evt.clientX, evt.clientY);
+    }
+
+    if (this.pointerDown) {
+      if (
+        this.activePointerId !== null &&
+        typeof evt.pointerId === 'number' &&
+        evt.pointerId !== this.activePointerId
+      ) {
+        return;
+      }
+
+      const totalMove = Math.hypot(
+        evt.clientX - this.pointerStartX,
+        evt.clientY - this.pointerStartY
+      );
+      if (totalMove > 4) {
+        this.pointerMoved = true;
+      }
+
+      if (this.isOrbitMode?.() && evt.buttons === 1) {
+        this.onOrbitMove?.(dx, dy);
+        this.petFSM.notifyActivity();
+        return;
+      }
+
+      if (!this.isOrbitMode?.() && this.pointerOnPet) {
+        if (!this.dragStarted && totalMove > 4) {
+          this.dragStarted = true;
+          this.petFSM.startDrag(this.pointerStartX, this.pointerStartY);
+          this.onDragStateChange?.(true);
+        }
+        if (this.dragStarted) {
+          this.petFSM.dragMove(evt.clientX, evt.clientY, dt);
+        }
+      }
+      return;
+    }
+
+    this.petFSM.setCursorPosition(evt.clientX, evt.clientY);
+    if (
+      this.headRubDetector.update(
+        evt.clientX,
+        evt.clientY,
+        dx,
+        this.getPetHitbox(),
+        currentNow
+      )
+    ) {
+      this.petFSM.onPetHead();
+    }
+  }
+
+  private endInteraction(triggerClick: boolean, pointerId?: number): void {
+    if (!this.pointerDown) {
+      return;
+    }
+    if (
+      pointerId !== undefined &&
+      this.activePointerId !== null &&
+      pointerId !== this.activePointerId
+    ) {
+      return;
+    }
+
+    this.pointerDown = false;
+    this.activePointerId = null;
+    this.releaseCapture();
+
+    if (this.dragStarted) {
+      this.dragStarted = false;
+      this.petFSM.endDrag();
+      this.onDragStateChange?.(false);
+    } else if (triggerClick && !this.pointerMoved && this.pointerOnPet) {
+      this.petFSM.onClick();
+    }
+
+    this.pointerOnPet = false;
+    this.pointerMoved = false;
+  }
+
+  isDragging(): boolean {
+    return this.dragStarted;
+  }
+
+  cancel(): void {
+    this.endInteraction(false);
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.endInteraction(false);
+    this.ac.abort();
   }
 }

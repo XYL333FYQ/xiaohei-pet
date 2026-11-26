@@ -616,4 +616,37 @@ describe('FormCoordinator', () => {
 
     coordinator.dispose();
   });
+
+  it('resolves forceSwitch immediately without calling heixiu.update when isRenderingPaused returns true', async () => {
+    const scene = new THREE.Scene();
+    const heixiu = new HeixiuEffect({ transitionDurationSec: 0.42 });
+    const updateSpy = vi.spyOn(heixiu, 'update');
+    scene.add(heixiu.group);
+
+    const log: string[] = [];
+    let paused = false;
+    const coordinator = new FormCoordinator({
+      scene,
+      heixiu,
+      isRenderingPaused: () => paused,
+      fetchBuffer: async () => new ArrayBuffer(8),
+      loadAdapter: async (form) => createFakeAdapter(form, log),
+    });
+
+    // Initial cat mount when paused: must resolve immediately without any heixiu.update(dt)
+    paused = true;
+    await coordinator.forceSwitch('cat');
+    expect(coordinator.getActiveForm()).toBe('cat');
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    // Switching cat -> humanoid_black while paused (e.g. Tray switch while hidden) must not hang
+    await coordinator.forceSwitch('humanoid_black');
+    expect(coordinator.getActiveForm()).toBe('humanoid_black');
+    expect(log).toContain('dispose:cat');
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(heixiu.isTransitionActive()).toBe(false);
+
+    coordinator.dispose();
+    heixiu.dispose();
+  }, 500);
 });

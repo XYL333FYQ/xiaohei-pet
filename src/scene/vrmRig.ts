@@ -532,12 +532,14 @@ function createVrmRigAdapter(
     const pitchRad = THREE.MathUtils.degToRad(currentPose.head_pitch);
     const rollRad = THREE.MathUtils.degToRad(currentPose.head_roll);
 
-    applyHumanoidWithOffset(bones.head, pitchRad, yawRad, rollRad);
-    applyHumanoidWithOffset(bones.neck, pitchRad * 0.25, yawRad * 0.25, 0);
+    // VRMUtils.rotateVRM0(vrm) rotates vrm.scene by Math.PI around Y, leaving normalized bones
+    // in VRM 0.x local space (-Z forward, -X viewer's right), so X/Z angles are negated while Y stays +yawRad.
+    applyHumanoidWithOffset(bones.head, -pitchRad, yawRad, -rollRad);
+    applyHumanoidWithOffset(bones.neck, -pitchRad * 0.25, yawRad * 0.25, 0);
 
     const spineOffset = currentPose.spine_arch * 0.16;
-    applyHumanoidWithOffset(bones.spine, spineOffset, 0, 0);
-    applyHumanoidWithOffset(bones.chest, spineOffset, 0, 0);
+    applyHumanoidWithOffset(bones.spine, -spineOffset, 0, 0);
+    applyHumanoidWithOffset(bones.chest, -spineOffset, 0, 0);
   };
 
   const applyExtraBoneOffsets = (): void => {

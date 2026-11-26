@@ -327,6 +327,39 @@ describe('disposeObject3DTree', () => {
     expect(geomSpy).toHaveBeenCalledTimes(1);
     expect(texSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('disposes unique THREE.Skeleton instances from SkinnedMeshes once each to prevent boneTexture leaks', () => {
+    const group = new THREE.Group();
+    const geom = new THREE.BoxGeometry(1, 2, 1);
+    const vertexCount = geom.attributes.position.count;
+    geom.setAttribute(
+      'skinIndex',
+      new THREE.Uint16BufferAttribute(new Uint16Array(vertexCount * 4), 4)
+    );
+    const weights = new Float32Array(vertexCount * 4);
+    for (let i = 0; i < vertexCount; i++) {
+      weights[i * 4] = 1;
+    }
+    geom.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+
+    const bone = new THREE.Bone();
+    const skeleton = new THREE.Skeleton([bone]);
+    const skeletonDisposeSpy = vi.spyOn(skeleton, 'dispose');
+
+    const skinned = new THREE.SkinnedMesh(
+      geom,
+      new THREE.MeshStandardMaterial({ color: 0x111111 })
+    );
+    skinned.add(bone);
+    skinned.bind(skeleton);
+    group.add(skinned);
+
+    // applyCatToonShading attaches an outline SkinnedMesh sharing the exact same Skeleton
+    applyCatToonShading(group);
+
+    disposeObject3DTree(group);
+    expect(skeletonDisposeSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('rigAdapter type re-exports', () => {

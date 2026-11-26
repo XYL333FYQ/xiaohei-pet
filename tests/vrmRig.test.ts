@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { VRMExpressionManager, VRMHumanBoneName, VRMUtils } from '@pixiv/three-vrm';
+import { loadCatRig } from '../src/scene/catRig';
 import { loadVrmRig, mapEyeStyleToVrmBlink } from '../src/scene/vrmRig';
 import type { EyeStyleType, ResolvedPose } from '../src/types/protocol';
 
@@ -833,6 +834,78 @@ describe('loadVrmRig', () => {
 
       adapter.dispose();
     }
+  });
+
+  it('aligns VRM 0.x world-space head_pitch, head_roll, head_yaw, and spine_arch directions with syncEyeBones and catRig', async () => {
+    const getWorldVector = (
+      obj: THREE.Object3D,
+      localDir: THREE.Vector3
+    ): THREE.Vector3 => {
+      obj.updateWorldMatrix(true, false);
+      const q = new THREE.Quaternion();
+      obj.getWorldQuaternion(q);
+      return localDir.clone().applyQuaternion(q).normalize();
+    };
+
+    const catAdapter = await loadCatRig(undefined);
+    const vrmAdapter = await loadVrmRig(createSyntheticVrm0Buffer(), 'black');
+
+    const catHead = catAdapter.root.getObjectByName('head')!;
+    const catSpine = catAdapter.root.getObjectByName('spine_02')!;
+    const vrmHead = vrmAdapter.root.getObjectByName('head')!;
+    const vrmSpine = vrmAdapter.root.getObjectByName('spine')!;
+    const vrmChest = vrmAdapter.root.getObjectByName('chest')!;
+    const vrmEyeL = vrmAdapter.root.getObjectByName('eyeL')!;
+
+    // 1. Cursor UP (ny > 0 -> head_pitch < 0, gazeY > 0): eyeL & head both tilt upward (+Y in world)
+    vrmAdapter.setGazeTarget(0, 1);
+    const eyeUpWorldForward = getWorldVector(vrmEyeL, new THREE.Vector3(0, 0, -1));
+    expect(eyeUpWorldForward.y).toBeGreaterThan(0.05);
+
+    catAdapter.applyPose(createPose({ head_pitch: -16 }));
+    vrmAdapter.applyPose(createPose({ head_pitch: -16 }));
+    const catHeadUpForward = getWorldVector(catHead, new THREE.Vector3(0, 0, 1));
+    const vrmHeadUpForward = getWorldVector(vrmHead, new THREE.Vector3(0, 0, -1));
+    expect(catHeadUpForward.y).toBeGreaterThan(0.1);
+    expect(vrmHeadUpForward.y).toBeGreaterThan(0.1);
+    expect(Math.sign(vrmHeadUpForward.y)).toBe(Math.sign(eyeUpWorldForward.y));
+    expect(Math.sign(vrmHeadUpForward.y)).toBe(Math.sign(catHeadUpForward.y));
+
+    // 2. Cursor RIGHT (nx > 0 -> head_yaw > 0, gazeX > 0): eyeL & head both turn viewer-right (+X in world)
+    vrmAdapter.setGazeTarget(1, 0);
+    const eyeRightWorldForward = getWorldVector(vrmEyeL, new THREE.Vector3(0, 0, -1));
+    expect(eyeRightWorldForward.x).toBeGreaterThan(0.05);
+
+    catAdapter.applyPose(createPose({ head_yaw: 24 }));
+    vrmAdapter.applyPose(createPose({ head_yaw: 24 }));
+    const catHeadRightForward = getWorldVector(catHead, new THREE.Vector3(0, 0, 1));
+    const vrmHeadRightForward = getWorldVector(vrmHead, new THREE.Vector3(0, 0, -1));
+    expect(catHeadRightForward.x).toBeGreaterThan(0.1);
+    expect(vrmHeadRightForward.x).toBeGreaterThan(0.1);
+    expect(Math.sign(vrmHeadRightForward.x)).toBe(Math.sign(eyeRightWorldForward.x));
+
+    // 3. Head roll (head_roll < 0 during rightward drag): top of head tilts viewer-right (+X in world)
+    catAdapter.applyPose(createPose({ head_roll: -20 }));
+    vrmAdapter.applyPose(createPose({ head_roll: -20 }));
+    const catHeadRollUp = getWorldVector(catHead, new THREE.Vector3(0, 1, 0));
+    const vrmHeadRollUp = getWorldVector(vrmHead, new THREE.Vector3(0, 1, 0));
+    expect(catHeadRollUp.x).toBeGreaterThan(0.1);
+    expect(vrmHeadRollUp.x).toBeGreaterThan(0.1);
+    expect(Math.sign(vrmHeadRollUp.x)).toBe(Math.sign(catHeadRollUp.x));
+
+    // 4. Spine arch (spine_arch > 0): matches catRig world X-rotation sign (up vector tilts +Z in world)
+    catAdapter.applyPose(createPose({ spine_arch: 0.85 }));
+    vrmAdapter.applyPose(createPose({ spine_arch: 0.85 }));
+    const catSpineUp = getWorldVector(catSpine, new THREE.Vector3(0, 1, 0));
+    const vrmSpineUp = getWorldVector(vrmSpine, new THREE.Vector3(0, 1, 0));
+    const vrmChestUp = getWorldVector(vrmChest, new THREE.Vector3(0, 1, 0));
+    expect(catSpineUp.z).toBeGreaterThan(0.1);
+    expect(vrmSpineUp.z).toBeGreaterThan(0.05);
+    expect(vrmChestUp.z).toBeGreaterThan(0.1);
+    expect(Math.sign(vrmSpineUp.z)).toBe(Math.sign(catSpineUp.z));
+
+    catAdapter.dispose();
+    vrmAdapter.dispose();
   });
 });
 

@@ -52,6 +52,12 @@ pub fn physical_to_logical(px: i32, py: i32, scale_factor: f64) -> (f64, f64) {
     (px as f64 / safe_scale, py as f64 / safe_scale)
 }
 
+pub fn has_drag_capture(boxes: &[HitboxRect]) -> bool {
+    boxes.iter().any(|b| {
+        b.id == "drag_capture" && b.w.is_finite() && b.h.is_finite() && b.w > 0.0 && b.h > 0.0
+    })
+}
+
 pub fn hit_test_logical(lx: f64, ly: f64, boxes: &[HitboxRect]) -> bool {
     if !lx.is_finite() || !ly.is_finite() {
         return false;
@@ -266,7 +272,7 @@ fn sample_cursor_over_pet(
     let (lx, ly) = physical_to_logical(px - win_pos.x, py - win_pos.y, scale_factor);
 
     let guard = hitbox_state.0.lock().unwrap_or_else(|e| e.into_inner());
-    let is_over_pet = hit_test_logical(lx, ly, &guard);
+    let is_over_pet = hit_test_logical(lx, ly, &guard) || has_drag_capture(&guard);
     (lx, ly, is_over_pet)
 }
 
@@ -492,6 +498,22 @@ mod tests {
         assert!(!hit_test_logical(10.0, 20.0, &boxes));
         assert!(!hit_test_logical(f64::NAN, 260.0, &boxes));
         assert!(!hit_test_logical(140.0, 260.0, &[]));
+
+        assert!(!has_drag_capture(&boxes));
+        assert!(has_drag_capture(&[HitboxRect {
+            id: "drag_capture".to_string(),
+            x: 0.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 720.0,
+        }]));
+        assert!(!has_drag_capture(&[HitboxRect {
+            id: "drag_capture".to_string(),
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 720.0,
+        }]));
     }
 
     #[test]

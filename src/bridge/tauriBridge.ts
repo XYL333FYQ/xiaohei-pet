@@ -66,9 +66,9 @@ export async function saveSettings(
   }
 
   await invoke<void>('cmd_save_settings', { settings: merged });
-  browserSettings = merged;
+  browserSettings = { ...browserSettings, ...settings };
   tauriSettingsHydrated = true;
-  return { ...merged };
+  return { ...browserSettings };
 }
 
 export async function setForm(

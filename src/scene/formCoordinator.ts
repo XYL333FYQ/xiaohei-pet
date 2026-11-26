@@ -23,6 +23,7 @@ export interface FormCoordinatorDeps {
   fetchBuffer?: (form: ActiveForm) => Promise<ArrayBuffer | undefined>;
   loadAdapter?: (form: ActiveForm, buffer?: ArrayBuffer) => Promise<PetRigAdapter>;
   onFormChanged?: (form: ActiveForm) => void;
+  isRenderingPaused?: () => boolean;
 }
 
 async function defaultFetchBuffer(form: ActiveForm): Promise<ArrayBuffer | undefined> {
@@ -72,6 +73,7 @@ export class FormCoordinator {
     buffer?: ArrayBuffer
   ) => Promise<PetRigAdapter>;
   private readonly onFormChanged?: (form: ActiveForm) => void;
+  private readonly isRenderingPaused?: () => boolean;
 
   private activeForm: ActiveForm = 'cat';
   private activeAdapter: PetRigAdapter | null = null;
@@ -97,6 +99,16 @@ export class FormCoordinator {
     this.fetchBuffer = deps?.fetchBuffer ?? defaultFetchBuffer;
     this.loadAdapter = deps?.loadAdapter ?? defaultLoadAdapter;
     this.onFormChanged = deps?.onFormChanged;
+    this.isRenderingPaused = deps?.isRenderingPaused;
+  }
+
+  private runPortalTransition(midCallback: () => Promise<void>): Promise<void> {
+    if (this.isRenderingPaused?.()) {
+      return this.heixiu.playPortalTransition(midCallback, {
+        transitionDurationSec: 0,
+      });
+    }
+    return this.heixiu.playPortalTransition(midCallback);
   }
 
   private getHumanoidTarget(): ActiveForm {
@@ -179,7 +191,7 @@ export class FormCoordinator {
     if (this.isStale(token)) {
       return;
     }
-    await this.heixiu.playPortalTransition(async () => {
+    await this.runPortalTransition(async () => {
       await this.runSerializedMount(async () => {
         if (this.isStale(token)) {
           return;
@@ -209,7 +221,7 @@ export class FormCoordinator {
       return;
     }
 
-    await this.heixiu.playPortalTransition(async () => {
+    await this.runPortalTransition(async () => {
       await this.runSerializedMount(async () => {
         if (this.isStale(token)) {
           return;

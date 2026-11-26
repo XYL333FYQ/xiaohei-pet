@@ -278,6 +278,16 @@ describe('SettingsModal lifecycle, controls, and hitbox reporting', () => {
     ).toBe('true');
     expect(slider!.value).toBe('0.85');
 
+    // Right-click inside modal suppresses WebView2 default contextmenu
+    const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    const ctxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    dialog.dispatchEvent(ctxEvt);
+    expect(ctxEvt.defaultPrevented).toBe(true);
+
+    const childCtxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    redDotBtn!.dispatchEvent(childCtxEvt);
+    expect(childCtxEvt.defaultPrevented).toBe(true);
+
     modal.dispose();
   });
 });
@@ -292,6 +302,10 @@ describe('buildHitboxes, computeEffectiveHidden, and computeEffectivePetScale', 
     expect(buildHitboxes(pet, modal)).toEqual([pet, modal]);
     expect(buildHitboxes(empty, modal)).toEqual([modal]);
     expect(buildHitboxes(null, empty)).toEqual([]);
+    expect(buildHitboxes(pet, modal, { w: 1280, h: 720 })).toEqual([
+      { id: 'drag_capture', x: 0, y: 0, w: 1280, h: 720 },
+    ]);
+    expect(buildHitboxes(pet, modal, { w: 0, h: 720 })).toEqual([pet, modal]);
 
     expect(areHitboxesEqual(null, [])).toBe(false);
     expect(areHitboxesEqual([], [])).toBe(true);
@@ -675,5 +689,170 @@ describe('DesktopVisibilityController and SettingsSyncCoordinator rollback', () 
 
     sync.dispose();
     modal.dispose();
+  });
+
+  it('persists pending debounced pet_scale when form_mode changes within 120ms', async () => {
+    let persisted: AppSettings = { ...BASE_SETTINGS };
+    const saveCalls: Partial<AppSettings>[] = [];
+
+    const sync = new SettingsSyncCoordinator({
+      initialSettings: persisted,
+      debounceMs: 120,
+      setForm: async (mode, variant) => {
+        persisted = { ...persisted, form_mode: mode, humanoid_variant: variant };
+        return { ...persisted };
+      },
+      saveSettings: async (patch) => {
+        saveCalls.push({ ...patch });
+        persisted = { ...persisted, ...patch };
+        return { ...persisted };
+      },
+      getSettings: async () => ({ ...persisted }),
+      onApplyRuntime: () => {},
+    });
+
+    // Adjust pet_scale (debounced) then switch form_mode within 120ms
+    sync.applyChange({ ...BASE_SETTINGS, pet_scale: 1.4 });
+    sync.applyChange({ ...BASE_SETTINGS, pet_scale: 1.4, form_mode: 'humanoid_only' });
+
+    await vi.waitFor(() => {
+      expect(persisted.form_mode).toBe('humanoid_only');
+      expect(persisted.pet_scale).toBeCloseTo(1.4, 5);
+    });
+    expect(saveCalls.length).toBeGreaterThanOrEqual(1);
+    expect(sync.getCurrentSettings().pet_scale).toBeCloseTo(1.4, 5);
+
+    sync.dispose();
+  });
+
+  it('keeps in-flight pet_scale persistence and failure rollback independent from external form changes', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    let persisted: AppSettings = { ...BASE_SETTINGS };
+    let resolveInFlightSave!: (val: AppSettings) => void;
+    let rejectInFlightSave!: (err: Error) => void;
+
+    // Case A: In-flight pet_scale save succeeds after external form change arrives
+    const syncSuccess = new SettingsSyncCoordinator({
+      initialSettings: persisted,
+      debounceMs: 120,
+      setForm: async (mode, variant) => {
+        persisted = { ...persisted, form_mode: mode, humanoid_variant: variant };
+        return { ...persisted };
+      },
+      saveSettings: (patch) =>
+        new Promise<AppSettings>((resolve) => {
+          resolveInFlightSave = (val) => {
+            persisted = { ...persisted, ...patch, ...val };
+            resolve({ ...persisted });
+          };
+        }),
+      getSettings: async () => ({ ...persisted }),
+      onApplyRuntime: () => {},
+    });
+
+    syncSuccess.applyChange({ ...BASE_SETTINGS, pet_scale: 1.35 });
+    syncSuccess.flushPendingSave();
+
+    // External tray event changes form while scale save is still in-flight
+    persisted = { ...persisted, form_mode: 'humanoid_only', humanoid_variant: 'white' };
+    expect(syncSuccess.applyExternalFormChange('humanoid_only', 'white')).toBe(true);
+
+    // Resolve with stale snapshot from before tray event (simulating IPC ordering)
+    resolveInFlightSave({ ...BASE_SETTINGS, pet_scale: 1.35 });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Verify lastPersisted kept BOTH external form AND new pet_scale by triggering a subsequent failure rollback
+    syncSuccess.dispose();
+
+    // Case B: In-flight pet_scale save rejects after external form change arrives -> still rolls back pet_scale without reverting external form
+    let persistedFail: AppSettings = { ...BASE_SETTINGS };
+    const appliedFail: Array<{ settings: AppSettings; isRollback: boolean }> = [];
+
+    const syncFail = new SettingsSyncCoordinator({
+      initialSettings: persistedFail,
+      debounceMs: 120,
+      setForm: async (mode, variant) => {
+        persistedFail = { ...persistedFail, form_mode: mode, humanoid_variant: variant };
+        return { ...persistedFail };
+      },
+      saveSettings: () =>
+        new Promise<AppSettings>((_resolve, reject) => {
+          rejectInFlightSave = reject;
+        }),
+      getSettings: async () => ({ ...persistedFail }),
+      onApplyRuntime: (settings, meta) => {
+        appliedFail.push({ settings: { ...settings }, isRollback: meta.isRollback });
+      },
+    });
+
+    syncFail.applyChange({ ...BASE_SETTINGS, pet_scale: 1.5 });
+    syncFail.flushPendingSave();
+
+    persistedFail = { ...persistedFail, form_mode: 'humanoid_only', humanoid_variant: 'white' };
+    expect(syncFail.applyExternalFormChange('humanoid_only', 'white')).toBe(true);
+
+    rejectInFlightSave(new Error('disk full'));
+
+    await vi.waitFor(() => {
+      expect(syncFail.getCurrentSettings().pet_scale).toBeCloseTo(1.0, 5);
+    });
+    expect(syncFail.getCurrentSettings().form_mode).toBe('humanoid_only');
+    expect(syncFail.getCurrentSettings().humanoid_variant).toBe('white');
+    expect(appliedFail[appliedFail.length - 1]?.isRollback).toBe(true);
+
+    syncFail.dispose();
+
+    // Verify Case A's lastPersisted.pet_scale really updated to 1.35 (if a later save fails, rollback stays at 1.35)
+    let persistedCaseA2: AppSettings = { ...BASE_SETTINGS };
+    let resolveFirst!: (val: AppSettings) => void;
+    let rejectSecond!: (err: Error) => void;
+    let callCount = 0;
+
+    const syncA2 = new SettingsSyncCoordinator({
+      initialSettings: persistedCaseA2,
+      setForm: async (m, v) => ({ ...persistedCaseA2, form_mode: m, humanoid_variant: v }),
+      saveSettings: (patch) => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<AppSettings>((res) => {
+            resolveFirst = (val) => {
+              persistedCaseA2 = { ...persistedCaseA2, ...patch, ...val };
+              res({ ...persistedCaseA2 });
+            };
+          });
+        }
+        return new Promise<AppSettings>((_res, rej) => {
+          rejectSecond = rej;
+        });
+      },
+      getSettings: async () => {
+        throw new Error('offline');
+      },
+      onApplyRuntime: () => {},
+    });
+
+    syncA2.applyChange({ ...BASE_SETTINGS, pet_scale: 1.35 });
+    syncA2.flushPendingSave();
+    syncA2.applyExternalFormChange('humanoid_only', 'white');
+    resolveFirst({ ...BASE_SETTINGS, pet_scale: 1.35 });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    syncA2.applyChange({
+      form_mode: 'humanoid_only',
+      humanoid_variant: 'white',
+      auto_return_delay_sec: 15,
+      fullscreen_mode: 'hide',
+      pet_scale: 1.35,
+    });
+    rejectSecond(new Error('fail second'));
+    await vi.waitFor(() => {
+      expect(syncA2.getCurrentSettings().auto_return_delay_sec).toBe(45);
+    });
+    expect(syncA2.getCurrentSettings().pet_scale).toBeCloseTo(1.35, 5);
+    expect(syncA2.getCurrentSettings().form_mode).toBe('humanoid_only');
+    syncA2.dispose();
   });
 });

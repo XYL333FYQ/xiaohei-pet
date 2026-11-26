@@ -69,12 +69,31 @@ function isValidHitbox(box: HitboxRect | null | undefined): box is HitboxRect {
 
 /**
  * Combines the projected 3D pet hitbox and optional open modal hitbox,
- * filtering out null or zero-sized rectangles so surrounding areas stay click-through.
+ * or expands to a full-viewport drag capture hitbox while actively dragging so
+ * fast pointer moves never trigger Win32 WS_EX_TRANSPARENT mid-drag.
  */
 export function buildHitboxes(
   petHitbox: HitboxRect | null | undefined,
-  modalHitbox: HitboxRect | null | undefined
+  modalHitbox: HitboxRect | null | undefined,
+  dragViewport?: { w: number; h: number } | null
 ): HitboxRect[] {
+  if (
+    dragViewport &&
+    Number.isFinite(dragViewport.w) &&
+    Number.isFinite(dragViewport.h) &&
+    dragViewport.w > 0 &&
+    dragViewport.h > 0
+  ) {
+    return [
+      {
+        id: 'drag_capture',
+        x: 0,
+        y: 0,
+        w: dragViewport.w,
+        h: dragViewport.h,
+      },
+    ];
+  }
   const result: HitboxRect[] = [];
   if (isValidHitbox(petHitbox)) {
     result.push(petHitbox);
@@ -227,9 +246,11 @@ export class SettingsSyncCoordinator {
 
   private currentSettings: AppSettings;
   private lastPersisted: AppSettings;
-  private mutationSeq = 0;
+  private formSeq = 0;
+  private settingsSeq = 0;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingScalePatch: { patch: Partial<AppSettings>; seq: number } | null = null;
+  private pendingScaleDirty = false;
   private disposed = false;
 
   constructor(options: SettingsSyncCoordinatorOptions) {
@@ -253,30 +274,68 @@ export class SettingsSyncCoordinator {
     }
   }
 
-  private async rollback(seq: number, err: unknown): Promise<void> {
+  private async rollback(
+    scopes: { formSeq?: number; settingsSeq?: number },
+    err: unknown
+  ): Promise<void> {
     console.error('Failed to persist settings, rolling back:', err);
-    if (this.disposed || seq !== this.mutationSeq) {
+    if (this.disposed) {
+      return;
+    }
+    const formStillCurrent =
+      scopes.formSeq !== undefined && scopes.formSeq === this.formSeq;
+    const settingsStillCurrent =
+      scopes.settingsSeq !== undefined && scopes.settingsSeq === this.settingsSeq;
+    if (!formStillCurrent && !settingsStillCurrent) {
       return;
     }
 
     const restored = await this.getSettingsFn().catch(() => ({ ...this.lastPersisted }));
-    if (this.disposed || seq !== this.mutationSeq) {
+    if (this.disposed) {
+      return;
+    }
+
+    const canRollbackForm =
+      scopes.formSeq !== undefined && scopes.formSeq === this.formSeq;
+    const canRollbackSettings =
+      scopes.settingsSeq !== undefined && scopes.settingsSeq === this.settingsSeq;
+    if (!canRollbackForm && !canRollbackSettings) {
       return;
     }
 
     const prev = this.currentSettings;
-    this.currentSettings = { ...restored };
-    this.lastPersisted = { ...restored };
+    const nextCurrent: AppSettings = { ...this.currentSettings };
+    const nextPersisted: AppSettings = { ...this.lastPersisted };
+
+    if (canRollbackForm) {
+      nextCurrent.form_mode = restored.form_mode;
+      nextCurrent.humanoid_variant = restored.humanoid_variant;
+      nextPersisted.form_mode = restored.form_mode;
+      nextPersisted.humanoid_variant = restored.humanoid_variant;
+    }
+
+    if (canRollbackSettings) {
+      nextCurrent.auto_return_delay_sec = restored.auto_return_delay_sec;
+      nextCurrent.fullscreen_mode = restored.fullscreen_mode;
+      nextCurrent.pet_scale = restored.pet_scale;
+      nextPersisted.auto_return_delay_sec = restored.auto_return_delay_sec;
+      nextPersisted.fullscreen_mode = restored.fullscreen_mode;
+      nextPersisted.pet_scale = restored.pet_scale;
+      this.pendingScaleDirty = false;
+    }
+
+    this.currentSettings = nextCurrent;
+    this.lastPersisted = nextPersisted;
 
     this.onApplyRuntime(
       { ...this.currentSettings },
       {
         formOrDelayChanged:
-          prev.form_mode !== restored.form_mode ||
-          prev.humanoid_variant !== restored.humanoid_variant ||
-          prev.auto_return_delay_sec !== restored.auto_return_delay_sec,
-        fullscreenChanged: prev.fullscreen_mode !== restored.fullscreen_mode,
-        scaleChanged: Math.abs(prev.pet_scale - restored.pet_scale) > 1e-4,
+          prev.form_mode !== this.currentSettings.form_mode ||
+          prev.humanoid_variant !== this.currentSettings.humanoid_variant ||
+          prev.auto_return_delay_sec !== this.currentSettings.auto_return_delay_sec,
+        fullscreenChanged: prev.fullscreen_mode !== this.currentSettings.fullscreen_mode,
+        scaleChanged: Math.abs(prev.pet_scale - this.currentSettings.pet_scale) > 1e-4,
         isRollback: true,
       }
     );
@@ -284,30 +343,54 @@ export class SettingsSyncCoordinator {
 
   private async persistImmediate(
     next: AppSettings,
-    seq: number,
+    seqs: { formSeq?: number; settingsSeq?: number },
     flags: {
       formChanged: boolean;
-      delayChanged: boolean;
-      fullscreenChanged: boolean;
+      needsSettingsSave: boolean;
     }
   ): Promise<void> {
     try {
-      let persistedSnapshot: AppSettings | null = null;
       if (flags.formChanged) {
-        persistedSnapshot = await this.setFormFn(next.form_mode, next.humanoid_variant);
+        const formSnapshot = await this.setFormFn(
+          next.form_mode,
+          next.humanoid_variant
+        );
+        if (
+          formSnapshot &&
+          !this.disposed &&
+          seqs.formSeq !== undefined &&
+          seqs.formSeq === this.formSeq
+        ) {
+          this.lastPersisted = {
+            ...this.lastPersisted,
+            form_mode: formSnapshot.form_mode,
+            humanoid_variant: formSnapshot.humanoid_variant,
+          };
+        }
       }
-      if (flags.delayChanged || flags.fullscreenChanged) {
-        persistedSnapshot = await this.saveSettingsFn({
+      if (flags.needsSettingsSave) {
+        const savedSnapshot = await this.saveSettingsFn({
           auto_return_delay_sec: next.auto_return_delay_sec,
           fullscreen_mode: next.fullscreen_mode,
           pet_scale: next.pet_scale,
         });
-      }
-      if (persistedSnapshot && !this.disposed && seq === this.mutationSeq) {
-        this.lastPersisted = { ...persistedSnapshot };
+        if (
+          savedSnapshot &&
+          !this.disposed &&
+          seqs.settingsSeq !== undefined &&
+          seqs.settingsSeq === this.settingsSeq
+        ) {
+          this.lastPersisted = {
+            ...this.lastPersisted,
+            auto_return_delay_sec: savedSnapshot.auto_return_delay_sec,
+            fullscreen_mode: savedSnapshot.fullscreen_mode,
+            pet_scale: savedSnapshot.pet_scale,
+          };
+          this.pendingScaleDirty = false;
+        }
       }
     } catch (err) {
-      await this.rollback(seq, err);
+      await this.rollback(seqs, err);
     }
   }
 
@@ -328,7 +411,6 @@ export class SettingsSyncCoordinator {
       return;
     }
 
-    const seq = ++this.mutationSeq;
     this.currentSettings = { ...next };
 
     this.onApplyRuntime(
@@ -342,16 +424,33 @@ export class SettingsSyncCoordinator {
     );
 
     if (formChanged || delayChanged || fullscreenChanged) {
+      const hasUnpersistedScale =
+        this.pendingScaleDirty ||
+        this.pendingScalePatch !== null ||
+        Math.abs(next.pet_scale - this.lastPersisted.pet_scale) > 1e-4;
+      const needsSettingsSave =
+        delayChanged || fullscreenChanged || hasUnpersistedScale;
+
       this.clearPendingTimer();
       this.pendingScalePatch = null;
-      void this.persistImmediate(
-        { ...this.currentSettings },
-        seq,
-        { formChanged, delayChanged, fullscreenChanged }
-      );
+
+      const seqs: { formSeq?: number; settingsSeq?: number } = {};
+      if (formChanged) {
+        seqs.formSeq = ++this.formSeq;
+      }
+      if (needsSettingsSave) {
+        seqs.settingsSeq = ++this.settingsSeq;
+      }
+
+      void this.persistImmediate({ ...this.currentSettings }, seqs, {
+        formChanged,
+        needsSettingsSave,
+      });
       return;
     }
 
+    const seq = ++this.settingsSeq;
+    this.pendingScaleDirty = true;
     this.pendingScalePatch = {
       patch: { pet_scale: next.pet_scale },
       seq,
@@ -371,12 +470,18 @@ export class SettingsSyncCoordinator {
     this.pendingScalePatch = null;
     void this.saveSettingsFn(patch)
       .then((saved) => {
-        if (!this.disposed && seq === this.mutationSeq) {
-          this.lastPersisted = { ...saved };
+        if (!this.disposed && seq === this.settingsSeq) {
+          this.lastPersisted = {
+            ...this.lastPersisted,
+            auto_return_delay_sec: saved.auto_return_delay_sec,
+            fullscreen_mode: saved.fullscreen_mode,
+            pet_scale: saved.pet_scale,
+          };
+          this.pendingScaleDirty = false;
         }
       })
       .catch((err) => {
-        void this.rollback(seq, err);
+        void this.rollback({ settingsSeq: seq }, err);
       });
   }
 
@@ -396,7 +501,7 @@ export class SettingsSyncCoordinator {
       this.currentSettings.form_mode !== formMode ||
       this.currentSettings.humanoid_variant !== humanoidVariant;
     if (changed) {
-      this.mutationSeq += 1;
+      this.formSeq += 1;
       this.currentSettings = {
         ...this.currentSettings,
         form_mode: formMode,
@@ -413,6 +518,7 @@ export class SettingsSyncCoordinator {
     this.disposed = true;
     this.clearPendingTimer();
     this.pendingScalePatch = null;
+    this.pendingScaleDirty = false;
   }
 }
 
@@ -669,7 +775,7 @@ export class SettingsModal {
     quickSection.append(this.redDotBtn, hintEl);
     this.root.appendChild(quickSection);
 
-    // Prevent pointer/wheel events inside modal from triggering stage drag/volume
+    // Prevent pointer/wheel/contextmenu events inside modal from triggering stage drag/volume/browser menu
     this.root.addEventListener(
       'pointerdown',
       (evt) => {
@@ -683,6 +789,14 @@ export class SettingsModal {
         evt.stopPropagation();
       },
       { passive: true, signal: this.ac.signal }
+    );
+    this.root.addEventListener(
+      'contextmenu',
+      (evt) => {
+        evt.preventDefault();
+        evt.stopPropagation();
+      },
+      { signal: this.ac.signal }
     );
 
     window.addEventListener(

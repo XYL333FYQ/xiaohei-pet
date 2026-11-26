@@ -6,6 +6,7 @@ import { HeixiuEffect } from '../src/scene/heixiuEffect';
 import {
   HeadRubDetector,
   PetFSM,
+  PetPointerController,
   computeTargetFps,
   projectScreenHitbox,
   unprojectNdcToZ0,
@@ -372,6 +373,168 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     expect(humanAdapter.animHistory).not.toContain('peek_edge');
 
     humanHarness.fsm.dispose();
+  });
+
+  it('aborts portal reposition midpoint teleport if user grabs humanoid during portal closing', async () => {
+    const humanHarness = await createHarness('humanoid_black', 0.4);
+
+    humanHarness.fsm.startDrag(640, 620);
+    humanHarness.fsm.dragMove(10, 620, 0.05);
+    humanHarness.fsm.endDrag();
+
+    // Step 0.1s (before 0.2s midpoint), then user grabs humanoid again and drags to (520, 310)
+    humanHarness.fsm.step(0.1);
+    humanHarness.fsm.startDrag(10, 620);
+    humanHarness.fsm.dragMove(520, 310, 0.05);
+    const draggedPos = humanHarness.fsm.getPosition();
+
+    // Advance past 0.2s midpoint -> midpoint callback must NOT overwrite dragged coordinates
+    for (let i = 0; i < 6; i++) {
+      humanHarness.fsm.step(0.1);
+      await Promise.resolve();
+    }
+
+    expect(humanHarness.fsm.getState()).toBe('dragging');
+    expect(humanHarness.fsm.getPosition().x).toBeCloseTo(draggedPos.x, 5);
+    expect(humanHarness.fsm.getPosition().y).toBeCloseTo(draggedPos.y, 5);
+
+    humanHarness.fsm.endDrag();
+    humanHarness.fsm.dispose();
+  });
+
+  it('keeps PetFSM seated and pauses autonomous patrol when cornerMini is active', async () => {
+    const { fsm, adapters } = await createHarness('cat');
+    const cat = adapters.get('cat')!;
+
+    fsm.setCornerMini(true);
+    fsm.setPosition(1184, 688);
+    expect(fsm.getBaseAnim()).toBe('sit');
+    expect(cat.lastAnim()).toBe('sit');
+
+    // Advance well past patrolIntervalSec (7.5s): must stay idle/sit in the corner, never patrol
+    for (let i = 0; i < 120; i++) {
+      fsm.step(0.1);
+    }
+    expect(fsm.getState()).toBe('idle');
+    expect(fsm.getBaseAnim()).toBe('sit');
+    expect(fsm.getPosition().x).toBeCloseTo(1184, 5);
+    expect(fsm.getPosition().y).toBeCloseTo(688, 5);
+
+    // Exiting cornerMini restores idle and allows normal patrol again
+    fsm.setCornerMini(false);
+    expect(fsm.getBaseAnim()).toBe('idle');
+
+    fsm.dispose();
+  });
+
+  it('syncs active baseAnim (sit/sleep) onto newly mounted adapter via syncMountedAdapter', async () => {
+    const { fsm, formCoordinator, adapters } = await createHarness('cat');
+
+    fsm.setManualBaseAnim('sleep');
+    expect(fsm.getBaseAnim()).toBe('sleep');
+
+    await formCoordinator.forceSwitch('humanoid_black');
+    const humanoid = adapters.get('humanoid_black')!;
+    fsm.syncMountedAdapter(humanoid.adapter);
+    expect(humanoid.lastAnim()).toBe('sleep');
+
+    // Switching from cat peek_edge to humanoid clamps peek_edge safely to idle
+    await formCoordinator.forceSwitch('cat');
+    fsm.setManualBaseAnim('peek_edge');
+    await formCoordinator.forceSwitch('humanoid_white');
+    const humanoidWhite = adapters.get('humanoid_white')!;
+    fsm.syncMountedAdapter(humanoidWhite.adapter);
+    expect(humanoidWhite.lastAnim()).toBe('idle');
+
+    fsm.dispose();
+  });
+
+  it('captures pointer, expands drag hitbox on dragStarted, and cleans up dragging on pointercancel and window.blur', async () => {
+    const { fsm } = await createHarness('cat');
+    const canvas = document.createElement('canvas');
+    const captured = new Set<number>();
+    const setPointerCapture = vi.fn((id: number) => {
+      captured.add(id);
+    });
+    const releasePointerCapture = vi.fn((id: number) => {
+      captured.delete(id);
+    });
+    const hasPointerCapture = vi.fn((id: number) => captured.has(id));
+    Object.assign(canvas, {
+      setPointerCapture,
+      releasePointerCapture,
+      hasPointerCapture,
+    });
+    document.body.appendChild(canvas);
+
+    const petHitbox = { id: 'pet', x: 600, y: 500, w: 100, h: 150 };
+    const dragEvents: boolean[] = [];
+    const clickSpy = vi.spyOn(fsm, 'onClick');
+
+    const controller = new PetPointerController({
+      domElement: canvas,
+      petFSM: fsm,
+      headRubDetector: new HeadRubDetector(),
+      getPetHitbox: () => petHitbox,
+      isPointInPetHitbox: (x, y) =>
+        x >= petHitbox.x &&
+        x <= petHitbox.x + petHitbox.w &&
+        y >= petHitbox.y &&
+        y <= petHitbox.y + petHitbox.h,
+      onDragStateChange: (dragging) => {
+        dragEvents.push(dragging);
+      },
+    });
+
+    const emitPointer = (
+      target: EventTarget,
+      type: string,
+      opts: { pointerId?: number; clientX: number; clientY: number }
+    ) => {
+      const evt = new Event(type, { bubbles: true, cancelable: true }) as Event & {
+        pointerId: number;
+        clientX: number;
+        clientY: number;
+        button: number;
+        buttons: number;
+      };
+      evt.pointerId = opts.pointerId ?? 7;
+      evt.clientX = opts.clientX;
+      evt.clientY = opts.clientY;
+      evt.button = 0;
+      evt.buttons = type === 'pointerup' ? 0 : 1;
+      target.dispatchEvent(evt);
+    };
+
+    // 1. pointerdown -> drag move > 4px -> pointercancel cleans up without triggering click
+    emitPointer(canvas, 'pointerdown', { pointerId: 7, clientX: 640, clientY: 560 });
+    expect(setPointerCapture).toHaveBeenCalledWith(7);
+    expect(dragEvents).toEqual([]);
+
+    emitPointer(window, 'pointermove', { pointerId: 7, clientX: 720, clientY: 420 });
+    expect(fsm.getState()).toBe('dragging');
+    expect(dragEvents).toEqual([true]);
+
+    emitPointer(window, 'pointercancel', { pointerId: 7, clientX: 720, clientY: 420 });
+    expect(fsm.getState()).not.toBe('dragging');
+    expect(releasePointerCapture).toHaveBeenCalledWith(7);
+    expect(dragEvents).toEqual([true, false]);
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    // 2. pointerdown -> drag move > 4px -> window.blur cleans up without triggering click
+    emitPointer(canvas, 'pointerdown', { pointerId: 9, clientX: 640, clientY: 560 });
+    emitPointer(window, 'pointermove', { pointerId: 9, clientX: 700, clientY: 460 });
+    expect(fsm.getState()).toBe('dragging');
+
+    window.dispatchEvent(new Event('blur'));
+    expect(fsm.getState()).not.toBe('dragging');
+    expect(releasePointerCapture).toHaveBeenCalledWith(9);
+    expect(dragEvents).toEqual([true, false, true, false]);
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    controller.dispose();
+    canvas.remove();
+    fsm.dispose();
   });
 });
 

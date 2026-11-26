@@ -92,15 +92,20 @@ export function collectMaterialTextures(
 }
 
 /**
- * Traverses `root` and disposes all unique BufferGeometries, Materials, and Textures
- * (including ShaderMaterial uniform textures) exactly once each.
+ * Traverses `root` and disposes all unique BufferGeometries, Materials, Textures
+ * (including ShaderMaterial uniform textures), and Skeleton bone textures exactly once each.
  */
 export function disposeObject3DTree(root: THREE.Object3D): DisposalCounts {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
+  const skeletons = new Set<THREE.Skeleton>();
 
   root.traverse((obj) => {
+    if (obj instanceof THREE.SkinnedMesh && obj.skeleton) {
+      skeletons.add(obj.skeleton);
+    }
+
     if ('geometry' in obj) {
       const geom = (obj as { geometry?: unknown }).geometry;
       if (geom instanceof THREE.BufferGeometry) {
@@ -126,6 +131,9 @@ export function disposeObject3DTree(root: THREE.Object3D): DisposalCounts {
     collectMaterialTextures(material, textures);
   }
 
+  for (const skeleton of skeletons) {
+    skeleton.dispose();
+  }
   for (const texture of textures) {
     texture.dispose();
   }

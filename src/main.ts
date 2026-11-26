@@ -19,6 +19,7 @@ import { HeixiuEffect } from './scene/heixiuEffect';
 import {
   HeadRubDetector,
   PetFSM,
+  PetPointerController,
   projectScreenHitbox,
   unprojectNdcToZ0,
 } from './scene/petFSM';
@@ -101,7 +102,9 @@ async function bootstrap(): Promise<void> {
     antialias: true,
     powerPreference: 'low-power',
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(
+    inTauri ? 1 : Math.min(window.devicePixelRatio || 1, 2)
+  );
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -175,11 +178,13 @@ async function bootstrap(): Promise<void> {
   const formCoordinator = new FormCoordinator({
     scene: petStage,
     heixiu,
+    isRenderingPaused: isEffectivelyHidden,
     onFormChanged: (form) => {
       syncCameraPresetForForm(form);
       syncFormButtons(form);
       const nextAdapter = formCoordinator.getAdapter();
       if (nextAdapter) {
+        petFSM.syncMountedAdapter(nextAdapter);
         nextAdapter.setSpeechActive(currentSpeech);
         if (currentEye !== 'normal') {
           boneController.setTargetPose({ eye: currentEye });
@@ -468,6 +473,7 @@ async function bootstrap(): Promise<void> {
   // Cached screen hitbox (updated at <=15Hz or on discrete layout changes) for O(1) hit tests & Tauri IPC
   let cachedPetHitbox: HitboxRect = { id: 'pet', x: 0, y: 0, w: 0, h: 0 };
   let lastHitboxReportMs = 0;
+  let pointerController: PetPointerController | null = null;
 
   const isPointInCachedHitbox = (x: number, y: number): boolean =>
     cachedPetHitbox.w > 0 &&
@@ -496,7 +502,13 @@ async function bootstrap(): Promise<void> {
       );
     }
     const modalHitbox = hidden ? null : (settingsModal?.getHitboxRect() ?? null);
-    const nextBoxes = hidden ? [] : buildHitboxes(cachedPetHitbox, modalHitbox);
+    const dragViewport =
+      !hidden && pointerController?.isDragging()
+        ? { w: window.innerWidth, h: window.innerHeight }
+        : null;
+    const nextBoxes = hidden
+      ? []
+      : buildHitboxes(cachedPetHitbox, modalHitbox, dragViewport);
     lastHitboxReportMs = nowMs;
 
     if (
@@ -559,105 +571,29 @@ async function bootstrap(): Promise<void> {
 
   // Pointer & wheel interaction handling
   const headRubDetector = new HeadRubDetector();
-  let pointerDown = false;
-  let pointerMoved = false;
-  let pointerOnPet = false;
-  let dragStarted = false;
-  let pointerStartX = 0;
-  let pointerStartY = 0;
-  let lastPointerX = 0;
-  let lastPointerY = 0;
-  let lastPointerTime = performance.now();
-
-  renderer.domElement.addEventListener(
-    'pointerdown',
-    (evt) => {
-      pointerDown = true;
-      pointerMoved = false;
-      dragStarted = false;
-      pointerOnPet = isPointInCachedHitbox(evt.clientX, evt.clientY);
-      pointerStartX = evt.clientX;
-      pointerStartY = evt.clientY;
-      lastPointerX = evt.clientX;
-      lastPointerY = evt.clientY;
-      lastPointerTime = performance.now();
+  pointerController = new PetPointerController({
+    domElement: renderer.domElement,
+    petFSM,
+    headRubDetector,
+    getPetHitbox: () => cachedPetHitbox,
+    isPointInPetHitbox: isPointInCachedHitbox,
+    isOrbitMode: () => !inTauri && stage0OrbitMode,
+    onOrbitMove: (dx, dy) => {
+      orbit.azimuth -= dx * 0.008;
+      orbit.polar = THREE.MathUtils.clamp(orbit.polar - dy * 0.006, 0.35, 2.55);
+      applyCameraOrbit();
     },
-    { signal: ac.signal }
-  );
-
-  window.addEventListener(
-    'pointermove',
-    (evt) => {
-      const now = performance.now();
-      const dt = Math.max(0.001, (now - lastPointerTime) / 1000);
-      const dx = evt.clientX - lastPointerX;
-      const dy = evt.clientY - lastPointerY;
-      lastPointerX = evt.clientX;
-      lastPointerY = evt.clientY;
-      lastPointerTime = now;
-
-      if (petFSM.isRedDotMode()) {
-        petFSM.updateRedDotTarget(evt.clientX, evt.clientY);
-        redDotEl.style.left = `${evt.clientX}px`;
-        redDotEl.style.top = `${evt.clientY}px`;
+    onDragStateChange: (dragging) => {
+      if (!dragging) {
+        syncPetStageTransform();
       }
-
-      if (pointerDown) {
-        const totalMove = Math.hypot(
-          evt.clientX - pointerStartX,
-          evt.clientY - pointerStartY
-        );
-        if (totalMove > 4) {
-          pointerMoved = true;
-        }
-
-        if (!inTauri && stage0OrbitMode && evt.buttons === 1) {
-          orbit.azimuth -= dx * 0.008;
-          orbit.polar = THREE.MathUtils.clamp(orbit.polar - dy * 0.006, 0.35, 2.55);
-          applyCameraOrbit();
-          petFSM.notifyActivity();
-          return;
-        }
-
-        if ((inTauri || !stage0OrbitMode) && pointerOnPet) {
-          if (!dragStarted && totalMove > 4) {
-            dragStarted = true;
-            petFSM.startDrag(pointerStartX, pointerStartY);
-          }
-          if (dragStarted) {
-            petFSM.dragMove(evt.clientX, evt.clientY, dt);
-          }
-        }
-        return;
-      }
-
-      petFSM.setCursorPosition(evt.clientX, evt.clientY);
-
-      if (headRubDetector.update(evt.clientX, evt.clientY, dx, cachedPetHitbox, now)) {
-        petFSM.onPetHead();
-      }
+      refreshHitboxes(inTauri, performance.now(), true);
     },
-    { signal: ac.signal }
-  );
-
-  window.addEventListener(
-    'pointerup',
-    () => {
-      if (!pointerDown) {
-        return;
-      }
-      pointerDown = false;
-
-      if (dragStarted) {
-        dragStarted = false;
-        petFSM.endDrag();
-      } else if (!pointerMoved && pointerOnPet) {
-        petFSM.onClick();
-      }
-      pointerOnPet = false;
+    onRedDotMove: (x, y) => {
+      redDotEl.style.left = `${x}px`;
+      redDotEl.style.top = `${y}px`;
     },
-    { signal: ac.signal }
-  );
+  });
 
   renderer.domElement.addEventListener(
     'contextmenu',
@@ -842,6 +778,7 @@ async function bootstrap(): Promise<void> {
     petFSM.setHidden(hidden);
     renderer.domElement.style.visibility = hidden ? 'hidden' : 'visible';
     if (hidden) {
+      pointerController?.cancel();
       redDotEl.style.display = 'none';
       if (settingsModal?.isOpen()) {
         settingsModal.close();
@@ -865,12 +802,14 @@ async function bootstrap(): Promise<void> {
 
     if (wantCornerMini && !cornerMiniActive) {
       cornerMiniActive = true;
+      petFSM.setCornerMini(true);
       petFSM.setPosition(
         Math.max(60, window.innerWidth - 96),
         Math.max(60, window.innerHeight - 32)
       );
     } else if (!wantCornerMini && cornerMiniActive) {
       cornerMiniActive = false;
+      petFSM.setCornerMini(false);
       const safeX = Math.min(
         Math.max(140, petFSM.getPosition().x),
         Math.max(140, window.innerWidth - 140)
@@ -885,6 +824,7 @@ async function bootstrap(): Promise<void> {
   teardownRuntime = (): void => {
     settingsSync.flushPendingSave();
     settingsSync.dispose();
+    pointerController?.dispose();
     stopRenderLoop();
     settingsModal?.dispose();
     petFSM.dispose();
