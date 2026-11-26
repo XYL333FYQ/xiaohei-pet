@@ -1,0 +1,862 @@
+import * as THREE from 'three';
+import type { BoneController } from './boneController';
+import type { FormCoordinator } from './formCoordinator';
+import type { HeixiuEffect } from './heixiuEffect';
+import type {
+  BaseAnimType,
+  HitboxRect,
+  PetActionPayload,
+} from '../types/protocol';
+
+export type PetInteractionState =
+  | 'idle'
+  | 'patrol'
+  | 'dragging'
+  | 'petting'
+  | 'startled'
+  | 'red_dot'
+  | 'peek_edge'
+  | 'ai_action';
+
+export type EdgeSide = 'left' | 'right' | null;
+
+export interface PetFSMDeps {
+  formCoordinator: FormCoordinator;
+  boneController: BoneController;
+  heixiu: HeixiuEffect;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  groundRatioY?: number;
+  edgeThresholdPx?: number;
+  safeMarginPx?: number;
+  patrolIntervalSec?: number;
+}
+
+const MAX_FRAME_DT = 0.1;
+const IDLE_THROTTLE_SEC = 10;
+const RAPID_CLICK_WINDOW_MS = 1200;
+const RAPID_CLICK_THRESHOLD = 4;
+const DEFAULT_VIEWPORT_W = 1280;
+const DEFAULT_VIEWPORT_H = 720;
+const DEFAULT_GROUND_RATIO_Y = 0.86;
+const DEFAULT_EDGE_THRESHOLD_PX = 48;
+const DEFAULT_SAFE_MARGIN_PX = 140;
+const DEFAULT_PATROL_INTERVAL_SEC = 7.5;
+
+function clampFinite(
+  value: number,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(Math.max(value, min), max);
+}
+
+/**
+ * Computes target render cadence based on idle duration and visibility:
+ * - hidden -> 0 FPS (pause rAF)
+ * - idle >= 10s -> 24 FPS
+ * - active (< 10s) -> 60 FPS
+ */
+export function computeTargetFps(
+  idleSec: number,
+  isHidden: boolean
+): 60 | 24 | 0 {
+  if (isHidden) {
+    return 0;
+  }
+  if (Number.isFinite(idleSec) && idleSec >= IDLE_THROTTLE_SEC) {
+    return 24;
+  }
+  return 60;
+}
+
+/**
+ * Projects an Object3D's world-space Box3 into logical CSS pixel coordinates.
+ */
+export function projectScreenHitbox(
+  object: THREE.Object3D,
+  camera: THREE.Camera,
+  viewportW: number,
+  viewportH: number,
+  id = 'pet'
+): HitboxRect {
+  if (
+    !Number.isFinite(viewportW) ||
+    !Number.isFinite(viewportH) ||
+    viewportW <= 0 ||
+    viewportH <= 0
+  ) {
+    return { id, x: 0, y: 0, w: 0, h: 0 };
+  }
+
+  object.updateWorldMatrix(true, true);
+  camera.updateMatrixWorld();
+
+  const box = new THREE.Box3().setFromObject(object);
+  if (box.isEmpty()) {
+    return { id, x: 0, y: 0, w: 0, h: 0 };
+  }
+
+  const xs = [box.min.x, box.max.x];
+  const ys = [box.min.y, box.max.y];
+  const zs = [box.min.z, box.max.z];
+  const corner = new THREE.Vector3();
+
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let projectedAny = false;
+
+  for (const x of xs) {
+    for (const y of ys) {
+      for (const z of zs) {
+        corner.set(x, y, z).project(camera);
+        if (!Number.isFinite(corner.x) || !Number.isFinite(corner.y)) {
+          continue;
+        }
+        const sx = (corner.x * 0.5 + 0.5) * viewportW;
+        const sy = (-corner.y * 0.5 + 0.5) * viewportH;
+        minX = Math.min(minX, sx);
+        maxX = Math.max(maxX, sx);
+        minY = Math.min(minY, sy);
+        maxY = Math.max(maxY, sy);
+        projectedAny = true;
+      }
+    }
+  }
+
+  if (!projectedAny) {
+    return { id, x: 0, y: 0, w: 0, h: 0 };
+  }
+
+  const clampedMinX = Math.min(Math.max(minX, 0), viewportW);
+  const clampedMaxX = Math.min(Math.max(maxX, 0), viewportW);
+  const clampedMinY = Math.min(Math.max(minY, 0), viewportH);
+  const clampedMaxY = Math.min(Math.max(maxY, 0), viewportH);
+
+  return {
+    id,
+    x: clampedMinX,
+    y: clampedMinY,
+    w: Math.max(0, clampedMaxX - clampedMinX),
+    h: Math.max(0, clampedMaxY - clampedMinY),
+  };
+}
+
+/**
+ * Pure Three.js-compatible interaction state machine & priority arbiter:
+ * dragging > petting / startled > red_dot / peek_edge > ai_action > patrol / idle.
+ * Enforces dt <= 0.1s clamping across all subsystems (including unhide recovery).
+ */
+export class PetFSM {
+  private readonly formCoordinator: FormCoordinator;
+  private readonly boneController: BoneController;
+  private readonly heixiu: HeixiuEffect;
+
+  private viewportWidth: number;
+  private viewportHeight: number;
+  private readonly groundRatioY: number;
+  private readonly edgeThresholdPx: number;
+  private readonly safeMarginPx: number;
+  private readonly patrolIntervalSec: number;
+
+  private state: PetInteractionState = 'idle';
+  private baseAnim: BaseAnimType = 'idle';
+  private screenX: number;
+  private screenY: number;
+  private groundY: number;
+
+  private idleSec = 0;
+  private isHidden = false;
+  private lastStepDt = 0;
+  private elapsedMs = 0;
+
+  private stateTimer = 0;
+  private patrolCooldown: number;
+  private patrolTargetX: number;
+  private patrolDirection = 1;
+
+  private dragTilt = 0;
+  private fallVelY = 0;
+  private isFalling = false;
+  private squashTimer = 0;
+
+  private edgeSide: EdgeSide = null;
+  private facingYaw = 0;
+  private portalMoveInFlight = false;
+
+  private redDotActive = false;
+  private redDotTarget: { x: number; y: number } = { x: 0, y: 0 };
+  private clickTimestamps: number[] = [];
+  private disposed = false;
+
+  constructor(deps: PetFSMDeps) {
+    this.formCoordinator = deps.formCoordinator;
+    this.boneController = deps.boneController;
+    this.heixiu = deps.heixiu;
+
+    this.viewportWidth =
+      deps.viewportWidth && deps.viewportWidth > 0
+        ? deps.viewportWidth
+        : DEFAULT_VIEWPORT_W;
+    this.viewportHeight =
+      deps.viewportHeight && deps.viewportHeight > 0
+        ? deps.viewportHeight
+        : DEFAULT_VIEWPORT_H;
+    this.groundRatioY = deps.groundRatioY ?? DEFAULT_GROUND_RATIO_Y;
+    this.edgeThresholdPx = deps.edgeThresholdPx ?? DEFAULT_EDGE_THRESHOLD_PX;
+    this.safeMarginPx = deps.safeMarginPx ?? DEFAULT_SAFE_MARGIN_PX;
+    this.patrolIntervalSec =
+      deps.patrolIntervalSec ?? DEFAULT_PATROL_INTERVAL_SEC;
+
+    this.groundY = this.viewportHeight * this.groundRatioY;
+    this.screenX = this.viewportWidth * 0.5;
+    this.screenY = this.groundY;
+    this.patrolCooldown = this.patrolIntervalSec;
+    this.patrolTargetX = this.screenX;
+  }
+
+  private getEffectiveSafeMargin(): number {
+    return Math.min(this.safeMarginPx, this.viewportWidth * 0.35);
+  }
+
+  private isCatForm(): boolean {
+    const adapter = this.formCoordinator.getAdapter();
+    if (adapter) {
+      return adapter.kind === 'cat';
+    }
+    return this.formCoordinator.getActiveForm() === 'cat';
+  }
+
+  private setBaseAnimSafe(anim: BaseAnimType): void {
+    const resolved = !this.isCatForm() && anim === 'peek_edge' ? 'idle' : anim;
+    this.baseAnim = resolved;
+    this.formCoordinator.getAdapter()?.setBaseAnim(resolved);
+  }
+
+  private detectEdgeSide(x: number): EdgeSide {
+    if (x <= this.edgeThresholdPx) {
+      return 'left';
+    }
+    if (x >= this.viewportWidth - this.edgeThresholdPx) {
+      return 'right';
+    }
+    return null;
+  }
+
+  private triggerPortalReposition(targetX?: number): void {
+    if (this.portalMoveInFlight) {
+      return;
+    }
+
+    const safeMargin = this.getEffectiveSafeMargin();
+    const minX = safeMargin;
+    const maxX = Math.max(minX, this.viewportWidth - safeMargin);
+
+    let resolvedX: number;
+    if (targetX !== undefined && Number.isFinite(targetX)) {
+      resolvedX = Math.min(Math.max(targetX, minX), maxX);
+    } else if (this.screenX <= this.viewportWidth * 0.5) {
+      resolvedX = Math.min(maxX, Math.max(minX, minX + 40));
+    } else {
+      resolvedX = Math.max(minX, Math.min(maxX, maxX - 40));
+    }
+
+    this.portalMoveInFlight = true;
+    void this.heixiu
+      .playPortalTransition(() => {
+        this.screenX = resolvedX;
+        this.screenY = this.groundY;
+        this.edgeSide = null;
+        this.facingYaw = 0;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.portalMoveInFlight = false;
+      });
+  }
+
+  private applyEdgeReaction(edge: Exclude<EdgeSide, null>): void {
+    this.screenY = this.groundY;
+    this.isFalling = false;
+    this.fallVelY = 0;
+
+    if (this.isCatForm()) {
+      this.state = 'peek_edge';
+      this.edgeSide = edge;
+      this.screenX =
+        edge === 'left'
+          ? Math.min(this.edgeThresholdPx, this.viewportWidth * 0.15)
+          : Math.max(
+              this.viewportWidth - this.edgeThresholdPx,
+              this.viewportWidth * 0.85
+            );
+      this.facingYaw = edge === 'left' ? Math.PI * 0.42 : -Math.PI * 0.42;
+      this.setBaseAnimSafe('peek_edge');
+      this.boneController.setTargetPose({
+        head_yaw: edge === 'left' ? 28 : -28,
+        head_pitch: -6,
+        head_roll: edge === 'left' ? -14 : 14,
+        ears: 'alert',
+        tail_speed: 1.2,
+        eye: 'normal',
+      });
+      return;
+    }
+
+    // Humanoid never enters peek_edge: use short-range Heixiu portal back inside safe margin.
+    this.edgeSide = null;
+    this.state = 'idle';
+    this.setBaseAnimSafe('idle');
+    this.boneController.setTargetPose(undefined);
+    this.triggerPortalReposition();
+  }
+
+  computeTargetFps(
+    idleSec = this.idleSec,
+    isHidden = this.isHidden
+  ): 60 | 24 | 0 {
+    return computeTargetFps(idleSec, isHidden);
+  }
+
+  getTargetFps(): 60 | 24 | 0 {
+    return computeTargetFps(this.idleSec, this.isHidden);
+  }
+
+  getState(): PetInteractionState {
+    return this.state;
+  }
+
+  getBaseAnim(): BaseAnimType {
+    return this.baseAnim;
+  }
+
+  setManualBaseAnim(anim: BaseAnimType): void {
+    if (this.disposed || this.state === 'dragging') {
+      return;
+    }
+    this.idleSec = 0;
+    this.state = 'idle';
+    this.edgeSide = null;
+    this.facingYaw = 0;
+    this.redDotActive = false;
+    this.setBaseAnimSafe(anim);
+  }
+
+  getPosition(): { x: number; y: number } {
+    return { x: this.screenX, y: this.screenY };
+  }
+
+  getEdgeSide(): EdgeSide {
+    return this.edgeSide;
+  }
+
+  getFacingYaw(): number {
+    return this.facingYaw;
+  }
+
+  getDragTilt(): number {
+    return this.dragTilt;
+  }
+
+  getBounceScale(): { x: number; y: number } {
+    if (this.squashTimer <= 0) {
+      return { x: 1, y: 1 };
+    }
+    const t = 1 - this.squashTimer / 0.24;
+    const wave = Math.sin(t * Math.PI * 2) * (1 - t) * 0.14;
+    return {
+      x: 1 + wave,
+      y: Math.max(0.75, 1 - wave),
+    };
+  }
+
+  getIdleSec(): number {
+    return this.idleSec;
+  }
+
+  getIsHidden(): boolean {
+    return this.isHidden;
+  }
+
+  getLastStepDt(): number {
+    return this.lastStepDt;
+  }
+
+  isRedDotMode(): boolean {
+    return this.redDotActive;
+  }
+
+  getRedDotTarget(): { x: number; y: number } | null {
+    return this.redDotActive ? { ...this.redDotTarget } : null;
+  }
+
+  setViewportSize(width: number, height: number): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return;
+    }
+    const ratioX = this.viewportWidth > 0 ? this.screenX / this.viewportWidth : 0.5;
+    this.viewportWidth = width;
+    this.viewportHeight = height;
+    this.groundY = height * this.groundRatioY;
+    this.screenX = clampFinite(ratioX * width, 0, width, width * 0.5);
+    if (this.state !== 'dragging' && !this.isFalling) {
+      this.screenY = this.groundY;
+    }
+  }
+
+  setHidden(hidden: boolean): void {
+    this.isHidden = Boolean(hidden);
+  }
+
+  notifyActivity(): void {
+    this.idleSec = 0;
+  }
+
+  setCursorPosition(x: number, y: number): void {
+    const adapter = this.formCoordinator.getAdapter();
+    if (!adapter || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+
+    const spanX = Math.max(120, this.viewportWidth * 0.35);
+    const spanY = Math.max(120, this.viewportHeight * 0.35);
+    const headAnchorY = this.screenY - 90;
+
+    const nx = clampFinite((x - this.screenX) / spanX, -1, 1, 0);
+    const ny = clampFinite((headAnchorY - y) / spanY, -1, 1, 0);
+    adapter.setGazeTarget(nx, ny);
+
+    if (this.state === 'idle' || this.state === 'patrol') {
+      this.boneController.setTargetPose({
+        head_yaw: nx * 24,
+        head_pitch: -ny * 16,
+      });
+    }
+  }
+
+  startDrag(screenX: number, screenY: number): void {
+    if (this.disposed) {
+      return;
+    }
+    this.idleSec = 0;
+    this.state = 'dragging';
+    this.stateTimer = 0;
+    this.edgeSide = null;
+    this.facingYaw = 0;
+    this.redDotActive = false;
+    this.isFalling = false;
+    this.fallVelY = 0;
+    this.squashTimer = 0;
+    this.dragTilt = 0;
+
+    this.screenX = clampFinite(screenX, 0, this.viewportWidth, this.screenX);
+    this.screenY = clampFinite(screenY, 0, this.viewportHeight, this.screenY);
+
+    this.setBaseAnimSafe('idle');
+    this.formCoordinator.getAdapter()?.setSpeechActive(false);
+    this.boneController.setTargetPose({
+      head_pitch: -8,
+      ears: 'droop',
+      tail_speed: 1.5,
+      eye: 'normal',
+    });
+  }
+
+  dragMove(screenX: number, screenY: number, dt = 1 / 60): void {
+    if (this.disposed || this.state !== 'dragging') {
+      return;
+    }
+    this.idleSec = 0;
+
+    const safeDt =
+      Number.isFinite(dt) && dt > 0 ? Math.min(dt, MAX_FRAME_DT) : 1 / 60;
+    const nextX = clampFinite(screenX, 0, this.viewportWidth, this.screenX);
+    const nextY = clampFinite(screenY, 0, this.viewportHeight, this.screenY);
+    const vx = (nextX - this.screenX) / safeDt;
+
+    this.screenX = nextX;
+    this.screenY = nextY;
+
+    this.dragTilt = clampFinite(-vx * 0.0005, -0.45, 0.45, 0);
+    const headRoll = clampFinite(-vx * 0.015, -30, 30, 0);
+
+    this.boneController.setTargetPose({
+      head_roll: headRoll,
+      head_pitch: -8,
+      ears: 'droop',
+      tail_speed: 1.8,
+      eye: 'normal',
+    });
+  }
+
+  endDrag(): void {
+    if (this.disposed || this.state !== 'dragging') {
+      return;
+    }
+    this.idleSec = 0;
+    this.dragTilt = 0;
+
+    const edge = this.detectEdgeSide(this.screenX);
+    if (edge !== null) {
+      this.applyEdgeReaction(edge);
+      return;
+    }
+
+    if (this.screenY < this.groundY - 2) {
+      this.isFalling = true;
+      this.fallVelY = 0;
+    } else {
+      this.screenY = this.groundY;
+      this.squashTimer = 0.24;
+    }
+
+    this.state = 'idle';
+    this.patrolCooldown = this.patrolIntervalSec;
+    this.setBaseAnimSafe('idle');
+    this.boneController.setTargetPose(undefined);
+  }
+
+  setPosition(screenX: number, screenY = this.groundY): void {
+    if (this.disposed || this.state === 'dragging') {
+      return;
+    }
+    this.idleSec = 0;
+    this.screenX = clampFinite(screenX, 0, this.viewportWidth, this.screenX);
+    this.screenY = clampFinite(screenY, 0, this.viewportHeight, this.groundY);
+
+    const edge = this.detectEdgeSide(this.screenX);
+    if (edge !== null) {
+      this.applyEdgeReaction(edge);
+    }
+  }
+
+  onPetHead(): void {
+    if (this.disposed || this.state === 'dragging') {
+      return;
+    }
+    this.idleSec = 0;
+    this.state = 'petting';
+    this.stateTimer = 1.6;
+    this.edgeSide = null;
+    this.facingYaw = 0;
+    this.redDotActive = false;
+
+    const keepAnim: BaseAnimType = this.baseAnim === 'sit' ? 'sit' : 'idle';
+    this.setBaseAnimSafe(keepAnim);
+    this.boneController.setTargetPose({
+      eye: 'happy_squint',
+      ears: 'twitch',
+      head_pitch: -10,
+      head_roll: 8,
+      spine_arch: -0.2,
+      tail_speed: 1.9,
+    });
+  }
+
+  onClick(timestampMs?: number): void {
+    if (this.disposed || this.state === 'dragging') {
+      return;
+    }
+    this.idleSec = 0;
+
+    const now =
+      timestampMs !== undefined && Number.isFinite(timestampMs)
+        ? timestampMs
+        : this.elapsedMs;
+
+    this.clickTimestamps = this.clickTimestamps.filter(
+      (t) => now >= t && now - t <= RAPID_CLICK_WINDOW_MS
+    );
+    this.clickTimestamps.push(now);
+
+    if (this.clickTimestamps.length >= RAPID_CLICK_THRESHOLD) {
+      this.clickTimestamps = [];
+      this.state = 'startled';
+      this.stateTimer = 2.0;
+      this.edgeSide = null;
+      this.facingYaw = 0;
+      this.redDotActive = false;
+      this.setBaseAnimSafe('idle');
+      this.boneController.setTargetPose({
+        eye: 'shock',
+        ears: 'airplane_angry',
+        spine_arch: 0.85,
+        head_pitch: -12,
+        tail_speed: 2.8,
+      });
+      return;
+    }
+
+    if (this.state === 'idle' || this.state === 'patrol' || this.state === 'peek_edge') {
+      const sign = this.clickTimestamps.length % 2 === 0 ? 1 : -1;
+      this.boneController.setTargetPose({
+        head_roll: sign * 12,
+        ears: 'alert',
+        tail_speed: 1.4,
+      });
+    }
+  }
+
+  setRedDotMode(enabled: boolean, targetX?: number, targetY?: number): void {
+    if (this.disposed) {
+      return;
+    }
+    this.idleSec = 0;
+
+    if (!enabled) {
+      this.redDotActive = false;
+      if (this.state === 'red_dot') {
+        this.state = 'idle';
+        this.facingYaw = 0;
+        this.setBaseAnimSafe('idle');
+        this.boneController.setTargetPose(undefined);
+      }
+      return;
+    }
+
+    if (!this.isCatForm()) {
+      this.redDotActive = false;
+      return;
+    }
+
+    this.redDotActive = true;
+    const minChaseX = this.edgeThresholdPx + 8;
+    const maxChaseX = Math.max(minChaseX, this.viewportWidth - this.edgeThresholdPx - 8);
+    this.redDotTarget = {
+      x: clampFinite(
+        targetX ?? this.viewportWidth * 0.72,
+        minChaseX,
+        maxChaseX,
+        this.screenX
+      ),
+      y: clampFinite(targetY ?? this.groundY, 0, this.viewportHeight, this.groundY),
+    };
+
+    if (this.state !== 'dragging') {
+      this.state = 'red_dot';
+      this.edgeSide = null;
+      this.setBaseAnimSafe('walk');
+      this.boneController.setTargetPose({
+        eye: 'star',
+        ears: 'alert',
+        head_pitch: 12,
+        tail_speed: 2.5,
+      });
+    }
+  }
+
+  updateRedDotTarget(targetX: number, targetY: number): void {
+    if (!this.redDotActive) {
+      return;
+    }
+    const minChaseX = this.edgeThresholdPx + 8;
+    const maxChaseX = Math.max(minChaseX, this.viewportWidth - this.edgeThresholdPx - 8);
+    this.redDotTarget = {
+      x: clampFinite(targetX, minChaseX, maxChaseX, this.redDotTarget.x),
+      y: clampFinite(targetY, 0, this.viewportHeight, this.redDotTarget.y),
+    };
+  }
+
+  applyAiAction(payload: PetActionPayload): void {
+    if (this.disposed) {
+      return;
+    }
+    if (
+      this.state === 'dragging' ||
+      this.state === 'startled' ||
+      this.state === 'petting' ||
+      this.state === 'red_dot'
+    ) {
+      return;
+    }
+
+    this.idleSec = 0;
+    this.state = 'ai_action';
+    this.stateTimer = payload.speech ? 4.5 : 3.2;
+    this.edgeSide = null;
+    this.facingYaw = 0;
+
+    if (payload.base_anim) {
+      this.setBaseAnimSafe(payload.base_anim);
+    }
+    if (payload.pose) {
+      this.boneController.setTargetPose(payload.pose);
+    }
+    if (payload.heixiu) {
+      this.heixiu.setCount(payload.heixiu.count);
+      this.heixiu.setSignText(payload.heixiu.sign_text);
+      if (payload.heixiu.portal_move) {
+        this.triggerPortalReposition();
+      }
+    }
+
+    const speaking = Boolean(payload.speech && payload.speech.trim().length > 0);
+    this.formCoordinator.getAdapter()?.setSpeechActive(speaking);
+  }
+
+  step(rawDt: number): void {
+    if (
+      this.disposed ||
+      this.isHidden ||
+      !Number.isFinite(rawDt) ||
+      rawDt <= 0
+    ) {
+      return;
+    }
+
+    const dt = Math.min(Math.max(rawDt, 0), MAX_FRAME_DT);
+    this.lastStepDt = dt;
+    this.elapsedMs += dt * 1000;
+
+    // Gravity drop & rebound squash-stretch
+    if (this.isFalling) {
+      this.fallVelY += 2800 * dt;
+      this.screenY += this.fallVelY * dt;
+      if (this.screenY >= this.groundY) {
+        this.screenY = this.groundY;
+        if (Math.abs(this.fallVelY) > 220) {
+          this.fallVelY = -this.fallVelY * 0.32;
+          this.squashTimer = 0.24;
+        } else {
+          this.fallVelY = 0;
+          this.isFalling = false;
+          this.squashTimer = 0.24;
+        }
+      }
+    }
+    if (this.squashTimer > 0) {
+      this.squashTimer = Math.max(0, this.squashTimer - dt);
+    }
+
+    // Priority state progression
+    switch (this.state) {
+      case 'dragging': {
+        this.idleSec = 0;
+        this.dragTilt *= Math.exp(-8 * dt);
+        break;
+      }
+      case 'red_dot': {
+        if (!this.isCatForm() || !this.redDotActive) {
+          this.redDotActive = false;
+          this.state = 'idle';
+          this.facingYaw = 0;
+          this.setBaseAnimSafe('idle');
+          this.boneController.setTargetPose(undefined);
+          break;
+        }
+        this.idleSec = 0;
+        const dx = this.redDotTarget.x - this.screenX;
+        if (Math.abs(dx) > 8) {
+          const stepX = Math.sign(dx) * Math.min(Math.abs(dx), 260 * dt);
+          this.screenX += stepX;
+          this.facingYaw = dx >= 0 ? 0.45 : -0.45;
+          if (this.baseAnim !== 'walk') {
+            this.setBaseAnimSafe('walk');
+          }
+        } else {
+          this.facingYaw = 0;
+          if (this.baseAnim !== 'idle') {
+            this.setBaseAnimSafe('idle');
+          }
+        }
+        const spanX = Math.max(120, this.viewportWidth * 0.35);
+        const nx = clampFinite((this.redDotTarget.x - this.screenX) / spanX, -1, 1, 0);
+        this.formCoordinator.getAdapter()?.setGazeTarget(nx, -0.2);
+        break;
+      }
+      case 'petting':
+      case 'startled':
+      case 'ai_action': {
+        this.idleSec += dt;
+        this.stateTimer -= dt;
+        if (this.stateTimer <= 0) {
+          this.state = 'idle';
+          this.patrolCooldown = this.patrolIntervalSec;
+          this.setBaseAnimSafe('idle');
+          this.boneController.setTargetPose(undefined);
+          this.formCoordinator.getAdapter()?.setSpeechActive(false);
+        }
+        break;
+      }
+      case 'peek_edge': {
+        this.idleSec += dt;
+        if (!this.isCatForm()) {
+          this.edgeSide = null;
+          this.state = 'idle';
+          this.setBaseAnimSafe('idle');
+          this.boneController.setTargetPose(undefined);
+          this.triggerPortalReposition();
+        }
+        break;
+      }
+      case 'patrol': {
+        this.idleSec += dt;
+        if (!this.isCatForm()) {
+          this.state = 'idle';
+          this.setBaseAnimSafe('idle');
+          break;
+        }
+        this.stateTimer -= dt;
+        const dx = this.patrolTargetX - this.screenX;
+        if (Math.abs(dx) > 4 && this.stateTimer > 0) {
+          this.screenX += Math.sign(dx) * Math.min(Math.abs(dx), 95 * dt);
+          this.facingYaw = dx >= 0 ? 0.35 : -0.35;
+        } else {
+          this.state = 'idle';
+          this.facingYaw = 0;
+          this.patrolCooldown = this.patrolIntervalSec;
+          this.setBaseAnimSafe('idle');
+        }
+        break;
+      }
+      case 'idle':
+      default: {
+        this.idleSec += dt;
+        this.patrolCooldown -= dt;
+        if (this.patrolCooldown <= 0) {
+          this.patrolCooldown = this.patrolIntervalSec;
+          if (this.isCatForm() && this.baseAnim === 'idle') {
+            const safeMargin = this.getEffectiveSafeMargin();
+            const span = Math.max(40, this.viewportWidth - safeMargin * 2);
+            this.patrolDirection *= -1;
+            const offset = this.patrolDirection * Math.min(120, span * 0.25);
+            this.patrolTargetX = clampFinite(
+              this.screenX + offset,
+              safeMargin,
+              this.viewportWidth - safeMargin,
+              this.viewportWidth * 0.5
+            );
+            this.state = 'patrol';
+            this.stateTimer = 2.4;
+            this.setBaseAnimSafe('walk');
+          }
+        }
+        break;
+      }
+    }
+
+    // Tick form cooldown + bone spring + rig animation + Heixiu portal/orbs with clamped dt
+    this.formCoordinator.tick(dt);
+    const adapter = this.formCoordinator.getAdapter();
+    if (adapter) {
+      this.boneController.update(dt, adapter);
+      adapter.update(dt);
+    }
+    this.heixiu.update(dt);
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.redDotActive = false;
+    this.clickTimestamps = [];
+  }
+}
