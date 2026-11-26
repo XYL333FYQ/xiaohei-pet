@@ -121,7 +121,12 @@ function stubImageLoaderForHeadlessJsdom(): void {
  *   GLTFLoader sanitizes (`eyeR`, `耳朵L`, `耳朵R`, `wb001`..`wb005`).
  * - SecondaryAnimation spring bone chains on `wb` and `耳朵.L`/`耳朵.R`.
  */
-function createSyntheticVrm0Buffer(): ArrayBuffer {
+function createSyntheticVrm0Buffer(options?: {
+  includeSecondaryAnimation?: boolean;
+  includeTailSpring?: boolean;
+}): ArrayBuffer {
+  const includeSecondaryAnimation = options?.includeSecondaryAnimation ?? true;
+  const includeTailSpring = options?.includeTailSpring ?? true;
   // 3 vertices for 1 triangle (height spans y=0.05..1.65 so raw height=1.60)
   // Plus 3 morph targets: [0]=Blink, [1]=MouthA, [2]=UnusedGuard
   const positions = new Float32Array([
@@ -358,26 +363,34 @@ function createSyntheticVrm0Buffer(): ArrayBuffer {
             { name: 'Blink_R', presetName: 'blink_r', binds: [] },
           ],
         },
-        secondaryAnimation: {
-          boneGroups: [
-            {
-              comment: 'tail',
-              stiffiness: 1.2,
-              gravityPower: 0,
-              dragForce: 0.5,
-              hitRadius: 0.02,
-              bones: [21],
-            },
-            {
-              comment: 'ears',
-              stiffiness: 4.0,
-              gravityPower: 0,
-              dragForce: 0.8,
-              hitRadius: 0.02,
-              bones: [19, 20],
-            },
-          ],
-        },
+        ...(includeSecondaryAnimation
+          ? {
+              secondaryAnimation: {
+                boneGroups: [
+                  ...(includeTailSpring
+                    ? [
+                        {
+                          comment: 'tail',
+                          stiffiness: 1.2,
+                          gravityPower: 0,
+                          dragForce: 0.5,
+                          hitRadius: 0.02,
+                          bones: [21],
+                        },
+                      ]
+                    : []),
+                  {
+                    comment: 'ears',
+                    stiffiness: 4.0,
+                    gravityPower: 0,
+                    dragForce: 0.8,
+                    hitRadius: 0.02,
+                    bones: [19, 20],
+                  },
+                ],
+              },
+            }
+          : {}),
       },
     },
   };
@@ -659,6 +672,77 @@ describe('loadVrmRig', () => {
     adapter.applyPose(createPose());
     adapter.setGazeTarget(0.5, 0.5);
     adapter.setSpeechActive(true);
+  });
+
+  it('does not accumulate cross-frame drift on un-sprung extraBones (ears, ear tips, and tail segments)', async () => {
+    // Case 1: Model has NO secondaryAnimation at all (all extraBones are un-sprung)
+    const unsprungAdapter = await loadVrmRig(
+      createSyntheticVrm0Buffer({ includeSecondaryAnimation: false }),
+      'black'
+    );
+
+    const earL = unsprungAdapter.root.getObjectByName('耳朵L')!;
+    const earLeftTip = unsprungAdapter.root.getObjectByName('耳朵001L')!;
+    const earR = unsprungAdapter.root.getObjectByName('耳朵R')!;
+    const earRightTip = unsprungAdapter.root.getObjectByName('耳朵001R')!;
+    const wb = unsprungAdapter.root.getObjectByName('wb')!;
+    const wb005 = unsprungAdapter.root.getObjectByName('wb005')!;
+    const identity = new THREE.Quaternion();
+
+    unsprungAdapter.applyPose(
+      createPose({
+        ears: 'airplane_angry',
+        tail_speed: 2.0,
+      })
+    );
+    unsprungAdapter.update(1 / 60);
+
+    const earLAngleTick1 = earL.quaternion.angleTo(identity);
+    const earLTipAngleTick1 = earLeftTip.quaternion.angleTo(identity);
+    const earRAngleTick1 = earR.quaternion.angleTo(identity);
+    const earRTipAngleTick1 = earRightTip.quaternion.angleTo(identity);
+
+    expect(earLAngleTick1).toBeGreaterThan(0.2);
+    expect(earLTipAngleTick1).toBeGreaterThan(0.05);
+    expect(earRAngleTick1).toBeGreaterThan(0.2);
+    expect(earRTipAngleTick1).toBeGreaterThan(0.05);
+
+    for (let i = 0; i < 60; i++) {
+      unsprungAdapter.update(1 / 60);
+      expect(wb.quaternion.angleTo(identity)).toBeLessThan(0.4);
+      expect(wb005.quaternion.angleTo(identity)).toBeLessThan(0.5);
+    }
+
+    // Constant ear preset must hold exact same angle after 61 frames (zero accumulation)
+    expect(earL.quaternion.angleTo(identity)).toBeCloseTo(earLAngleTick1, 5);
+    expect(earLeftTip.quaternion.angleTo(identity)).toBeCloseTo(earLTipAngleTick1, 5);
+    expect(earR.quaternion.angleTo(identity)).toBeCloseTo(earRAngleTick1, 5);
+    expect(earRightTip.quaternion.angleTo(identity)).toBeCloseTo(earRTipAngleTick1, 5);
+
+    // Switching back to neutral must cleanly return un-sprung ear & tip bones to rest
+    unsprungAdapter.applyPose(createPose({ ears: 'neutral', tail_speed: 1 }));
+    unsprungAdapter.update(1 / 60);
+    expect(earL.quaternion.angleTo(identity)).toBeLessThan(1e-5);
+    expect(earLeftTip.quaternion.angleTo(identity)).toBeLessThan(1e-5);
+    expect(earR.quaternion.angleTo(identity)).toBeLessThan(1e-5);
+    expect(earRightTip.quaternion.angleTo(identity)).toBeLessThan(1e-5);
+    unsprungAdapter.dispose();
+
+    // Case 2: Partial secondaryAnimation (ears sprung, tail wb..wb005 un-sprung)
+    const partialAdapter = await loadVrmRig(
+      createSyntheticVrm0Buffer({ includeSecondaryAnimation: true, includeTailSpring: false }),
+      'white'
+    );
+    const partialWb = partialAdapter.root.getObjectByName('wb')!;
+    const partialWb005 = partialAdapter.root.getObjectByName('wb005')!;
+
+    partialAdapter.applyPose(createPose({ tail_speed: 3.0 }));
+    for (let i = 0; i < 60; i++) {
+      partialAdapter.update(1 / 60);
+      expect(partialWb.quaternion.angleTo(identity)).toBeLessThan(0.4);
+      expect(partialWb005.quaternion.angleTo(identity)).toBeLessThan(0.5);
+    }
+    partialAdapter.dispose();
   });
 
   it('calls VRMUtils.deepDispose cleanly and makes dispose() idempotent', async () => {

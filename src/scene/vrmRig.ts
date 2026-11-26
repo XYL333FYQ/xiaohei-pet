@@ -313,9 +313,19 @@ function createVrmRigAdapter(
     }
   }
 
+  const sprungExtraBones = new Set<THREE.Object3D>();
+  if (vrm.springBoneManager) {
+    for (const joint of vrm.springBoneManager.joints) {
+      sprungExtraBones.add(joint.bone);
+    }
+  }
+
+  const extraRestQuats = new Map<THREE.Object3D, THREE.Quaternion>();
   const extraBaseQuats = new Map<THREE.Object3D, THREE.Quaternion>();
   for (const bone of extraBones) {
-    extraBaseQuats.set(bone, bone.quaternion.clone());
+    const rest = bone.quaternion.clone();
+    extraRestQuats.set(bone, rest);
+    extraBaseQuats.set(bone, rest.clone());
   }
 
   const leftEyeNormRest = bones.leftEyeNorm?.quaternion.clone() ?? null;
@@ -665,15 +675,28 @@ function createVrmRigAdapter(
 
       updateBasePose();
       applyHumanoidPoseOffsets();
+      // Reset un-sprung extra bones to rest before vrm.update() so spring solvers and pose offsets never accumulate.
+      for (const bone of extraBones) {
+        if (!sprungExtraBones.has(bone)) {
+          const rest = extraRestQuats.get(bone);
+          const base = extraBaseQuats.get(bone);
+          if (rest && base) {
+            bone.quaternion.copy(rest);
+            base.copy(rest);
+          }
+        }
+      }
       // Set normalized eye target before vrm.update() copies normalized -> raw bones.
       syncEyeBones(false);
       applyExpressions(safeDt);
 
       vrm.update(safeDt);
 
-      // Snapshot spring-simulated rest orientations before adding procedural ear/tail offsets.
+      // Only re-snapshot sprung bones overwritten by SpringBoneManager; un-sprung bones keep their rest base.
       for (const bone of extraBones) {
-        extraBaseQuats.set(bone, bone.quaternion.clone());
+        if (sprungExtraBones.has(bone)) {
+          extraBaseQuats.set(bone, bone.quaternion.clone());
+        }
       }
       applyExtraBoneOffsets();
       // Pair raw eye.R after vrm.update() has synchronized raw eye.L.
@@ -742,7 +765,9 @@ function createVrmRigAdapter(
       disposeObject3DTree(root);
       humanoidRestQuats.clear();
       humanoidBaseQuats.clear();
+      extraRestQuats.clear();
       extraBaseQuats.clear();
+      sprungExtraBones.clear();
     },
   };
 }
