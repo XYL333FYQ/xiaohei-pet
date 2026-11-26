@@ -1,4 +1,10 @@
-import type { AppSettings, FullscreenMode, HitboxRect } from '../types/protocol';
+import type {
+  AppSettings,
+  FormMode,
+  FullscreenMode,
+  HitboxRect,
+  HumanoidVariant,
+} from '../types/protocol';
 
 export const PET_SCALE_MIN = 0.6;
 export const PET_SCALE_MAX = 1.6;
@@ -132,6 +138,282 @@ export function computeEffectivePetScale(
     return Math.max(0.35, Number((safeBase * 0.55).toFixed(4)));
   }
   return safeBase;
+}
+
+/**
+ * Tracks independent desktop visibility flags (`documentHidden`, `bossHidden`, `fullscreenActive`)
+ * so `visibilitychange`, boss key toggles, and tray open-settings events never clobber one another.
+ */
+export class DesktopVisibilityController {
+  private state: EffectiveHiddenState;
+
+  constructor(initial: EffectiveHiddenState) {
+    this.state = { ...initial };
+  }
+
+  getState(): EffectiveHiddenState {
+    return { ...this.state };
+  }
+
+  isHidden(): boolean {
+    return computeEffectiveHidden(this.state);
+  }
+
+  setDocumentHidden(hidden: boolean): void {
+    this.state.documentHidden = Boolean(hidden);
+  }
+
+  setBossHidden(hidden: boolean): void {
+    this.state.bossHidden = Boolean(hidden);
+  }
+
+  setFullscreenActive(active: boolean): void {
+    this.state.fullscreenActive = Boolean(active);
+  }
+
+  setFullscreenMode(mode: FullscreenMode): void {
+    this.state.fullscreenMode = mode;
+  }
+
+  /**
+   * Checks fullscreen-hide guard before clearing `bossHidden`; never mutates `documentHidden`.
+   */
+  handleOpenSettings(inTauri: boolean): boolean {
+    if (this.state.fullscreenActive && this.state.fullscreenMode === 'hide') {
+      return false;
+    }
+    if (inTauri) {
+      this.state.bossHidden = false;
+    }
+    return true;
+  }
+
+  handleBossToggle(hidden: boolean): { wasBossHidden: boolean; isHidden: boolean } {
+    const wasBossHidden = this.state.bossHidden;
+    this.state.bossHidden = Boolean(hidden);
+    return {
+      wasBossHidden,
+      isHidden: this.isHidden(),
+    };
+  }
+}
+
+export interface SettingsSyncMeta {
+  formOrDelayChanged: boolean;
+  fullscreenChanged: boolean;
+  scaleChanged: boolean;
+  isRollback: boolean;
+}
+
+export interface SettingsSyncCoordinatorOptions {
+  initialSettings: AppSettings;
+  setForm: (mode: FormMode, variant: HumanoidVariant) => Promise<AppSettings>;
+  saveSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+  getSettings: () => Promise<AppSettings>;
+  onApplyRuntime: (settings: AppSettings, meta: SettingsSyncMeta) => void;
+  debounceMs?: number;
+}
+
+/**
+ * Coordinates optimistic settings updates with debounced scale writes and full state rollback
+ * across modal UI, FormCoordinator, visibility, and scale if backend persistence rejects.
+ */
+export class SettingsSyncCoordinator {
+  private readonly setFormFn: SettingsSyncCoordinatorOptions['setForm'];
+  private readonly saveSettingsFn: SettingsSyncCoordinatorOptions['saveSettings'];
+  private readonly getSettingsFn: SettingsSyncCoordinatorOptions['getSettings'];
+  private readonly onApplyRuntime: SettingsSyncCoordinatorOptions['onApplyRuntime'];
+  private readonly debounceMs: number;
+
+  private currentSettings: AppSettings;
+  private lastPersisted: AppSettings;
+  private mutationSeq = 0;
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingScalePatch: { patch: Partial<AppSettings>; seq: number } | null = null;
+  private disposed = false;
+
+  constructor(options: SettingsSyncCoordinatorOptions) {
+    this.currentSettings = { ...options.initialSettings };
+    this.lastPersisted = { ...options.initialSettings };
+    this.setFormFn = options.setForm;
+    this.saveSettingsFn = options.saveSettings;
+    this.getSettingsFn = options.getSettings;
+    this.onApplyRuntime = options.onApplyRuntime;
+    this.debounceMs = options.debounceMs ?? 120;
+  }
+
+  getCurrentSettings(): AppSettings {
+    return { ...this.currentSettings };
+  }
+
+  private clearPendingTimer(): void {
+    if (this.debounceTimer !== null) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+  }
+
+  private async rollback(seq: number, err: unknown): Promise<void> {
+    console.error('Failed to persist settings, rolling back:', err);
+    if (this.disposed || seq !== this.mutationSeq) {
+      return;
+    }
+
+    const restored = await this.getSettingsFn().catch(() => ({ ...this.lastPersisted }));
+    if (this.disposed || seq !== this.mutationSeq) {
+      return;
+    }
+
+    const prev = this.currentSettings;
+    this.currentSettings = { ...restored };
+    this.lastPersisted = { ...restored };
+
+    this.onApplyRuntime(
+      { ...this.currentSettings },
+      {
+        formOrDelayChanged:
+          prev.form_mode !== restored.form_mode ||
+          prev.humanoid_variant !== restored.humanoid_variant ||
+          prev.auto_return_delay_sec !== restored.auto_return_delay_sec,
+        fullscreenChanged: prev.fullscreen_mode !== restored.fullscreen_mode,
+        scaleChanged: Math.abs(prev.pet_scale - restored.pet_scale) > 1e-4,
+        isRollback: true,
+      }
+    );
+  }
+
+  private async persistImmediate(
+    next: AppSettings,
+    seq: number,
+    flags: {
+      formChanged: boolean;
+      delayChanged: boolean;
+      fullscreenChanged: boolean;
+    }
+  ): Promise<void> {
+    try {
+      let persistedSnapshot: AppSettings | null = null;
+      if (flags.formChanged) {
+        persistedSnapshot = await this.setFormFn(next.form_mode, next.humanoid_variant);
+      }
+      if (flags.delayChanged || flags.fullscreenChanged) {
+        persistedSnapshot = await this.saveSettingsFn({
+          auto_return_delay_sec: next.auto_return_delay_sec,
+          fullscreen_mode: next.fullscreen_mode,
+          pet_scale: next.pet_scale,
+        });
+      }
+      if (persistedSnapshot && !this.disposed && seq === this.mutationSeq) {
+        this.lastPersisted = { ...persistedSnapshot };
+      }
+    } catch (err) {
+      await this.rollback(seq, err);
+    }
+  }
+
+  applyChange(next: AppSettings): void {
+    if (this.disposed) {
+      return;
+    }
+
+    const prev = this.currentSettings;
+    const formChanged =
+      prev.form_mode !== next.form_mode ||
+      prev.humanoid_variant !== next.humanoid_variant;
+    const delayChanged = prev.auto_return_delay_sec !== next.auto_return_delay_sec;
+    const fullscreenChanged = prev.fullscreen_mode !== next.fullscreen_mode;
+    const scaleChanged = Math.abs(prev.pet_scale - next.pet_scale) > 1e-4;
+
+    if (!formChanged && !delayChanged && !fullscreenChanged && !scaleChanged) {
+      return;
+    }
+
+    const seq = ++this.mutationSeq;
+    this.currentSettings = { ...next };
+
+    this.onApplyRuntime(
+      { ...this.currentSettings },
+      {
+        formOrDelayChanged: formChanged || delayChanged,
+        fullscreenChanged,
+        scaleChanged,
+        isRollback: false,
+      }
+    );
+
+    if (formChanged || delayChanged || fullscreenChanged) {
+      this.clearPendingTimer();
+      this.pendingScalePatch = null;
+      void this.persistImmediate(
+        { ...this.currentSettings },
+        seq,
+        { formChanged, delayChanged, fullscreenChanged }
+      );
+      return;
+    }
+
+    this.pendingScalePatch = {
+      patch: { pet_scale: next.pet_scale },
+      seq,
+    };
+    this.clearPendingTimer();
+    this.debounceTimer = setTimeout(() => {
+      this.flushPendingSave();
+    }, this.debounceMs);
+  }
+
+  flushPendingSave(): void {
+    this.clearPendingTimer();
+    if (this.disposed || !this.pendingScalePatch) {
+      return;
+    }
+    const { patch, seq } = this.pendingScalePatch;
+    this.pendingScalePatch = null;
+    void this.saveSettingsFn(patch)
+      .then((saved) => {
+        if (!this.disposed && seq === this.mutationSeq) {
+          this.lastPersisted = { ...saved };
+        }
+      })
+      .catch((err) => {
+        void this.rollback(seq, err);
+      });
+  }
+
+  applyExternalFormChange(
+    formMode: FormMode,
+    humanoidVariant: HumanoidVariant
+  ): boolean {
+    if (this.disposed) {
+      return false;
+    }
+    this.lastPersisted = {
+      ...this.lastPersisted,
+      form_mode: formMode,
+      humanoid_variant: humanoidVariant,
+    };
+    const changed =
+      this.currentSettings.form_mode !== formMode ||
+      this.currentSettings.humanoid_variant !== humanoidVariant;
+    if (changed) {
+      this.mutationSeq += 1;
+      this.currentSettings = {
+        ...this.currentSettings,
+        form_mode: formMode,
+        humanoid_variant: humanoidVariant,
+      };
+    }
+    return changed;
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.clearPendingTimer();
+    this.pendingScalePatch = null;
+  }
 }
 
 function clampSliderScale(value: number): number {

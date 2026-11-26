@@ -24,10 +24,11 @@ import {
 } from './scene/petFSM';
 import { createFlatSceneLights } from './scene/toonMaterial';
 import {
+  DesktopVisibilityController,
   SettingsModal,
+  SettingsSyncCoordinator,
   areHitboxesEqual,
   buildHitboxes,
-  computeEffectiveHidden,
   computeEffectivePetScale,
 } from './ui/SettingsModal';
 import type {
@@ -156,21 +157,19 @@ async function bootstrap(): Promise<void> {
   let currentSpeech = false;
   let stage0OrbitMode = !inTauri;
   let stage0GridBackdrop = false;
-  let documentHidden = document.hidden;
-  let bossHidden = false;
-  let fullscreenActive = false;
   let cornerMiniActive = false;
   let lastReportedHitboxes: HitboxRect[] | null = null;
   let lastSyncedRedDot = false;
   let settingsModal: SettingsModal | null = null;
 
-  const isEffectivelyHidden = (): boolean =>
-    computeEffectiveHidden({
-      documentHidden,
-      bossHidden,
-      fullscreenActive,
-      fullscreenMode: currentSettings.fullscreen_mode,
-    });
+  const visibility = new DesktopVisibilityController({
+    documentHidden: document.hidden,
+    bossHidden: false,
+    fullscreenActive: false,
+    fullscreenMode: currentSettings.fullscreen_mode,
+  });
+
+  const isEffectivelyHidden = (): boolean => visibility.isHidden();
 
   const boneController = new BoneController();
   const formCoordinator = new FormCoordinator({
@@ -301,30 +300,16 @@ async function bootstrap(): Promise<void> {
     for (const [form, label] of formDefs) {
       const btn = makeBtn(label, () => {
         petFSM.notifyActivity();
-        if (form === 'cat') {
-          currentSettings = { ...currentSettings, form_mode: 'cat_only' };
-          settingsModal?.updateSettings(currentSettings);
-          void setForm('cat_only', currentSettings.humanoid_variant);
-          void formCoordinator.setSettings(
-            'cat_only',
-            currentSettings.humanoid_variant,
-            currentSettings.auto_return_delay_sec
-          );
-        } else {
-          const variant = form === 'humanoid_white' ? 'white' : 'black';
-          currentSettings = {
-            ...currentSettings,
-            form_mode: 'humanoid_only',
-            humanoid_variant: variant,
-          };
-          settingsModal?.updateSettings(currentSettings);
-          void setForm('humanoid_only', variant);
-          void formCoordinator.setSettings(
-            'humanoid_only',
-            variant,
-            currentSettings.auto_return_delay_sec
-          );
-        }
+        const nextSettings: AppSettings =
+          form === 'cat'
+            ? { ...currentSettings, form_mode: 'cat_only' }
+            : {
+                ...currentSettings,
+                form_mode: 'humanoid_only',
+                humanoid_variant: form === 'humanoid_white' ? 'white' : 'black',
+              };
+        settingsModal?.updateSettings(nextSettings);
+        settingsSync.applyChange(nextSettings);
       });
       formButtons.set(form, btn);
       formGroup.appendChild(btn);
@@ -480,36 +465,6 @@ async function bootstrap(): Promise<void> {
     syncRedDotUi();
   };
 
-  let saveSettingsTimer: number | null = null;
-  let pendingSettingsPatch: Partial<AppSettings> | null = null;
-
-  const flushPendingSettingsSave = (): void => {
-    if (saveSettingsTimer !== null) {
-      window.clearTimeout(saveSettingsTimer);
-      saveSettingsTimer = null;
-    }
-    if (pendingSettingsPatch) {
-      const patch = pendingSettingsPatch;
-      pendingSettingsPatch = null;
-      void saveSettings(patch).catch((err) => {
-        console.error('Failed to save settings:', err);
-      });
-    }
-  };
-
-  const scheduleSettingsSave = (patch: Partial<AppSettings>): void => {
-    pendingSettingsPatch = {
-      ...(pendingSettingsPatch ?? {}),
-      ...patch,
-    };
-    if (saveSettingsTimer !== null) {
-      window.clearTimeout(saveSettingsTimer);
-    }
-    saveSettingsTimer = window.setTimeout(() => {
-      flushPendingSettingsSave();
-    }, 120);
-  };
-
   // Cached screen hitbox (updated at <=15Hz or on discrete layout changes) for O(1) hit tests & Tauri IPC
   let cachedPetHitbox: HitboxRect = { id: 'pet', x: 0, y: 0, w: 0, h: 0 };
   let lastHitboxReportMs = 0;
@@ -554,64 +509,46 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  const settingsSync = new SettingsSyncCoordinator({
+    initialSettings: currentSettings,
+    setForm,
+    saveSettings,
+    getSettings,
+    onApplyRuntime: (settings, meta) => {
+      currentSettings = { ...settings };
+      visibility.setFullscreenMode(currentSettings.fullscreen_mode);
+      if (meta.isRollback) {
+        settingsModal?.updateSettings(currentSettings);
+      }
+      if (meta.formOrDelayChanged) {
+        void formCoordinator.setSettings(
+          currentSettings.form_mode,
+          currentSettings.humanoid_variant,
+          currentSettings.auto_return_delay_sec
+        );
+      }
+      if (meta.fullscreenChanged) {
+        syncVisibilityAndFullscreen();
+      } else if (meta.scaleChanged) {
+        syncPetStageTransform();
+        refreshHitboxes(inTauri, performance.now(), meta.isRollback);
+      }
+    },
+  });
+
   settingsModal = new SettingsModal({
     container,
     initialSettings: currentSettings,
     initialRedDotActive: petFSM.isRedDotMode(),
     onSettingsChange: (next) => {
-      const prev = currentSettings;
-      currentSettings = { ...next };
-
-      const formChanged =
-        prev.form_mode !== next.form_mode ||
-        prev.humanoid_variant !== next.humanoid_variant;
-      const delayChanged = prev.auto_return_delay_sec !== next.auto_return_delay_sec;
-      const fullscreenChanged = prev.fullscreen_mode !== next.fullscreen_mode;
-      const scaleChanged = Math.abs(prev.pet_scale - next.pet_scale) > 1e-4;
-
-      if (formChanged) {
-        void setForm(next.form_mode, next.humanoid_variant).catch((err) => {
-          console.error('Failed to set form:', err);
-        });
-      }
-      if (formChanged || delayChanged) {
-        void formCoordinator.setSettings(
-          next.form_mode,
-          next.humanoid_variant,
-          next.auto_return_delay_sec
-        );
-      }
-
-      if (delayChanged || fullscreenChanged) {
-        if (saveSettingsTimer !== null) {
-          window.clearTimeout(saveSettingsTimer);
-          saveSettingsTimer = null;
-        }
-        pendingSettingsPatch = null;
-        void saveSettings({
-          auto_return_delay_sec: next.auto_return_delay_sec,
-          fullscreen_mode: next.fullscreen_mode,
-          pet_scale: next.pet_scale,
-        }).catch((err) => {
-          console.error('Failed to save settings:', err);
-        });
-      } else if (scaleChanged) {
-        scheduleSettingsSave({ pet_scale: next.pet_scale });
-      }
-
-      if (fullscreenChanged) {
-        syncVisibilityAndFullscreen();
-      } else if (scaleChanged) {
-        syncPetStageTransform();
-        refreshHitboxes(inTauri, performance.now(), false);
-      }
+      settingsSync.applyChange(next);
     },
     onToggleRedDot: (nextActive) => {
       toggleRedDotMode(nextActive);
     },
     onOpenChange: (isOpen) => {
       if (!isOpen) {
-        flushPendingSettingsSave();
+        settingsSync.flushPendingSave();
       }
       refreshHitboxes(inTauri, performance.now(), true);
     },
@@ -790,7 +727,7 @@ async function bootstrap(): Promise<void> {
     const adapter = formCoordinator.getAdapter();
     const scaleFactor = computeEffectivePetScale(
       currentSettings.pet_scale || 1,
-      fullscreenActive,
+      visibility.getState().fullscreenActive,
       currentSettings.fullscreen_mode
     );
     const bounce = petFSM.getBounceScale();
@@ -920,10 +857,10 @@ async function bootstrap(): Promise<void> {
   };
 
   const syncVisibilityAndFullscreen = (): void => {
-    const hidden = isEffectivelyHidden();
+    const hidden = visibility.isHidden();
     const wantCornerMini =
       !hidden &&
-      fullscreenActive &&
+      visibility.getState().fullscreenActive &&
       currentSettings.fullscreen_mode === 'corner_mini';
 
     if (wantCornerMini && !cornerMiniActive) {
@@ -946,7 +883,8 @@ async function bootstrap(): Promise<void> {
   };
 
   teardownRuntime = (): void => {
-    flushPendingSettingsSave();
+    settingsSync.flushPendingSave();
+    settingsSync.dispose();
     stopRenderLoop();
     settingsModal?.dispose();
     petFSM.dispose();
@@ -961,7 +899,7 @@ async function bootstrap(): Promise<void> {
   document.addEventListener(
     'visibilitychange',
     () => {
-      documentHidden = document.hidden;
+      visibility.setDocumentHidden(document.hidden);
       syncVisibilityAndFullscreen();
     },
     { signal: ac.signal }
@@ -1015,22 +953,19 @@ async function bootstrap(): Promise<void> {
     registerListener(
       onSystemState((evt) => {
         const nextFullscreen = Boolean(evt.is_fullscreen);
-        if (nextFullscreen !== fullscreenActive) {
-          fullscreenActive = nextFullscreen;
+        if (nextFullscreen !== visibility.getState().fullscreenActive) {
+          visibility.setFullscreenActive(nextFullscreen);
           syncVisibilityAndFullscreen();
         }
       })
     ),
     registerListener(
       onFormChanged((evt) => {
-        const changed =
-          currentSettings.form_mode !== evt.form_mode ||
-          currentSettings.humanoid_variant !== evt.humanoid_variant;
-        currentSettings = {
-          ...currentSettings,
-          form_mode: evt.form_mode,
-          humanoid_variant: evt.humanoid_variant,
-        };
+        const changed = settingsSync.applyExternalFormChange(
+          evt.form_mode,
+          evt.humanoid_variant
+        );
+        currentSettings = settingsSync.getCurrentSettings();
         settingsModal?.updateSettings(currentSettings);
         if (changed) {
           void formCoordinator.setSettings(
@@ -1043,25 +978,19 @@ async function bootstrap(): Promise<void> {
     ),
     registerListener(
       onOpenSettings(() => {
-        if (inTauri) {
-          bossHidden = false;
-          documentHidden = false;
+        if (!visibility.handleOpenSettings(inTauri)) {
+          return;
         }
-        if (!(fullscreenActive && currentSettings.fullscreen_mode === 'hide')) {
-          syncVisibilityAndFullscreen();
-          settingsModal?.open();
-        }
+        syncVisibilityAndFullscreen();
+        settingsModal?.open();
       })
     ),
     registerListener(
       onBossToggle((evt) => {
-        const wasBossHidden = bossHidden;
-        bossHidden = Boolean(evt.hidden);
-        if (!bossHidden && inTauri) {
-          documentHidden = false;
-        }
+        const nextBossHidden = Boolean(evt.hidden);
+        const { wasBossHidden, isHidden } = visibility.handleBossToggle(nextBossHidden);
         syncVisibilityAndFullscreen();
-        if (wasBossHidden && !bossHidden && !isEffectivelyHidden()) {
+        if (wasBossHidden && !nextBossHidden && !isHidden) {
           petFSM.notifyActivity();
           if (!heixiu.isTransitionActive()) {
             void heixiu.playPortalTransition(() => undefined);

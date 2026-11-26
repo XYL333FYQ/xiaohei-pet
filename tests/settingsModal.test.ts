@@ -8,7 +8,9 @@ import {
   setForm,
 } from '../src/bridge/tauriBridge';
 import {
+  DesktopVisibilityController,
   SettingsModal,
+  SettingsSyncCoordinator,
   areHitboxesEqual,
   buildHitboxes,
   computeEffectiveHidden,
@@ -436,5 +438,242 @@ describe('tauriBridge new IPC events & form cache coherence', () => {
         win.__TAURI_EVENT_PLUGIN_INTERNALS__ = origEventInternals;
       }
     }
+  });
+
+  it('rolls back tauriBridge cached settings on cmd_save_settings and cmd_set_form invoke rejection', async () => {
+    const initial: AppSettings = {
+      form_mode: 'auto',
+      humanoid_variant: 'black',
+      auto_return_delay_sec: 45,
+      fullscreen_mode: 'hide',
+      pet_scale: 1.0,
+    };
+    const fake = createFakeTauriRuntime(initial);
+    let rejectNextSave = false;
+    let rejectNextSetForm = false;
+
+    const baseInvoke = fake.invoke;
+    const rejectingInvoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'cmd_save_settings' && rejectNextSave) {
+        rejectNextSave = false;
+        throw new Error('sqlite write failed');
+      }
+      if (cmd === 'cmd_set_form' && rejectNextSetForm) {
+        rejectNextSetForm = false;
+        throw new Error('invalid form ipc failure');
+      }
+      return baseInvoke(cmd, args);
+    });
+
+    const win = window as unknown as {
+      __TAURI_INTERNALS__?: unknown;
+      __TAURI_EVENT_PLUGIN_INTERNALS__?: unknown;
+    };
+    const origInternals = win.__TAURI_INTERNALS__;
+    const origEventInternals = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
+
+    win.__TAURI_INTERNALS__ = {
+      invoke: rejectingInvoke,
+      transformCallback: fake.transformCallback,
+    };
+    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: fake.unregisterListener,
+    };
+
+    try {
+      await getSettings();
+
+      // 1. cmd_save_settings rejection preserves previous cached values
+      rejectNextSave = true;
+      await expect(
+        saveSettings({ fullscreen_mode: 'keep', pet_scale: 1.55 })
+      ).rejects.toThrow('sqlite write failed');
+
+      const afterSaveFailure = await saveSettings({ auto_return_delay_sec: 15 });
+      expect(afterSaveFailure).toEqual({
+        form_mode: 'auto',
+        humanoid_variant: 'black',
+        auto_return_delay_sec: 15,
+        fullscreen_mode: 'hide',
+        pet_scale: 1.0,
+      });
+      expect(fake.getPersisted()).toEqual(afterSaveFailure);
+
+      // 2. cmd_set_form rejection preserves previous form_mode & humanoid_variant
+      rejectNextSetForm = true;
+      await expect(setForm('humanoid_only', 'white')).rejects.toThrow(
+        'invalid form ipc failure'
+      );
+
+      const afterFormFailure = await saveSettings({ pet_scale: 1.2 });
+      expect(afterFormFailure).toEqual({
+        form_mode: 'auto',
+        humanoid_variant: 'black',
+        auto_return_delay_sec: 15,
+        fullscreen_mode: 'hide',
+        pet_scale: 1.2,
+      });
+      expect(fake.getPersisted()).toEqual(afterFormFailure);
+    } finally {
+      if (origInternals === undefined) {
+        delete win.__TAURI_INTERNALS__;
+      } else {
+        win.__TAURI_INTERNALS__ = origInternals;
+      }
+      if (origEventInternals === undefined) {
+        delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
+      } else {
+        win.__TAURI_EVENT_PLUGIN_INTERNALS__ = origEventInternals;
+      }
+    }
+  });
+});
+
+describe('DesktopVisibilityController and SettingsSyncCoordinator rollback', () => {
+  it('keeps documentHidden, bossHidden, and fullscreen-hide independent across onOpenSettings and onBossToggle', () => {
+    const vis = new DesktopVisibilityController({
+      documentHidden: false,
+      bossHidden: true,
+      fullscreenActive: true,
+      fullscreenMode: 'hide',
+    });
+
+    // While fullscreen-hide blocks opening settings, bossHidden must remain untouched
+    expect(vis.handleOpenSettings(true)).toBe(false);
+    expect(vis.getState().bossHidden).toBe(true);
+    expect(vis.isHidden()).toBe(true);
+
+    // Unhiding boss key while document is hidden must NOT clear documentHidden
+    vis.setFullscreenActive(false);
+    vis.setDocumentHidden(true);
+    const bossRes = vis.handleBossToggle(false);
+    expect(bossRes.wasBossHidden).toBe(true);
+    expect(vis.getState().documentHidden).toBe(true);
+    expect(vis.isHidden()).toBe(true);
+
+    // Only visibilitychange (setDocumentHidden(false)) lifts documentHidden
+    vis.setDocumentHidden(false);
+    expect(vis.isHidden()).toBe(false);
+
+    // When not fullscreen-hidden, handleOpenSettings allows opening and clears stale bossHidden
+    vis.setBossHidden(true);
+    expect(vis.handleOpenSettings(true)).toBe(true);
+    expect(vis.getState().bossHidden).toBe(false);
+    expect(vis.isHidden()).toBe(false);
+  });
+
+  it('rolls back SettingsModal, runtime state, and scale/form when setForm or saveSettings rejects', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    let persisted: AppSettings = { ...BASE_SETTINGS };
+    const applied: Array<{
+      settings: AppSettings;
+      isRollback: boolean;
+      formOrDelayChanged: boolean;
+      fullscreenChanged: boolean;
+      scaleChanged: boolean;
+    }> = [];
+
+    const modal = new SettingsModal({
+      container: document.body,
+      initialSettings: persisted,
+      onSettingsChange: (next) => {
+        sync.applyChange(next);
+      },
+    });
+    modal.open();
+
+    let rejectForm = true;
+    let rejectSave = true;
+
+    const sync = new SettingsSyncCoordinator({
+      initialSettings: persisted,
+      setForm: async (mode, variant) => {
+        if (rejectForm) {
+          throw new Error('cmd_set_form failed');
+        }
+        persisted = { ...persisted, form_mode: mode, humanoid_variant: variant };
+        return { ...persisted };
+      },
+      saveSettings: async (patch) => {
+        if (rejectSave) {
+          throw new Error('cmd_save_settings failed');
+        }
+        persisted = { ...persisted, ...patch };
+        return { ...persisted };
+      },
+      getSettings: async () => ({ ...persisted }),
+      onApplyRuntime: (settings, meta) => {
+        if (meta.isRollback) {
+          modal.updateSettings(settings);
+        }
+        applied.push({ settings: { ...settings }, ...meta });
+      },
+    });
+
+    // 1. Trigger setForm failure via modal UI click
+    const humanoidBtn = document.body.querySelector(
+      '[data-setting="form_mode"][data-value="humanoid_only"]'
+    ) as HTMLButtonElement;
+    humanoidBtn.click();
+
+    await vi.waitFor(() => {
+      expect(sync.getCurrentSettings().form_mode).toBe('auto');
+    });
+    expect(modal.getSettings().form_mode).toBe('auto');
+    expect(
+      document.body
+        .querySelector('[data-setting="form_mode"][data-value="auto"]')
+        ?.getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(applied[applied.length - 1]).toMatchObject({
+      isRollback: true,
+      formOrDelayChanged: true,
+    });
+
+    // 2. Trigger saveSettings failure via fullscreen_mode change
+    const keepBtn = document.body.querySelector(
+      '[data-setting="fullscreen_mode"][data-value="keep"]'
+    ) as HTMLButtonElement;
+    keepBtn.click();
+
+    await vi.waitFor(() => {
+      expect(sync.getCurrentSettings().fullscreen_mode).toBe('hide');
+    });
+    expect(modal.getSettings().fullscreen_mode).toBe('hide');
+    expect(applied[applied.length - 1]).toMatchObject({
+      isRollback: true,
+      fullscreenChanged: true,
+    });
+
+    // 3. Trigger debounced pet_scale save failure and flush immediately
+    const slider = document.body.querySelector(
+      'input[type="range"][data-setting="pet_scale"]'
+    ) as HTMLInputElement;
+    slider.value = '1.45';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(sync.getCurrentSettings().pet_scale).toBeCloseTo(1.45, 5);
+    sync.flushPendingSave();
+
+    await vi.waitFor(() => {
+      expect(sync.getCurrentSettings().pet_scale).toBeCloseTo(1.0, 5);
+    });
+    expect(modal.getSettings().pet_scale).toBeCloseTo(1.0, 5);
+    expect(slider.value).toBe('1');
+    expect(applied[applied.length - 1]).toMatchObject({
+      isRollback: true,
+      scaleChanged: true,
+    });
+
+    // 4. Succeeding save updates persisted baseline
+    rejectForm = false;
+    rejectSave = false;
+    keepBtn.click();
+    await vi.waitFor(() => {
+      expect(persisted.fullscreen_mode).toBe('keep');
+    });
+
+    sync.dispose();
+    modal.dispose();
   });
 });

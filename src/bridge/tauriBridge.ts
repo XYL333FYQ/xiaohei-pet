@@ -54,24 +54,19 @@ export async function saveSettings(
     await getSettings().catch(() => undefined);
   }
 
-  const prev = browserSettings;
   const merged: AppSettings = {
     ...browserSettings,
     ...settings,
   };
-  browserSettings = merged;
 
   if (!inTauri) {
+    browserSettings = merged;
     console.info('[tauriBridge:browser] saveSettings', merged);
     return { ...merged };
   }
 
-  try {
-    await invoke<void>('cmd_save_settings', { settings: merged });
-  } catch (err) {
-    browserSettings = prev;
-    throw err;
-  }
+  await invoke<void>('cmd_save_settings', { settings: merged });
+  browserSettings = merged;
   tauriSettingsHydrated = true;
   return { ...merged };
 }
@@ -85,15 +80,14 @@ export async function setForm(
     await getSettings().catch(() => undefined);
   }
 
-  const prev = browserSettings;
   const resolvedVariant = humanoidVariant ?? browserSettings.humanoid_variant;
-  browserSettings = {
-    ...browserSettings,
-    form_mode: formMode,
-    humanoid_variant: resolvedVariant,
-  };
 
   if (!inTauri) {
+    browserSettings = {
+      ...browserSettings,
+      form_mode: formMode,
+      humanoid_variant: resolvedVariant,
+    };
     console.info('[tauriBridge:browser] setForm', {
       form_mode: formMode,
       humanoid_variant: resolvedVariant,
@@ -108,16 +102,10 @@ export async function setForm(
     return { ...browserSettings };
   }
 
-  let updated: AppSettings;
-  try {
-    updated = await invoke<AppSettings>('cmd_set_form', {
-      form_mode: formMode,
-      humanoid_variant: resolvedVariant,
-    });
-  } catch (err) {
-    browserSettings = prev;
-    throw err;
-  }
+  const updated = await invoke<AppSettings>('cmd_set_form', {
+    form_mode: formMode,
+    humanoid_variant: resolvedVariant,
+  });
   browserSettings = { ...DEFAULT_APP_SETTINGS, ...updated };
   tauriSettingsHydrated = true;
   return { ...browserSettings };
