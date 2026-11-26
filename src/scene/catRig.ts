@@ -83,20 +83,15 @@ function parseGlbBuffer(buffer: ArrayBuffer): Promise<GLTF> {
       ? buffer
       : new Uint8Array(buffer).slice().buffer;
 
-  const isHeadlessJsdom =
-    typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
-
   return new Promise((resolve, reject) => {
     const manager = new THREE.LoadingManager();
     const loader = new GLTFLoader(manager);
-    // In headless jsdom tests where Blob URL image decoding is unavailable, skip texture
-    // decoding cleanly; in live WebGL browsers/Tauri keep embedded textures (green inner ears).
-    if (isHeadlessJsdom || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-      loader.register(() => ({
-        name: 'XIAOHEI_SKIP_HEADLESS_TEXTURES',
-        loadTexture: () => Promise.resolve(null as unknown as THREE.Texture),
-      }));
-    }
+    // Cat Toon shading replaces all PBR maps with flat #0B0B0B materials, so skip
+    // embedded texture decoding (avoids Blob URL errors in headless/jsdom environments).
+    loader.register(() => ({
+      name: 'XIAOHEI_SKIP_TOON_TEXTURES',
+      loadTexture: () => Promise.resolve(null as unknown as THREE.Texture),
+    }));
     try {
       loader.parse(
         localBuffer,
@@ -247,9 +242,9 @@ function createCatRigAdapter(built: BuiltCatModel, targetHeight: number): PetRig
 
   const { modelRoot, animations, faceAttachOffset, faceAttachScale } = built;
 
-  // Apply Toon shading BEFORE attaching CatFaceOverlay so the eye/mouth overlay
-  // keeps its exact colors while preserving the GLB's original texture_0 (#8EF14B green inner ears).
-  applyCatToonShading(modelRoot, { preserveMap: true, outlineScale: 0.014 });
+  // Apply Toon shading BEFORE attaching CatFaceOverlay so the eye overlay
+  // preserves its #FFFDE6 / #0B0B0B / #FFD84D colors without BackSide outlines.
+  applyCatToonShading(modelRoot);
 
   const bones = resolveCatBones(modelRoot);
   const faceOverlay = new CatFaceOverlay();
@@ -498,7 +493,6 @@ function createCatRigAdapter(built: BuiltCatModel, targetHeight: number): PetRig
         return;
       }
       speechActive = speaking;
-      faceOverlay.setSpeechActive(speaking);
     },
     getWorldBounds(): THREE.Box3 {
       root.updateWorldMatrix(true, true);
@@ -548,8 +542,8 @@ export async function loadCatRig(
         {
           modelRoot,
           animations: gltf.animations ?? [],
-          faceAttachOffset: new THREE.Vector3(0, 0.068, 0.525),
-          faceAttachScale: 1.0,
+          faceAttachOffset: new THREE.Vector3(0, 0.14, 0.545),
+          faceAttachScale: 0.95,
         },
         targetHeight
       );
