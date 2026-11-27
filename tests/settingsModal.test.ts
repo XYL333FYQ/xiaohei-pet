@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getSettings,
   onBossToggle,
-  onFormChanged,
+  onVariantChanged,
   onOpenSettings,
   saveSettings,
-  setForm,
+  setVariant,
 } from '../src/bridge/tauriBridge';
 import {
   DesktopVisibilityController,
@@ -19,9 +19,7 @@ import {
 import type { AppSettings, HitboxRect } from '../src/types/protocol';
 
 const BASE_SETTINGS: AppSettings = {
-  form_mode: 'auto',
   humanoid_variant: 'black',
-  auto_return_delay_sec: 45,
   fullscreen_mode: 'hide',
   pet_scale: 1.0,
 };
@@ -38,13 +36,12 @@ function createFakeTauriRuntime(initialPersisted: AppSettings) {
       return { ...persisted };
     }
     if (cmd === 'cmd_save_settings') {
-      persisted = { ...(args?.settings as AppSettings) };
-      return undefined;
+      persisted = { ...persisted, ...(args?.settings as Partial<AppSettings>) };
+      return { ...persisted };
     }
-    if (cmd === 'cmd_set_form') {
+    if (cmd === 'cmd_set_variant') {
       persisted = {
         ...persisted,
-        form_mode: args?.form_mode as AppSettings['form_mode'],
         humanoid_variant: args?.humanoid_variant as AppSettings['humanoid_variant'],
       };
       return { ...persisted };
@@ -187,9 +184,9 @@ describe('SettingsModal lifecycle, controls, and hitbox reporting', () => {
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('updates form_mode, humanoid_variant, auto_return_delay_sec, fullscreen_mode, pet_scale, and red-dot toggle', () => {
+  it('updates appearance, fullscreen policy and scale, and dispatches a selected motion', () => {
     const changes: AppSettings[] = [];
-    const onToggleRedDot = vi.fn();
+    const onPlayAnimation = vi.fn();
 
     const modal = new SettingsModal({
       container: document.body,
@@ -197,7 +194,7 @@ describe('SettingsModal lifecycle, controls, and hitbox reporting', () => {
       onSettingsChange: (next) => {
         changes.push({ ...next });
       },
-      onToggleRedDot,
+      onPlayAnimation,
     });
     modal.open();
 
@@ -210,21 +207,9 @@ describe('SettingsModal lifecycle, controls, and hitbox reporting', () => {
       return btn!;
     };
 
-    const humanoidBtn = clickOption('form_mode', 'humanoid_only');
-    expect(humanoidBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(modal.getSettings().form_mode).toBe('humanoid_only');
-
     const whiteBtn = clickOption('humanoid_variant', 'white');
     expect(whiteBtn.getAttribute('aria-pressed')).toBe('true');
     expect(modal.getSettings().humanoid_variant).toBe('white');
-
-    const delay15Btn = clickOption('auto_return_delay_sec', '15');
-    expect(delay15Btn.getAttribute('aria-pressed')).toBe('true');
-    expect(modal.getSettings().auto_return_delay_sec).toBe(15);
-
-    const delay120Btn = clickOption('auto_return_delay_sec', '120');
-    expect(delay120Btn.getAttribute('aria-pressed')).toBe('true');
-    expect(modal.getSettings().auto_return_delay_sec).toBe(120);
 
     const cornerMiniBtn = clickOption('fullscreen_mode', 'corner_mini');
     expect(cornerMiniBtn.getAttribute('aria-pressed')).toBe('true');
@@ -246,34 +231,20 @@ describe('SettingsModal lifecycle, controls, and hitbox reporting', () => {
     );
     expect(scaleReadout?.textContent).toContain('1.35');
 
-    const redDotBtn = document.body.querySelector(
-      '[data-action="toggle-red-dot"]'
-    ) as HTMLButtonElement | null;
-    expect(redDotBtn).not.toBeNull();
-    redDotBtn!.click();
-    expect(onToggleRedDot).toHaveBeenCalledWith(true);
-
-    modal.setRedDotActive(true);
-    expect(redDotBtn!.getAttribute('aria-pressed')).toBe('true');
-    redDotBtn!.click();
-    expect(onToggleRedDot).toHaveBeenCalledWith(false);
-
     // Alt+H boss-key hint is shown
     expect(document.body.textContent).toContain('Alt+H');
 
     // External updateSettings syncs controls without emitting onSettingsChange
     const countBeforeExternal = changes.length;
     modal.updateSettings({
-      form_mode: 'cat_only',
       humanoid_variant: 'black',
-      auto_return_delay_sec: 45,
       fullscreen_mode: 'keep',
       pet_scale: 0.85,
     });
     expect(changes.length).toBe(countBeforeExternal);
     expect(
       document.body
-        .querySelector('[data-setting="form_mode"][data-value="cat_only"]')
+        .querySelector('[data-setting="humanoid_variant"][data-value="black"]')
         ?.getAttribute('aria-pressed')
     ).toBe('true');
     expect(slider!.value).toBe('0.85');
@@ -285,9 +256,12 @@ describe('SettingsModal lifecycle, controls, and hitbox reporting', () => {
     expect(ctxEvt.defaultPrevented).toBe(true);
 
     const childCtxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-    redDotBtn!.dispatchEvent(childCtxEvt);
+    whiteBtn.dispatchEvent(childCtxEvt);
     expect(childCtxEvt.defaultPrevented).toBe(true);
 
+    (dialog.querySelector('[data-animation="stretch"]') as HTMLButtonElement).click();
+    expect(onPlayAnimation).toHaveBeenCalledWith('stretch');
+    expect(modal.isOpen()).toBe(false);
     modal.dispose();
   });
 });
@@ -369,181 +343,35 @@ describe('buildHitboxes, computeEffectiveHidden, and computeEffectivePetScale', 
   });
 });
 
-describe('tauriBridge new IPC events & form cache coherence', () => {
-  it('wires evt_open_settings, evt_boss_toggle, and keeps saveSettings coherent after evt_form_changed', async () => {
-    const fake = createFakeTauriRuntime({
-      form_mode: 'auto',
-      humanoid_variant: 'black',
-      auto_return_delay_sec: 45,
-      fullscreen_mode: 'hide',
-      pet_scale: 1.0,
-    });
-
-    const win = window as unknown as {
-      __TAURI_INTERNALS__?: unknown;
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: unknown;
-    };
-    const origInternals = win.__TAURI_INTERNALS__;
-    const origEventInternals = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
-
-    win.__TAURI_INTERNALS__ = {
-      invoke: fake.invoke,
-      transformCallback: fake.transformCallback,
-    };
-    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-      unregisterListener: fake.unregisterListener,
-    };
-
+describe('tauriBridge', () => {
+  it('uses field patches and receives tray and visibility events', async () => {
+    const tauri = createFakeTauriRuntime({ ...BASE_SETTINGS, humanoid_variant: 'white' });
+    vi.stubGlobal('__TAURI_INTERNALS__', tauri);
+    vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: tauri.unregisterListener });
+    const variant = vi.fn();
+    const settings = vi.fn();
+    const boss = vi.fn();
+    const unlisten = await Promise.all([onVariantChanged(variant), onOpenSettings(settings), onBossToggle(boss)]);
     try {
-      await getSettings();
-
-      const openHandler = vi.fn();
-      const unlistenOpen = await onOpenSettings(openHandler);
-      fake.emit('evt_open_settings', null);
-      expect(openHandler).toHaveBeenCalledTimes(1);
-      await unlistenOpen();
-      fake.emit('evt_open_settings', null);
-      expect(openHandler).toHaveBeenCalledTimes(1);
-
-      const bossEvents: Array<{ hidden: boolean }> = [];
-      const unlistenBoss = await onBossToggle((evt) => {
-        bossEvents.push(evt);
-      });
-      fake.emit('evt_boss_toggle', { hidden: true });
-      fake.emit('evt_boss_toggle', { hidden: false });
-      expect(bossEvents).toEqual([{ hidden: true }, { hidden: false }]);
-      await unlistenBoss();
-
-      const formEvents: Array<{ form_mode: string; humanoid_variant: string }> = [];
-      const unlistenForm = await onFormChanged((evt) => {
-        formEvents.push(evt);
-      });
-      fake.emit('evt_form_changed', {
-        form_mode: 'humanoid_only',
-        humanoid_variant: 'white',
-      });
-      expect(formEvents).toEqual([
-        { form_mode: 'humanoid_only', humanoid_variant: 'white' },
-      ]);
-
-      // Saving unrelated settings after tray evt_form_changed must not revert form_mode/variant
-      const saved = await saveSettings({ pet_scale: 1.4 });
-      expect(saved).toEqual({
-        form_mode: 'humanoid_only',
-        humanoid_variant: 'white',
-        auto_return_delay_sec: 45,
-        fullscreen_mode: 'hide',
-        pet_scale: 1.4,
-      });
-
-      const updatedForm = await setForm('cat_only');
-      expect(updatedForm.form_mode).toBe('cat_only');
-      expect(updatedForm.humanoid_variant).toBe('white');
-      await unlistenForm();
+      expect((await getSettings()).humanoid_variant).toBe('white');
+      expect((await saveSettings({ pet_scale: 1.3 })).humanoid_variant).toBe('white');
+      expect(tauri.invoke).toHaveBeenCalledWith('cmd_save_settings', { settings: { pet_scale: 1.3 } }, undefined);
+      await setVariant('black');
+      expect(tauri.getPersisted()).toEqual({ ...BASE_SETTINGS, pet_scale: 1.3 });
+      tauri.emit('evt_variant_changed', { humanoid_variant: 'white' });
+      tauri.emit('evt_open_settings', undefined);
+      tauri.emit('evt_boss_toggle', { hidden: true });
+      expect(variant).toHaveBeenCalledWith({ humanoid_variant: 'white' });
+      expect(settings).toHaveBeenCalledOnce();
+      expect(boss).toHaveBeenCalledWith({ hidden: true });
     } finally {
-      if (origInternals === undefined) {
-        delete win.__TAURI_INTERNALS__;
-      } else {
-        win.__TAURI_INTERNALS__ = origInternals;
-      }
-      if (origEventInternals === undefined) {
-        delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
-      } else {
-        win.__TAURI_EVENT_PLUGIN_INTERNALS__ = origEventInternals;
-      }
-    }
-  });
-
-  it('rolls back tauriBridge cached settings on cmd_save_settings and cmd_set_form invoke rejection', async () => {
-    const initial: AppSettings = {
-      form_mode: 'auto',
-      humanoid_variant: 'black',
-      auto_return_delay_sec: 45,
-      fullscreen_mode: 'hide',
-      pet_scale: 1.0,
-    };
-    const fake = createFakeTauriRuntime(initial);
-    let rejectNextSave = false;
-    let rejectNextSetForm = false;
-
-    const baseInvoke = fake.invoke;
-    const rejectingInvoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'cmd_save_settings' && rejectNextSave) {
-        rejectNextSave = false;
-        throw new Error('sqlite write failed');
-      }
-      if (cmd === 'cmd_set_form' && rejectNextSetForm) {
-        rejectNextSetForm = false;
-        throw new Error('invalid form ipc failure');
-      }
-      return baseInvoke(cmd, args);
-    });
-
-    const win = window as unknown as {
-      __TAURI_INTERNALS__?: unknown;
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: unknown;
-    };
-    const origInternals = win.__TAURI_INTERNALS__;
-    const origEventInternals = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
-
-    win.__TAURI_INTERNALS__ = {
-      invoke: rejectingInvoke,
-      transformCallback: fake.transformCallback,
-    };
-    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-      unregisterListener: fake.unregisterListener,
-    };
-
-    try {
-      await getSettings();
-
-      // 1. cmd_save_settings rejection preserves previous cached values
-      rejectNextSave = true;
-      await expect(
-        saveSettings({ fullscreen_mode: 'keep', pet_scale: 1.55 })
-      ).rejects.toThrow('sqlite write failed');
-
-      const afterSaveFailure = await saveSettings({ auto_return_delay_sec: 15 });
-      expect(afterSaveFailure).toEqual({
-        form_mode: 'auto',
-        humanoid_variant: 'black',
-        auto_return_delay_sec: 15,
-        fullscreen_mode: 'hide',
-        pet_scale: 1.0,
-      });
-      expect(fake.getPersisted()).toEqual(afterSaveFailure);
-
-      // 2. cmd_set_form rejection preserves previous form_mode & humanoid_variant
-      rejectNextSetForm = true;
-      await expect(setForm('humanoid_only', 'white')).rejects.toThrow(
-        'invalid form ipc failure'
-      );
-
-      const afterFormFailure = await saveSettings({ pet_scale: 1.2 });
-      expect(afterFormFailure).toEqual({
-        form_mode: 'auto',
-        humanoid_variant: 'black',
-        auto_return_delay_sec: 15,
-        fullscreen_mode: 'hide',
-        pet_scale: 1.2,
-      });
-      expect(fake.getPersisted()).toEqual(afterFormFailure);
-    } finally {
-      if (origInternals === undefined) {
-        delete win.__TAURI_INTERNALS__;
-      } else {
-        win.__TAURI_INTERNALS__ = origInternals;
-      }
-      if (origEventInternals === undefined) {
-        delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
-      } else {
-        win.__TAURI_EVENT_PLUGIN_INTERNALS__ = origEventInternals;
-      }
+      unlisten.forEach(stop => stop());
+      vi.unstubAllGlobals();
     }
   });
 });
 
-describe('DesktopVisibilityController and SettingsSyncCoordinator rollback', () => {
+describe('DesktopVisibilityController', () => {
   it('keeps documentHidden, bossHidden, and fullscreen-hide independent across onOpenSettings and onBossToggle', () => {
     const vis = new DesktopVisibilityController({
       documentHidden: false,
@@ -576,283 +404,59 @@ describe('DesktopVisibilityController and SettingsSyncCoordinator rollback', () 
     expect(vis.isHidden()).toBe(false);
   });
 
-  it('rolls back SettingsModal, runtime state, and scale/form when setForm or saveSettings rejects', async () => {
+});
+
+describe('SettingsSyncCoordinator', () => {
+  it('rolls back only the failing field and preserves the pending scale when appearance changes', async () => {
+    vi.useFakeTimers();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    let persisted: AppSettings = { ...BASE_SETTINGS };
-    const applied: Array<{
-      settings: AppSettings;
-      isRollback: boolean;
-      formOrDelayChanged: boolean;
-      fullscreenChanged: boolean;
-      scaleChanged: boolean;
-    }> = [];
-
-    const modal = new SettingsModal({
-      container: document.body,
-      initialSettings: persisted,
-      onSettingsChange: (next) => {
-        sync.applyChange(next);
-      },
+    let persisted = { ...BASE_SETTINGS };
+    const setVariant = vi.fn().mockRejectedValue(new Error('failed write'));
+    const saveSettings = vi.fn(async (patch: Partial<AppSettings>) => {
+      persisted = { ...persisted, ...patch };
+      return persisted;
     });
-    modal.open();
-
-    let rejectForm = true;
-    let rejectSave = true;
-
+    const onApplyRuntime = vi.fn();
     const sync = new SettingsSyncCoordinator({
-      initialSettings: persisted,
-      setForm: async (mode, variant) => {
-        if (rejectForm) {
-          throw new Error('cmd_set_form failed');
-        }
-        persisted = { ...persisted, form_mode: mode, humanoid_variant: variant };
-        return { ...persisted };
-      },
-      saveSettings: async (patch) => {
-        if (rejectSave) {
-          throw new Error('cmd_save_settings failed');
-        }
-        persisted = { ...persisted, ...patch };
-        return { ...persisted };
-      },
-      getSettings: async () => ({ ...persisted }),
-      onApplyRuntime: (settings, meta) => {
-        if (meta.isRollback) {
-          modal.updateSettings(settings);
-        }
-        applied.push({ settings: { ...settings }, ...meta });
-      },
+      initialSettings: BASE_SETTINGS, setVariant, saveSettings,
+      getSettings: async () => persisted, onApplyRuntime,
     });
-
-    // 1. Trigger setForm failure via modal UI click
-    const humanoidBtn = document.body.querySelector(
-      '[data-setting="form_mode"][data-value="humanoid_only"]'
-    ) as HTMLButtonElement;
-    humanoidBtn.click();
-
-    await vi.waitFor(() => {
-      expect(sync.getCurrentSettings().form_mode).toBe('auto');
-    });
-    expect(modal.getSettings().form_mode).toBe('auto');
-    expect(
-      document.body
-        .querySelector('[data-setting="form_mode"][data-value="auto"]')
-        ?.getAttribute('aria-pressed')
-    ).toBe('true');
-    expect(applied[applied.length - 1]).toMatchObject({
-      isRollback: true,
-      formOrDelayChanged: true,
-    });
-
-    // 2. Trigger saveSettings failure via fullscreen_mode change
-    const keepBtn = document.body.querySelector(
-      '[data-setting="fullscreen_mode"][data-value="keep"]'
-    ) as HTMLButtonElement;
-    keepBtn.click();
-
-    await vi.waitFor(() => {
-      expect(sync.getCurrentSettings().fullscreen_mode).toBe('hide');
-    });
-    expect(modal.getSettings().fullscreen_mode).toBe('hide');
-    expect(applied[applied.length - 1]).toMatchObject({
-      isRollback: true,
-      fullscreenChanged: true,
-    });
-
-    // 3. Trigger debounced pet_scale save failure and flush immediately
-    const slider = document.body.querySelector(
-      'input[type="range"][data-setting="pet_scale"]'
-    ) as HTMLInputElement;
-    slider.value = '1.45';
-    slider.dispatchEvent(new Event('input', { bubbles: true }));
-    expect(sync.getCurrentSettings().pet_scale).toBeCloseTo(1.45, 5);
-    sync.flushPendingSave();
-
-    await vi.waitFor(() => {
-      expect(sync.getCurrentSettings().pet_scale).toBeCloseTo(1.0, 5);
-    });
-    expect(modal.getSettings().pet_scale).toBeCloseTo(1.0, 5);
-    expect(slider.value).toBe('1');
-    expect(applied[applied.length - 1]).toMatchObject({
-      isRollback: true,
-      scaleChanged: true,
-    });
-
-    // 4. Succeeding save updates persisted baseline
-    rejectForm = false;
-    rejectSave = false;
-    keepBtn.click();
-    await vi.waitFor(() => {
-      expect(persisted.fullscreen_mode).toBe('keep');
-    });
-
-    sync.dispose();
-    modal.dispose();
+    try {
+      sync.applyChange({ ...BASE_SETTINGS, pet_scale: 1.4 });
+      sync.applyChange({ ...sync.getCurrentSettings(), humanoid_variant: 'white' });
+      await vi.runAllTimersAsync();
+      expect(setVariant).toHaveBeenCalledWith('white');
+      expect(saveSettings).toHaveBeenCalledWith({ pet_scale: 1.4 });
+      expect(sync.getCurrentSettings()).toEqual({ ...BASE_SETTINGS, pet_scale: 1.4 });
+      expect(onApplyRuntime).toHaveBeenCalledWith(
+        expect.objectContaining({ humanoid_variant: 'black', pet_scale: 1.4 }),
+        expect.objectContaining({ variantChanged: true, isRollback: true }),
+      );
+    } finally {
+      sync.dispose();
+      vi.useRealTimers();
+    }
   });
 
-  it('persists pending debounced pet_scale when form_mode changes within 120ms', async () => {
-    let persisted: AppSettings = { ...BASE_SETTINGS };
-    const saveCalls: Partial<AppSettings>[] = [];
-
-    const sync = new SettingsSyncCoordinator({
-      initialSettings: persisted,
-      debounceMs: 120,
-      setForm: async (mode, variant) => {
-        persisted = { ...persisted, form_mode: mode, humanoid_variant: variant };
-        return { ...persisted };
-      },
-      saveSettings: async (patch) => {
-        saveCalls.push({ ...patch });
-        persisted = { ...persisted, ...patch };
-        return { ...persisted };
-      },
-      getSettings: async () => ({ ...persisted }),
-      onApplyRuntime: () => {},
-    });
-
-    // Adjust pet_scale (debounced) then switch form_mode within 120ms
-    sync.applyChange({ ...BASE_SETTINGS, pet_scale: 1.4 });
-    sync.applyChange({ ...BASE_SETTINGS, pet_scale: 1.4, form_mode: 'humanoid_only' });
-
-    await vi.waitFor(() => {
-      expect(persisted.form_mode).toBe('humanoid_only');
-      expect(persisted.pet_scale).toBeCloseTo(1.4, 5);
-    });
-    expect(saveCalls.length).toBeGreaterThanOrEqual(1);
-    expect(sync.getCurrentSettings().pet_scale).toBeCloseTo(1.4, 5);
-
-    sync.dispose();
-  });
-
-  it('keeps in-flight pet_scale persistence and failure rollback independent from external form changes', async () => {
+  it('preserves tray appearance while a scale write fails', async () => {
+    vi.useFakeTimers();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    let persisted: AppSettings = { ...BASE_SETTINGS };
-    let resolveInFlightSave!: (val: AppSettings) => void;
-    let rejectInFlightSave!: (err: Error) => void;
-
-    // Case A: In-flight pet_scale save succeeds after external form change arrives
-    const syncSuccess = new SettingsSyncCoordinator({
-      initialSettings: persisted,
-      debounceMs: 120,
-      setForm: async (mode, variant) => {
-        persisted = { ...persisted, form_mode: mode, humanoid_variant: variant };
-        return { ...persisted };
-      },
-      saveSettings: (patch) =>
-        new Promise<AppSettings>((resolve) => {
-          resolveInFlightSave = (val) => {
-            persisted = { ...persisted, ...patch, ...val };
-            resolve({ ...persisted });
-          };
-        }),
-      getSettings: async () => ({ ...persisted }),
-      onApplyRuntime: () => {},
+    const persisted = { ...BASE_SETTINGS, humanoid_variant: 'white' as const };
+    const sync = new SettingsSyncCoordinator({
+      initialSettings: BASE_SETTINGS,
+      setVariant: vi.fn(),
+      saveSettings: vi.fn().mockRejectedValue(new Error('failed write')),
+      getSettings: async () => persisted,
+      onApplyRuntime: vi.fn(),
     });
-
-    syncSuccess.applyChange({ ...BASE_SETTINGS, pet_scale: 1.35 });
-    syncSuccess.flushPendingSave();
-
-    // External tray event changes form while scale save is still in-flight
-    persisted = { ...persisted, form_mode: 'humanoid_only', humanoid_variant: 'white' };
-    expect(syncSuccess.applyExternalFormChange('humanoid_only', 'white')).toBe(true);
-
-    // Resolve with stale snapshot from before tray event (simulating IPC ordering)
-    resolveInFlightSave({ ...BASE_SETTINGS, pet_scale: 1.35 });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // Verify lastPersisted kept BOTH external form AND new pet_scale by triggering a subsequent failure rollback
-    syncSuccess.dispose();
-
-    // Case B: In-flight pet_scale save rejects after external form change arrives -> still rolls back pet_scale without reverting external form
-    let persistedFail: AppSettings = { ...BASE_SETTINGS };
-    const appliedFail: Array<{ settings: AppSettings; isRollback: boolean }> = [];
-
-    const syncFail = new SettingsSyncCoordinator({
-      initialSettings: persistedFail,
-      debounceMs: 120,
-      setForm: async (mode, variant) => {
-        persistedFail = { ...persistedFail, form_mode: mode, humanoid_variant: variant };
-        return { ...persistedFail };
-      },
-      saveSettings: () =>
-        new Promise<AppSettings>((_resolve, reject) => {
-          rejectInFlightSave = reject;
-        }),
-      getSettings: async () => ({ ...persistedFail }),
-      onApplyRuntime: (settings, meta) => {
-        appliedFail.push({ settings: { ...settings }, isRollback: meta.isRollback });
-      },
-    });
-
-    syncFail.applyChange({ ...BASE_SETTINGS, pet_scale: 1.5 });
-    syncFail.flushPendingSave();
-
-    persistedFail = { ...persistedFail, form_mode: 'humanoid_only', humanoid_variant: 'white' };
-    expect(syncFail.applyExternalFormChange('humanoid_only', 'white')).toBe(true);
-
-    rejectInFlightSave(new Error('disk full'));
-
-    await vi.waitFor(() => {
-      expect(syncFail.getCurrentSettings().pet_scale).toBeCloseTo(1.0, 5);
-    });
-    expect(syncFail.getCurrentSettings().form_mode).toBe('humanoid_only');
-    expect(syncFail.getCurrentSettings().humanoid_variant).toBe('white');
-    expect(appliedFail[appliedFail.length - 1]?.isRollback).toBe(true);
-
-    syncFail.dispose();
-
-    // Verify Case A's lastPersisted.pet_scale really updated to 1.35 (if a later save fails, rollback stays at 1.35)
-    let persistedCaseA2: AppSettings = { ...BASE_SETTINGS };
-    let resolveFirst!: (val: AppSettings) => void;
-    let rejectSecond!: (err: Error) => void;
-    let callCount = 0;
-
-    const syncA2 = new SettingsSyncCoordinator({
-      initialSettings: persistedCaseA2,
-      setForm: async (m, v) => ({ ...persistedCaseA2, form_mode: m, humanoid_variant: v }),
-      saveSettings: (patch) => {
-        callCount += 1;
-        if (callCount === 1) {
-          return new Promise<AppSettings>((res) => {
-            resolveFirst = (val) => {
-              persistedCaseA2 = { ...persistedCaseA2, ...patch, ...val };
-              res({ ...persistedCaseA2 });
-            };
-          });
-        }
-        return new Promise<AppSettings>((_res, rej) => {
-          rejectSecond = rej;
-        });
-      },
-      getSettings: async () => {
-        throw new Error('offline');
-      },
-      onApplyRuntime: () => {},
-    });
-
-    syncA2.applyChange({ ...BASE_SETTINGS, pet_scale: 1.35 });
-    syncA2.flushPendingSave();
-    syncA2.applyExternalFormChange('humanoid_only', 'white');
-    resolveFirst({ ...BASE_SETTINGS, pet_scale: 1.35 });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    syncA2.applyChange({
-      form_mode: 'humanoid_only',
-      humanoid_variant: 'white',
-      auto_return_delay_sec: 15,
-      fullscreen_mode: 'hide',
-      pet_scale: 1.35,
-    });
-    rejectSecond(new Error('fail second'));
-    await vi.waitFor(() => {
-      expect(syncA2.getCurrentSettings().auto_return_delay_sec).toBe(45);
-    });
-    expect(syncA2.getCurrentSettings().pet_scale).toBeCloseTo(1.35, 5);
-    expect(syncA2.getCurrentSettings().form_mode).toBe('humanoid_only');
-    syncA2.dispose();
+    try {
+      sync.applyChange({ ...BASE_SETTINGS, pet_scale: 1.4 });
+      sync.applyExternalVariantChange('white');
+      await vi.runAllTimersAsync();
+      expect(sync.getCurrentSettings()).toEqual(persisted);
+    } finally {
+      sync.dispose();
+      vi.useRealTimers();
+    }
   });
 });

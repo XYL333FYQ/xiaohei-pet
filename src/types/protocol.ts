@@ -1,12 +1,9 @@
 import type * as THREE from 'three';
 
 export type BaseAnimType =
-  | 'idle'
-  | 'walk'
-  | 'sit'
-  | 'sleep'
-  | 'stretch'
-  | 'peek_edge';
+  | 'idle' | 'walk' | 'sit' | 'sleep' | 'stretch'
+  | 'jump' | 'climb' | 'fall' | 'stumble';
+export type ArmGesture = 'relaxed' | 'wave' | 'reach' | 'hand_on_hip' | 'salute';
 
 export type EyeStyleType =
   | 'normal'
@@ -32,7 +29,15 @@ export type AccessoryType =
   | 'headphones'
   | 'blanket';
 
-export interface PetPoseInput {
+export type ArmJoint = `${'left' | 'right'}_${'shoulder' | 'elbow' | 'wrist'}`;
+
+export interface JointRotation {
+  pitch?: number;
+  yaw?: number;
+  roll?: number;
+}
+
+export interface PetPoseInput extends Partial<Record<ArmJoint, JointRotation>> {
   head_yaw?: number;
   head_pitch?: number;
   head_roll?: number;
@@ -40,6 +45,13 @@ export interface PetPoseInput {
   spine_arch?: number;
   tail_speed?: number;
   eye?: EyeStyleType;
+  left_arm?: ArmGesture;
+  right_arm?: ArmGesture;
+  /** Degrees. Positive yaw turns towards screen right, positive lean inclines right. */
+  body_yaw?: number;
+  body_lean?: number;
+  /** Downward nod amplitude, in degrees. */
+  nod?: number;
 }
 
 export interface PetHeixiuInput {
@@ -53,30 +65,38 @@ export interface PetActionPayload {
   base_anim?: BaseAnimType;
   pose?: PetPoseInput;
   heixiu?: PetHeixiuInput;
+  steps?: PetActionStep[];
 }
 
-export interface ResolvedPose {
-  head_yaw: number;
-  head_pitch: number;
-  head_roll: number;
-  ears: EarPresetType;
-  spine_arch: number;
-  tail_speed: number;
-  eye: EyeStyleType;
-}
+export type ResolvedPose = Required<Omit<PetPoseInput, ArmJoint>> &
+  Partial<Record<ArmJoint, Required<JointRotation>>>;
 
-export type FormMode = 'auto' | 'cat_only' | 'humanoid_only';
+export type DesktopMovement = 'walk' | 'jump' | 'climb' | 'portal' | 'look';
+
+export type DesktopEffect =
+  | { kind: 'open' | 'focus'; targetId: string }
+  | { kind: 'file_task'; text: string };
+
+type ModelAnimation = Exclude<BaseAnimType, 'jump' | 'climb' | 'fall' | 'stumble'>;
+
+/** Wire format for cloud plans. Physical motion always uses a live scene target. */
+export type PetActionStep = { seconds?: number } & (
+  | { kind: 'wait' }
+  | { kind: 'play'; anim: ModelAnimation }
+  | { kind: 'pose'; pose: PetPoseInput }
+  | { kind: 'gesture'; side: 'left' | 'right'; gesture: ArmGesture }
+  | { kind: 'say'; text: string }
+  | { kind: DesktopMovement; target_id: string }
+  | { kind: 'effect'; effect:
+      { kind: 'open' | 'focus'; target_id: string } | { kind: 'file_task'; text: string } }
+);
 
 export type HumanoidVariant = 'black' | 'white';
-
-export type ActiveForm = 'cat' | 'humanoid_black' | 'humanoid_white';
 
 export type FullscreenMode = 'hide' | 'corner_mini' | 'keep';
 
 export interface AppSettings {
-  form_mode: FormMode;
   humanoid_variant: HumanoidVariant;
-  auto_return_delay_sec: number;
   fullscreen_mode: FullscreenMode;
   pet_scale: number;
 }
@@ -97,13 +117,9 @@ export interface CursorGlobalEvent {
 
 export interface SystemStateEvent {
   is_fullscreen: boolean;
-  battery_pct: number;
-  is_charging: boolean;
-  typing_cpm: number;
 }
 
-export interface FormChangedEvent {
-  form_mode: FormMode;
+export interface VariantChangedEvent {
   humanoid_variant: HumanoidVariant;
 }
 
@@ -112,7 +128,7 @@ export interface BossToggleEvent {
 }
 
 export interface PetRigAdapter {
-  readonly kind: 'cat' | 'humanoid';
+  readonly kind: 'humanoid';
   readonly root: THREE.Group;
   update(dt: number): void;
   setBaseAnim(anim: BaseAnimType): void;

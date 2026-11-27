@@ -1,3 +1,4 @@
+use crate::storage::{AppSettings, FullscreenMode, SettingsStore};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,9 +34,6 @@ pub struct CursorGlobalPayload {
 #[derive(Debug, Clone, Serialize)]
 pub struct SystemStatePayload {
     pub is_fullscreen: bool,
-    pub battery_pct: u32,
-    pub is_charging: bool,
-    pub typing_cpm: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,13 +69,13 @@ pub fn hit_test_logical(lx: f64, ly: f64, boxes: &[HitboxRect]) -> bool {
             && b.w > 0.0
             && b.h > 0.0
             && lx >= b.x
-            && lx <= b.x + b.w
+            && lx < b.x + b.w
             && ly >= b.y
-            && ly <= b.y + b.h
+            && ly < b.y + b.h
     })
 }
 
-/// Debounces cursor click-through state transitions so `set_ignore_cursor_events`
+/// Debounces cursor click-through state transitions so the window style
 /// is invoked only when the boolean ignore state actually changes.
 ///
 /// Defaults to `initial_ignore = true` matching the overlay window's initial
@@ -147,116 +145,397 @@ pub fn cmd_adjust_system_volume(delta_steps: i32) -> Result<(), String> {
     adjust_system_volume_impl(delta_steps.clamp(-50, 50))
 }
 
-pub fn toggle_boss_key(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
+#[derive(Clone)]
+pub struct OverlayState(Arc<Mutex<OverlayPolicy>>);
+
+#[derive(Clone, Copy)]
+struct OverlayPolicy {
+    ready: bool,
+    boss_hidden: bool,
+    fullscreen: bool,
+    mode: FullscreenMode,
+    drag_anchor: Option<(f64, f64)>,
+}
+
+impl OverlayPolicy {
+    fn visible(self) -> bool {
+        self.ready && !self.boss_hidden && !(self.fullscreen && self.mode == FullscreenMode::Hide)
+    }
+
+    fn corner(self) -> bool {
+        self.fullscreen && self.mode == FullscreenMode::CornerMini
+    }
+}
+
+impl OverlayState {
+    pub fn new(mode: FullscreenMode) -> Self {
+        Self(Arc::new(Mutex::new(OverlayPolicy {
+            ready: false,
+            boss_hidden: false,
+            fullscreen: false,
+            mode,
+            drag_anchor: None,
+        })))
+    }
+
+    fn policy(&self) -> std::sync::MutexGuard<'_, OverlayPolicy> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_mode(&self, mode: FullscreenMode) {
+        self.policy().mode = mode;
+    }
+}
+
+#[tauri::command]
+pub fn cmd_begin_window_drag(x: f64, y: f64, state: tauri::State<'_, OverlayState>) {
+    let mut policy = state.policy();
+    if policy.visible()
+        && !policy.corner()
+        && x.is_finite()
+        && y.is_finite()
+        && x >= 0.0
+        && y >= 0.0
+    {
+        policy.drag_anchor = Some((x, y));
+    }
+}
+
+#[cfg(windows)]
+fn primary_button_pressed() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) }) < 0
+}
+
+#[cfg(not(windows))]
+fn primary_button_pressed() -> bool {
+    false
+}
+
+#[derive(Serialize)]
+pub struct OverlaySnapshot {
+    hidden: bool,
+    is_fullscreen: bool,
+    settings: AppSettings,
+}
+
+#[tauri::command]
+pub fn cmd_overlay_ready(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, OverlayState>,
+    store: tauri::State<'_, SettingsStore>,
+) -> Result<OverlaySnapshot, String> {
+    let settings = store.load_settings()?;
+    let fullscreen = detect_foreground_fullscreen(window_hwnd_raw(&window));
+    let mut policy = state.policy();
+    policy.fullscreen = fullscreen;
+    policy.ready = true;
+    Ok(OverlaySnapshot {
+        hidden: policy.boss_hidden,
+        is_fullscreen: fullscreen,
+        settings,
+    })
+}
+
+fn set_boss_hidden(app: &tauri::AppHandle, toggle: bool) {
+    let state = app.state::<OverlayState>();
+    let hidden = {
+        let mut policy = state.policy();
+        policy.boss_hidden = toggle && !policy.boss_hidden;
+        policy.boss_hidden
     };
-
-    let currently_visible = window.is_visible().unwrap_or(true);
-    let next_hidden = currently_visible;
-
-    if next_hidden {
-        let _ = window.hide();
-    } else {
-        let _ = window.show();
-        let _ = window.set_focus();
+    if let Some(tray) = app.try_state::<crate::tray::TrayState>() {
+        tray.set_boss_hidden(hidden);
     }
+    let _ = app.emit("evt_boss_toggle", BossTogglePayload { hidden });
+}
 
-    if let Some(tray_state) = app.try_state::<crate::tray::TrayState>() {
-        tray_state.set_boss_hidden(next_hidden);
-    }
-
-    let _ = app.emit("evt_boss_toggle", BossTogglePayload { hidden: next_hidden });
+pub fn toggle_boss_key(app: &tauri::AppHandle) {
+    set_boss_hidden(app, true);
 }
 
 pub fn show_main_window(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
+    set_boss_hidden(app, false);
+}
 
-    let was_hidden = !window.is_visible().unwrap_or(true);
-    if was_hidden {
-        let _ = window.show();
+fn corner_position(
+    work: tauri::PhysicalRect<i32, u32>,
+    size: tauri::PhysicalSize<u32>,
+    scale: f64,
+) -> tauri::PhysicalPosition<i32> {
+    let margin = (12.0 * scale).round() as u32;
+    let x = work
+        .size
+        .width
+        .saturating_sub(size.width.saturating_add(margin));
+    let y = work
+        .size
+        .height
+        .saturating_sub(size.height.saturating_add(margin));
+    tauri::PhysicalPosition::new(work.position.x + x as i32, work.position.y + y as i32)
+}
+
+pub fn place_in_corner(
+    window: &tauri::WebviewWindow,
+    monitor: &tauri::Monitor,
+) -> tauri::Result<()> {
+    window.set_position(corner_position(
+        *monitor.work_area(),
+        window.outer_size()?,
+        monitor.scale_factor(),
+    ))
+}
+
+#[cfg(windows)]
+struct NativeOverlay {
+    hwnd: windows::Win32::Foundation::HWND,
+    click_through_bits: u32,
+}
+
+#[cfg(windows)]
+impl NativeOverlay {
+    fn new(window: &tauri::WebviewWindow) -> Option<Self> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        };
+        let hwnd = windows::Win32::Foundation::HWND(window.hwnd().ok()?.0);
+        let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        Some(Self {
+            hwnd,
+            click_through_bits: WS_EX_TRANSPARENT.0 | (WS_EX_LAYERED.0 & !style),
+        })
     }
-    let _ = window.set_focus();
 
-    if was_hidden {
-        if let Some(tray_state) = app.try_state::<crate::tray::TrayState>() {
-            tray_state.set_boss_hidden(false);
+    fn set_visible(&self, visible: bool) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_HIDEWINDOW, SWP_SHOWWINDOW};
+        self.update_frame(if visible {
+            SWP_SHOWWINDOW
+        } else {
+            SWP_HIDEWINDOW
+        })
+    }
+
+    fn set_click_through(&self, enabled: bool) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, SWP_FRAMECHANGED,
+        };
+        let style = unsafe { GetWindowLongW(self.hwnd, GWL_EXSTYLE) } as u32;
+        let next = if enabled {
+            style | self.click_through_bits
+        } else {
+            style & !self.click_through_bits
+        };
+        if next == style {
+            return true;
         }
-        let _ = app.emit("evt_boss_toggle", BossTogglePayload { hidden: false });
+        unsafe { SetWindowLongW(self.hwnd, GWL_EXSTYLE, next as i32) };
+        ((unsafe { GetWindowLongW(self.hwnd, GWL_EXSTYLE) } as u32) & self.click_through_bits)
+            == (next & self.click_through_bits)
+            && self.update_frame(SWP_FRAMECHANGED)
+    }
+
+    fn update_frame(
+        &self,
+        flags: windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS,
+    ) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+        // Tauri's show and style updates can activate a visible window on Windows.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                flags | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            )
+            .is_ok()
+        }
     }
 }
 
-pub fn start_platform_loop(app: tauri::AppHandle, hitbox_state: HitboxState) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_ignore_cursor_events(true);
+#[cfg(not(windows))]
+struct NativeOverlay(tauri::WebviewWindow);
+
+#[cfg(not(windows))]
+impl NativeOverlay {
+    fn new(window: &tauri::WebviewWindow) -> Option<Self> {
+        Some(Self(window.clone()))
     }
 
-    let spawn_res = std::thread::Builder::new()
-        .name("xiaohei-win-platform".to_string())
+    fn set_visible(&self, visible: bool) -> bool {
+        if visible {
+            self.0.show()
+        } else {
+            self.0.hide()
+        }
+        .is_ok()
+    }
+
+    fn set_click_through(&self, enabled: bool) -> bool {
+        self.0.set_ignore_cursor_events(enabled).is_ok()
+    }
+}
+
+pub fn start_platform_loop(
+    app: tauri::AppHandle,
+    hitboxes: HitboxState,
+    state: OverlayState,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("xiaohei-win-platform".into())
         .spawn(move || {
-            let tick_interval = Duration::from_millis(33);
-            let mut debouncer = IgnoreCursorDebouncer::default();
-            let mut last_fullscreen: Option<bool> = None;
-            let mut ticks_since_state_emit: u32 = 0;
+            let Some(window) = app.get_webview_window("main") else {
+                return;
+            };
+            let hwnd = window_hwnd_raw(&window);
+            let Some(native) = NativeOverlay::new(&window) else {
+                return;
+            };
+            let mut ignore = IgnoreCursorDebouncer::default();
+            if !native.set_click_through(true) {
+                eprintln!("[overlay] Could not enable mouse pass-through at startup");
+                return;
+            }
+            let mut shown = false;
+            let mut restore_position = None;
+            let mut next_fullscreen_check = Instant::now();
+            let mut next_survey = Instant::now();
+            let mut previous_tick = Instant::now();
+            let mut last_motion = None;
+            let mut last_position = None;
+            let mut cached_size = None;
+            let mut cached_scale = 0.0;
+            let desktop = app.state::<crate::desktop_runtime::DesktopState>();
 
-            loop {
-                let tick_start = Instant::now();
-                let Some(window) = app.get_webview_window("main") else {
-                    break;
-                };
-
-                let visible = window.is_visible().unwrap_or(true);
-                let (lx, ly, is_over_pet) = sample_cursor_over_pet(&window, &hitbox_state);
-                let effective_inside = visible && is_over_pet;
-
-                if let Some(ignore) = debouncer.next_action(effective_inside) {
-                    let _ = window.set_ignore_cursor_events(ignore);
+            while app.get_webview_window("main").is_some() {
+                let tick = Instant::now();
+                if tick >= next_fullscreen_check {
+                    let fullscreen = detect_foreground_fullscreen(hwnd);
+                    let changed = {
+                        let mut policy = state.policy();
+                        let changed = policy.fullscreen != fullscreen;
+                        policy.fullscreen = fullscreen;
+                        changed
+                    };
+                    if changed {
+                        let _ = app.emit(
+                            "evt_system_state",
+                            SystemStatePayload {
+                                is_fullscreen: fullscreen,
+                            },
+                        );
+                    }
+                    next_fullscreen_check = tick + Duration::from_millis(200);
+                }
+                let policy = *state.policy();
+                let visible = policy.visible();
+                let dt = tick.saturating_duration_since(previous_tick).as_secs_f64();
+                previous_tick = tick;
+                if visible && tick >= next_survey {
+                    desktop.survey(&window);
+                    next_survey = tick + Duration::from_millis(125);
+                }
+                if visible && policy.corner() && restore_position.is_none() {
+                    if let (Ok(Some(monitor)), Ok(pos)) =
+                        (window.current_monitor(), window.outer_position())
+                    {
+                        if place_in_corner(&window, &monitor).is_ok() {
+                            last_position = None;
+                            restore_position = Some(pos);
+                        }
+                    }
+                } else if !policy.corner() {
+                    if let Some(pos) = restore_position {
+                        if window.set_position(pos).is_ok() {
+                            restore_position = None;
+                        }
+                    }
+                }
+                if visible != shown && native.set_visible(visible) {
+                    shown = visible;
+                    crate::desktop_icons::set_sampling(visible);
+                    crate::sensors::set_sampling(visible);
                 }
 
-                if visible {
+                let mut dragging = false;
+                let mut moving = false;
+                if visible && !policy.corner() {
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    if cached_scale != scale || cached_size.is_none() {
+                        cached_size = window.inner_size().ok();
+                        cached_scale = scale;
+                    }
+                    if let Some(size) = cached_size {
+                        let cursor = get_cursor_physical_pos();
+                        let width = f64::from(size.width);
+                        let height = f64::from(size.height);
+                        let drag = policy.drag_anchor.and_then(|(x, y)| {
+                            cursor.map(|(px, py)| {
+                                dragging = primary_button_pressed();
+                                (
+                                    f64::from(px) - x * scale + width * 0.5,
+                                    f64::from(py) - y * scale + height * 0.86,
+                                    dragging,
+                                )
+                            })
+                        });
+                        if let Some((x, y, event)) = desktop.frame(dt, scale, drag, cursor) {
+                            let position = tauri::PhysicalPosition::new(
+                                (x - width * 0.5).round() as i32,
+                                (y - height * 0.86).round() as i32,
+                            );
+                            if last_position != Some(position)
+                                && window.set_position(position).is_ok()
+                            {
+                                last_position = Some(position);
+                            }
+                            moving = event.phase != crate::desktop_world::Phase::Idle;
+                            if last_motion.as_ref() != Some(&event) {
+                                crate::desktop_runtime::notify_motion(&app, event.clone());
+                                last_motion = Some(event);
+                            }
+                        }
+                    }
+                } else if shown || policy.drag_anchor.is_some() {
+                    desktop.suppress();
+                }
+                if policy.drag_anchor.is_some() && !dragging {
+                    state.policy().drag_anchor = None;
+                }
+                let sample = if shown && visible {
+                    Some(sample_cursor_over_pet(&window, &hitboxes))
+                } else {
+                    None
+                };
+                let inside = dragging || sample.is_some_and(|(_, _, over)| over);
+                let mut next = ignore;
+                if let Some(desired) = next.next_action(inside) {
+                    if native.set_click_through(desired) {
+                        ignore = next;
+                    }
+                }
+                if let Some((x, y, is_over_pet)) = sample {
                     let _ = app.emit(
                         "evt_cursor_global",
-                        CursorGlobalPayload {
-                            x: lx,
-                            y: ly,
-                            is_over_pet,
-                        },
+                        CursorGlobalPayload { x, y, is_over_pet },
                     );
                 }
-
-                let self_hwnd_raw = window_hwnd_raw(&window);
-                let is_fullscreen = detect_foreground_fullscreen(self_hwnd_raw);
-                ticks_since_state_emit = ticks_since_state_emit.saturating_add(1);
-
-                let changed = last_fullscreen != Some(is_fullscreen);
-                if changed || (visible && ticks_since_state_emit >= 30) {
-                    last_fullscreen = Some(is_fullscreen);
-                    ticks_since_state_emit = 0;
-                    let _ = app.emit(
-                        "evt_system_state",
-                        SystemStatePayload {
-                            is_fullscreen,
-                            battery_pct: 100,
-                            is_charging: true,
-                            typing_cpm: 0,
-                        },
-                    );
-                }
-
-                let elapsed = tick_start.elapsed();
-                if elapsed < tick_interval {
-                    std::thread::sleep(tick_interval - elapsed);
-                }
+                let period = Duration::from_millis(if dragging || moving {
+                    16
+                } else if visible {
+                    33
+                } else {
+                    200
+                });
+                std::thread::sleep(period.saturating_sub(tick.elapsed()));
             }
-        });
-
-    if let Err(err) = spawn_res {
-        eprintln!("[win_platform] failed to spawn platform loop thread: {err}");
-    }
+        })?;
+    Ok(())
 }
-
 fn sample_cursor_over_pet(
     window: &tauri::WebviewWindow,
     hitbox_state: &HitboxState,
@@ -340,6 +619,12 @@ fn detect_foreground_fullscreen(self_hwnd_raw: Option<isize>) -> bool {
         }
 
         let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if let Some(raw) = self_hwnd_raw {
+            let own = windows::Win32::Foundation::HWND(raw as *mut _);
+            if MonitorFromWindow(own, MONITOR_DEFAULTTONEAREST) != monitor {
+                return false;
+            }
+        }
         if monitor.0.is_null() {
             return false;
         }
@@ -488,7 +773,7 @@ mod tests {
 
         assert!(hit_test_logical(140.0, 260.0, &boxes));
         assert!(hit_test_logical(100.0, 200.0, &boxes));
-        assert!(hit_test_logical(180.0, 320.0, &boxes));
+        assert!(!hit_test_logical(180.0, 320.0, &boxes));
         assert!(hit_test_logical(330.0, 65.0, &boxes));
 
         assert!(!hit_test_logical(99.9, 260.0, &boxes));

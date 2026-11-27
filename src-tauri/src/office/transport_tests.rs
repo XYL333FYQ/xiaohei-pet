@@ -1,0 +1,58 @@
+use super::*;
+
+#[test]
+fn reads_fragmented_sse_and_ignores_keep_alives() {
+    let mut frames = SseFrames::default();
+    assert!(frames
+        .push(b": pulse\r\n\r\ndata: {\"t")
+        .unwrap()
+        .is_empty());
+    let events = frames
+        .push(b"ype\":\"message\",\r\ndata: \"payload\":{\"type\":\"updated\"}}\r\n\r\n")
+        .unwrap();
+    assert_eq!(events[0]["payload"]["type"], "updated");
+}
+
+#[test]
+fn rejects_streams_with_an_unbounded_partial_frame() {
+    let mut frames = SseFrames::default();
+    assert!(frames.push(&vec![b'x'; MAX_FRAME + 1]).is_err());
+}
+
+#[test]
+fn sends_the_exact_prompt_instead_of_trimming_or_rewriting_it() {
+    let prompt = "  原样发送。\n\n Please keep spaces.  ";
+    let payload = prompt_body("abc", "xyz", prompt);
+    assert_eq!(payload["session_id"], "abc");
+    assert_eq!(payload["run_id"], "xyz");
+    assert_eq!(payload["prompt"], prompt);
+}
+
+#[test]
+fn removes_reasoning_hidden_text_and_binary_from_view_state() {
+    let raw = json!({
+        "id": "message-1", "session_id": "session-1", "role": "assistant",
+        "parts": [
+            {"type":"reasoning", "data":{"thinking":"internal"}},
+            {"type":"text", "data":{"text":"secret", "hidden":true}},
+            {"type":"text", "data":{"text":"Visible\nanswer"}},
+            {"type":"tool_call", "data":{"name":"view", "input":"sensitive"}},
+            {"type":"binary", "data":{"data":"blob"}}
+        ]
+    });
+    let projected = message(&raw).unwrap();
+    assert_eq!(projected.text, "Visible\nanswer");
+    assert_eq!(projected.tools, vec!["view"]);
+    let wire = serde_json::to_string(&projected).unwrap();
+    for fragment in ["internal", "secret", "sensitive", "blob"] {
+        assert!(!wire.contains(fragment));
+    }
+}
+
+#[test]
+fn rejects_untrusted_path_components() {
+    assert!(identifier("7f6e99f8-01e3-4bbb-81b0-d15cbf0ac3f9").is_ok());
+    for input in ["", "../abc", "abc?approval=1", "a/b", "中文"] {
+        assert!(identifier(input).is_err());
+    }
+}

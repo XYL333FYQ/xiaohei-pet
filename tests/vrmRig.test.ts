@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { VRMExpressionManager, VRMHumanBoneName, VRMUtils } from '@pixiv/three-vrm';
-import { loadCatRig } from '../src/scene/catRig';
 import { loadVrmRig, mapEyeStyleToVrmBlink } from '../src/scene/vrmRig';
 import type { EyeStyleType, ResolvedPose } from '../src/types/protocol';
 
@@ -49,6 +48,11 @@ const FORBIDDEN_VRM_EXPRESSION_NAMES = new Set([
 
 function createPose(overrides: Partial<ResolvedPose> = {}): ResolvedPose {
   return {
+    left_arm: 'relaxed',
+    right_arm: 'relaxed',
+    body_yaw: 0,
+    body_lean: 0,
+    nod: 0,
     head_yaw: 0,
     head_pitch: 0,
     head_roll: 0,
@@ -463,7 +467,7 @@ describe('loadVrmRig', () => {
     await expect(loadVrmRig(new ArrayBuffer(16), 'white')).rejects.toThrow();
   });
 
-  it('normalizes height (~2.2x cat height = 0.99), grounds min.y=0, and drives ONLY blink and aa/a expressions', async () => {
+  it('normalizes height (0.99), grounds min.y=0, and drives ONLY blink and aa/a expressions', async () => {
     const setValueSpy = vi.spyOn(VRMExpressionManager.prototype, 'setValue');
     const adapter = await loadVrmRig(createSyntheticVrm0Buffer(), 'black');
     expect(adapter.kind).toBe('humanoid');
@@ -616,17 +620,19 @@ describe('loadVrmRig', () => {
     // Sit must bend thighs and knees (~80-90 deg)
     adapter.setBaseAnim('sit');
     adapter.update(0.016);
+    expect(upperLegL.quaternion.angleTo(identity)).toBeLessThan(0.6);
+    for (let i = 0; i < 30; i++) adapter.update(1 / 60);
     expect(upperLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
     expect(lowerLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
 
     // Sleep must bow head and set blink = 1.0
     adapter.setBaseAnim('sleep');
-    adapter.update(0.016);
+    for (let i = 0; i < 30; i++) adapter.update(1 / 60);
     expect(head.quaternion.angleTo(identity)).toBeGreaterThan(0.15);
     expect(mesh.morphTargetInfluences![0]).toBe(1);
 
-    // Walk / stretch / peek_edge stay finite and grounded
-    for (const anim of ['walk', 'stretch', 'peek_edge'] as const) {
+    // Walk / stretch stay finite and grounded
+    for (const anim of ['walk', 'stretch'] as const) {
       adapter.setBaseAnim(anim);
       adapter.update(0.016);
       const b = adapter.getWorldBounds();
@@ -746,6 +752,26 @@ describe('loadVrmRig', () => {
     partialAdapter.dispose();
   });
 
+  it('alternates opposite thighs and knees through a complete walk cycle', async () => {
+    const rig = await loadVrmRig(createSyntheticVrm0Buffer(), 'black');
+    const left = rig.root.getObjectByName('upper_legL')!;
+    const right = rig.root.getObjectByName('upper_legR')!;
+    const knee = rig.root.getObjectByName('lower_legL')!;
+    const ankle = rig.root.getObjectByName('footL')!;
+    rig.setBaseAnim('walk');
+    const values: number[][] = [[], [], [], []];
+    for (let i = 0; i < 90; i++) {
+      rig.update(1 / 30);
+      [left, right, knee, ankle].forEach((bone, j) => values[j].push(bone.rotation.x));
+    }
+    for (const [a, b] of [[0, 1], [1, 0]]) {
+      expect(values[a].some((v, i) => v > 0.25 && values[b][i] < -0.2)).toBe(true);
+    }
+    expect(Math.max(...values[2]) - Math.min(...values[2])).toBeGreaterThan(0.35);
+    expect(Math.max(...values[3]) - Math.min(...values[3])).toBeGreaterThan(0.1);
+    rig.dispose();
+  });
+
   it('calls VRMUtils.deepDispose cleanly and makes dispose() idempotent', async () => {
     const deepDisposeSpy = vi.spyOn(VRMUtils, 'deepDispose');
     const adapter = await loadVrmRig(createSyntheticVrm0Buffer(), 'black');
@@ -815,9 +841,33 @@ describe('loadVrmRig', () => {
       }
       expect(maxMouth).toBeGreaterThan(0.2);
 
+      // The waved hand rises over its elbow while the other arm remains relaxed.
+      const rightHand = adapter.root.getObjectByName('handR')!;
+      const leftHand = adapter.root.getObjectByName('handL')!;
+      const rightElbow = adapter.root.getObjectByName('lower_armR')!;
+      const leftElbow = adapter.root.getObjectByName('lower_armL')!;
+      const shoulder = adapter.root.getObjectByName('shoulderR')!;
+      const shoulderRest = shoulder.quaternion.clone();
+      const armRest = upperArmL.quaternion.clone();
+      const rightArm = adapter.root.getObjectByName('upper_armR')!;
+      const rightArmRest = rightArm.quaternion.clone();
+      adapter.applyPose(createPose({ right_arm: 'wave' }));
+      adapter.update(1 / 60);
+      expect(rightArm.quaternion.angleTo(rightArmRest)).toBeLessThan(0.6);
+      for (let i = 0; i < 30; i++) adapter.update(1 / 60);
+      const worldY = (bone: THREE.Object3D) => bone.getWorldPosition(new THREE.Vector3()).y;
+      expect(worldY(rightHand)).toBeGreaterThan(worldY(rightElbow) + 0.04);
+      expect(worldY(leftHand)).toBeLessThan(worldY(leftElbow) - 0.04);
+      expect(shoulder.quaternion.angleTo(shoulderRest)).toBeGreaterThan(0.05);
+      expect(upperArmL.quaternion.angleTo(armRest)).toBeLessThan(0.15);
+      const handPhase = rightHand.quaternion.clone();
+      for (let i = 0; i < 10; i++) adapter.update(1 / 60);
+      expect(rightHand.quaternion.angleTo(handPhase)).toBeGreaterThan(0.06);
+      adapter.applyPose(createPose());
+
       // Sit bends legs, sleep closes eyes
       adapter.setBaseAnim('sit');
-      adapter.update(0.016);
+      for (let i = 0; i < 30; i++) adapter.update(1 / 60);
       expect(upperLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
       expect(lowerLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
 
@@ -836,7 +886,7 @@ describe('loadVrmRig', () => {
     }
   });
 
-  it('aligns VRM 0.x world-space head_pitch, head_roll, head_yaw, and spine_arch directions with syncEyeBones and catRig', async () => {
+  it('aligns VRM 0.x world-space head_pitch, head_roll, head_yaw, and spine_arch directions with paired gaze', async () => {
     const getWorldVector = (
       obj: THREE.Object3D,
       localDir: THREE.Vector3
@@ -847,11 +897,8 @@ describe('loadVrmRig', () => {
       return localDir.clone().applyQuaternion(q).normalize();
     };
 
-    const catAdapter = await loadCatRig(undefined);
     const vrmAdapter = await loadVrmRig(createSyntheticVrm0Buffer(), 'black');
 
-    const catHead = catAdapter.root.getObjectByName('head')!;
-    const catSpine = catAdapter.root.getObjectByName('spine_02')!;
     const vrmHead = vrmAdapter.root.getObjectByName('head')!;
     const vrmSpine = vrmAdapter.root.getObjectByName('spine')!;
     const vrmChest = vrmAdapter.root.getObjectByName('chest')!;
@@ -862,49 +909,33 @@ describe('loadVrmRig', () => {
     const eyeUpWorldForward = getWorldVector(vrmEyeL, new THREE.Vector3(0, 0, -1));
     expect(eyeUpWorldForward.y).toBeGreaterThan(0.05);
 
-    catAdapter.applyPose(createPose({ head_pitch: -16 }));
     vrmAdapter.applyPose(createPose({ head_pitch: -16 }));
-    const catHeadUpForward = getWorldVector(catHead, new THREE.Vector3(0, 0, 1));
     const vrmHeadUpForward = getWorldVector(vrmHead, new THREE.Vector3(0, 0, -1));
-    expect(catHeadUpForward.y).toBeGreaterThan(0.1);
     expect(vrmHeadUpForward.y).toBeGreaterThan(0.1);
     expect(Math.sign(vrmHeadUpForward.y)).toBe(Math.sign(eyeUpWorldForward.y));
-    expect(Math.sign(vrmHeadUpForward.y)).toBe(Math.sign(catHeadUpForward.y));
 
     // 2. Cursor RIGHT (nx > 0 -> head_yaw > 0, gazeX > 0): eyeL & head both turn viewer-right (+X in world)
     vrmAdapter.setGazeTarget(1, 0);
     const eyeRightWorldForward = getWorldVector(vrmEyeL, new THREE.Vector3(0, 0, -1));
     expect(eyeRightWorldForward.x).toBeGreaterThan(0.05);
 
-    catAdapter.applyPose(createPose({ head_yaw: 24 }));
     vrmAdapter.applyPose(createPose({ head_yaw: 24 }));
-    const catHeadRightForward = getWorldVector(catHead, new THREE.Vector3(0, 0, 1));
     const vrmHeadRightForward = getWorldVector(vrmHead, new THREE.Vector3(0, 0, -1));
-    expect(catHeadRightForward.x).toBeGreaterThan(0.1);
     expect(vrmHeadRightForward.x).toBeGreaterThan(0.1);
     expect(Math.sign(vrmHeadRightForward.x)).toBe(Math.sign(eyeRightWorldForward.x));
 
     // 3. Head roll (head_roll < 0 during rightward drag): top of head tilts viewer-right (+X in world)
-    catAdapter.applyPose(createPose({ head_roll: -20 }));
     vrmAdapter.applyPose(createPose({ head_roll: -20 }));
-    const catHeadRollUp = getWorldVector(catHead, new THREE.Vector3(0, 1, 0));
     const vrmHeadRollUp = getWorldVector(vrmHead, new THREE.Vector3(0, 1, 0));
-    expect(catHeadRollUp.x).toBeGreaterThan(0.1);
     expect(vrmHeadRollUp.x).toBeGreaterThan(0.1);
-    expect(Math.sign(vrmHeadRollUp.x)).toBe(Math.sign(catHeadRollUp.x));
 
-    // 4. Spine arch (spine_arch > 0): matches catRig world X-rotation sign (up vector tilts +Z in world)
-    catAdapter.applyPose(createPose({ spine_arch: 0.85 }));
+    // 4. Spine arch (spine_arch > 0): matches world X-rotation sign (up vector tilts +Z in world)
     vrmAdapter.applyPose(createPose({ spine_arch: 0.85 }));
-    const catSpineUp = getWorldVector(catSpine, new THREE.Vector3(0, 1, 0));
     const vrmSpineUp = getWorldVector(vrmSpine, new THREE.Vector3(0, 1, 0));
     const vrmChestUp = getWorldVector(vrmChest, new THREE.Vector3(0, 1, 0));
-    expect(catSpineUp.z).toBeGreaterThan(0.1);
     expect(vrmSpineUp.z).toBeGreaterThan(0.05);
     expect(vrmChestUp.z).toBeGreaterThan(0.1);
-    expect(Math.sign(vrmSpineUp.z)).toBe(Math.sign(catSpineUp.z));
 
-    catAdapter.dispose();
     vrmAdapter.dispose();
   });
 });

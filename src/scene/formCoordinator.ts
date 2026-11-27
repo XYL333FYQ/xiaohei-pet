@@ -1,407 +1,143 @@
-import type * as THREE from 'three';
-import type {
-  ActiveForm,
-  FormMode,
-  HumanoidVariant,
-  PetRigAdapter,
-} from '../types/protocol';
-import { loadCatRig } from './catRig';
-import { loadVrmRig } from './vrmRig';
+import * as THREE from 'three';
+import type { HumanoidVariant, PetRigAdapter } from '../types/protocol';
 import type { HeixiuEffect } from './heixiuEffect';
+import { disposeObject3DTree } from './rigAdapter';
+import { loadVrmRig } from './vrmRig';
 
-export const FORM_MODEL_URLS: Record<ActiveForm, string> = {
-  cat: '/models/xiaohei-cat.glb',
-  humanoid_black: '/models/xiaohei-black.vrm',
-  humanoid_white: '/models/xiaohei-white.vrm',
+const MODEL_URLS: Record<HumanoidVariant, string> = {
+  black: '/models/xiaohei-black.vrm',
+  white: '/models/xiaohei-white.vrm',
 };
 
-const DEFAULT_COOLDOWN_SEC = 45;
+async function fetchModel(variant: HumanoidVariant, signal: AbortSignal): Promise<ArrayBuffer> {
+  const response = await fetch(MODEL_URLS[variant], { signal });
+  if (!response.ok) throw new Error(`Model request failed (HTTP ${response.status})`);
+  return response.arrayBuffer();
+}
 
-export interface FormCoordinatorDeps {
+interface FormCoordinatorDeps {
   scene?: THREE.Object3D;
-  heixiu?: Pick<HeixiuEffect, 'playPortalTransition'>;
-  fetchBuffer?: (form: ActiveForm) => Promise<ArrayBuffer | undefined>;
-  loadAdapter?: (form: ActiveForm, buffer?: ArrayBuffer) => Promise<PetRigAdapter>;
-  onFormChanged?: (form: ActiveForm) => void;
+  heixiu?: Pick<HeixiuEffect, 'playPortalTransition' | 'isTransitionActive'>;
   isRenderingPaused?: () => boolean;
+  fetchBuffer?: typeof fetchModel;
+  loadAdapter?: (variant: HumanoidVariant, buffer: ArrayBuffer) => Promise<PetRigAdapter>;
+  onVariantChanged?: (variant: HumanoidVariant) => void;
 }
 
-async function defaultFetchBuffer(form: ActiveForm): Promise<ArrayBuffer | undefined> {
-  const url = FORM_MODEL_URLS[form];
-  try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      if (form === 'cat') {
-        return undefined;
-      }
-      throw new Error(`Failed to fetch model "${url}": HTTP ${response.status}`);
-    }
-    return await response.arrayBuffer();
-  } catch (err) {
-    if (form === 'cat') {
-      return undefined;
-    }
-    throw err;
+/** A small standing figure keeps the pet clickable while its VRM is unavailable. */
+function makePlaceholder(variant: HumanoidVariant): PetRigAdapter {
+  const root = new THREE.Group();
+  root.name = 'humanoid-placeholder';
+  const sphere = new THREE.SphereGeometry(1, 12, 10);
+  const hair = new THREE.MeshBasicMaterial({ color: variant === 'black' ? 0x282632 : 0xe7e6f0 });
+  const skin = new THREE.MeshBasicMaterial({ color: 0xffdcc9 });
+  const clothes = new THREE.MeshBasicMaterial({ color: 0x53736c });
+  function part(mat: THREE.Material, x: number, y: number, w: number, h: number, z = 0) {
+    const mesh = new THREE.Mesh(sphere, mat);
+    mesh.position.set(x, y, z);
+    mesh.scale.set(w, h, w * 0.8);
+    root.add(mesh);
   }
+  part(clothes, 0, 0.50, 0.14, 0.20);
+  part(skin, 0, 0.77, 0.16, 0.16, 0.02);
+  part(hair, 0, 0.86, 0.17, 0.12);
+  for (const side of [-1, 1]) {
+    part(clothes, side * 0.15, 0.49, 0.046, 0.13);
+    part(hair, side * 0.07, 0.19, 0.06, 0.19);
+    part(hair, side * 0.06, 0.77, 0.018, 0.022, 0.14);
+  }
+  return {
+    kind: 'humanoid', root,
+    update() {}, setBaseAnim() {}, applyPose() {}, setGazeTarget() {}, setSpeechActive() {},
+    getWorldBounds: () => new THREE.Box3().setFromObject(root),
+    dispose: () => { disposeObject3DTree(root); },
+  };
 }
 
-async function defaultLoadAdapter(
-  form: ActiveForm,
-  buffer?: ArrayBuffer
-): Promise<PetRigAdapter> {
-  if (form === 'cat') {
-    return loadCatRig(buffer);
-  }
-  if (!buffer || buffer.byteLength === 0) {
-    throw new Error(`Missing model buffer for humanoid form "${form}"`);
-  }
-  const variant: HumanoidVariant = form === 'humanoid_white' ? 'white' : 'black';
-  return loadVrmRig(buffer, variant);
-}
-
-/**
- * Coordinates single-active dual-form transitions (cat <-> humanoid_black / humanoid_white)
- * with raw ArrayBuffer prefetching, switchToken race cancellation, strict dispose-before-mount,
- * auto-mode cooldown hysteresis, and safe fallback to cat on corrupt VRM assets.
- */
+/** Fetches can overlap. Decoding and mounting run serially to limit VRM memory use. */
 export class FormCoordinator {
-  private readonly scene?: THREE.Object3D;
-  private readonly heixiu: Pick<HeixiuEffect, 'playPortalTransition'>;
-  private readonly fetchBuffer: (form: ActiveForm) => Promise<ArrayBuffer | undefined>;
-  private readonly loadAdapter: (
-    form: ActiveForm,
-    buffer?: ArrayBuffer
-  ) => Promise<PetRigAdapter>;
-  private readonly onFormChanged?: (form: ActiveForm) => void;
-  private readonly isRenderingPaused?: () => boolean;
-
-  private activeForm: ActiveForm = 'cat';
-  private activeAdapter: PetRigAdapter | null = null;
-  private mode: FormMode = 'auto';
-  private variant: HumanoidVariant = 'black';
-  private cooldownSec = DEFAULT_COOLDOWN_SEC;
-
-  private readonly activeSources = new Set<string>();
-  private cooldownElapsed = 0;
-  private switchToken = 0;
-  private pendingTarget: ActiveForm | null = null;
-  private returningToCat = false;
-  private mountQueue: Promise<void> = Promise.resolve();
+  private active: { variant: HumanoidVariant; adapter: PetRigAdapter; placeholder: boolean } | null = null;
+  private pending: { variant: HumanoidVariant; abort: AbortController; done: Promise<void> } | null = null;
+  private decoding: Promise<void> = Promise.resolve();
   private disposed = false;
 
-  constructor(deps?: FormCoordinatorDeps) {
-    this.scene = deps?.scene;
-    this.heixiu = deps?.heixiu ?? {
-      playPortalTransition: async (midCallback) => {
-        await midCallback();
-      },
-    };
-    this.fetchBuffer = deps?.fetchBuffer ?? defaultFetchBuffer;
-    this.loadAdapter = deps?.loadAdapter ?? defaultLoadAdapter;
-    this.onFormChanged = deps?.onFormChanged;
-    this.isRenderingPaused = deps?.isRenderingPaused;
-  }
+  constructor(private readonly deps: FormCoordinatorDeps = {}) {}
 
-  private runPortalTransition(midCallback: () => Promise<void>): Promise<void> {
-    if (this.isRenderingPaused?.()) {
-      return this.heixiu.playPortalTransition(midCallback, {
-        transitionDurationSec: 0,
-      });
-    }
-    return this.heixiu.playPortalTransition(midCallback);
-  }
-
-  private getHumanoidTarget(): ActiveForm {
-    return this.variant === 'white' ? 'humanoid_white' : 'humanoid_black';
-  }
-
-  private isStale(token: number): boolean {
-    return this.disposed || token !== this.switchToken;
-  }
-
-  private detachAndDisposeCurrent(): void {
-    const prev = this.activeAdapter;
-    if (!prev) {
-      return;
-    }
-    this.activeAdapter = null;
-    prev.root.removeFromParent();
-    prev.dispose();
-  }
-
-  private mountAdapter(form: ActiveForm, adapter: PetRigAdapter): void {
-    if (this.scene) {
-      this.scene.add(adapter.root);
-    }
-    this.activeAdapter = adapter;
-    this.activeForm = form;
-    this.onFormChanged?.(form);
-  }
-
-  private async runSerializedMount(fn: () => Promise<void>): Promise<void> {
-    const prev = this.mountQueue;
-    let release!: () => void;
-    this.mountQueue = new Promise<void>((res) => {
-      release = res;
-    });
-    await prev;
-    try {
-      await fn();
-    } finally {
-      release();
-    }
-  }
-
-  private async mountCatFallback(token: number): Promise<void> {
-    if (this.isStale(token)) {
-      return;
-    }
-
-    let catBuffer: ArrayBuffer | undefined;
-    try {
-      catBuffer = await this.fetchBuffer('cat');
-    } catch {
-      catBuffer = undefined;
-    }
-
-    if (this.isStale(token)) {
-      return;
-    }
-
-    let catAdapter: PetRigAdapter;
-    try {
-      catAdapter = await this.loadAdapter('cat', catBuffer);
-    } catch {
-      try {
-        catAdapter = await this.loadAdapter('cat', undefined);
-      } catch {
-        catAdapter = await loadCatRig(undefined);
-      }
-    }
-
-    if (this.isStale(token)) {
-      catAdapter.dispose();
-      return;
-    }
-
-    this.mountAdapter('cat', catAdapter);
-  }
-
-  private async recoverCatInsidePortal(token: number): Promise<void> {
-    if (this.isStale(token)) {
-      return;
-    }
-    await this.runPortalTransition(async () => {
-      await this.runSerializedMount(async () => {
-        if (this.isStale(token)) {
-          return;
-        }
-        this.detachAndDisposeCurrent();
-        await this.mountCatFallback(token);
-      });
-    });
-  }
-
-  private async performSwitch(target: ActiveForm, token: number): Promise<void> {
-    let buffer: ArrayBuffer | undefined;
-    try {
-      buffer = await this.fetchBuffer(target);
-    } catch {
-      if (this.isStale(token)) {
-        return;
-      }
-      if (target !== 'cat' && this.activeForm === 'cat' && this.activeAdapter !== null) {
-        return;
-      }
-      await this.recoverCatInsidePortal(token);
-      return;
-    }
-
-    if (this.isStale(token)) {
-      return;
-    }
-
-    await this.runPortalTransition(async () => {
-      await this.runSerializedMount(async () => {
-        if (this.isStale(token)) {
-          return;
-        }
-
-        // Strict single-active invariant: detach and dispose previous model before loading next.
-        this.detachAndDisposeCurrent();
-
-        let nextAdapter: PetRigAdapter;
-        try {
-          nextAdapter = await this.loadAdapter(target, buffer);
-        } catch {
-          if (this.isStale(token)) {
-            return;
-          }
-          await this.mountCatFallback(token);
-          return;
-        }
-
-        if (this.isStale(token)) {
-          nextAdapter.dispose();
-          return;
-        }
-
-        this.mountAdapter(target, nextAdapter);
-      });
-    });
-  }
-
-  getActiveForm(): ActiveForm {
-    return this.activeForm;
+  getVariant(): HumanoidVariant | null {
+    return this.active?.variant ?? null;
   }
 
   getAdapter(): PetRigAdapter | null {
-    return this.activeAdapter;
+    return this.active?.adapter ?? null;
   }
 
-  async setSettings(
-    mode: FormMode,
-    variant: HumanoidVariant,
-    cooldownSec: number
-  ): Promise<void> {
-    if (this.disposed) {
-      return;
-    }
-
-    const prevMode = this.mode;
-    this.mode = mode;
-    this.variant = variant;
-    if (Number.isFinite(cooldownSec) && cooldownSec >= 0) {
-      this.cooldownSec = cooldownSec;
-    }
-
-    if (mode === 'cat_only') {
-      this.cooldownElapsed = 0;
-      this.returningToCat = false;
-      await this.forceSwitch('cat');
-      return;
-    }
-
-    const humanoidTarget = this.getHumanoidTarget();
-    if (mode === 'humanoid_only') {
-      this.cooldownElapsed = 0;
-      this.returningToCat = false;
-      await this.forceSwitch(humanoidTarget);
-      return;
-    }
-
-    // mode === 'auto'
-    if (this.activeSources.size > 0) {
-      this.cooldownElapsed = 0;
-      this.returningToCat = false;
-      await this.forceSwitch(humanoidTarget);
-      return;
-    }
-
-    if (this.activeAdapter === null || prevMode === 'humanoid_only') {
-      this.cooldownElapsed = 0;
-      this.returningToCat = false;
-      await this.forceSwitch('cat');
-      return;
-    }
-
-    if (this.activeForm !== 'cat' && this.activeForm !== humanoidTarget) {
-      await this.forceSwitch(humanoidTarget);
-      return;
-    }
-
-    if (this.pendingTarget !== null && this.pendingTarget !== 'cat') {
-      await this.forceSwitch('cat');
+  private detach(): void {
+    const previous = this.active;
+    this.active = null;
+    if (previous) {
+      previous.adapter.root.removeFromParent();
+      previous.adapter.dispose();
     }
   }
 
-  notifyInteractionActive(source: string, active: boolean): void {
-    if (this.disposed) {
-      return;
+  setVariant(variant: HumanoidVariant): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    if (this.pending?.variant === variant) return this.pending.done;
+    this.pending?.abort.abort();
+    this.pending = null;
+    if (this.active?.variant === variant && !this.active.placeholder) return Promise.resolve();
+
+    const abort = new AbortController();
+    const done = this.switchTo(variant, abort.signal).finally(() => {
+      if (this.pending?.abort === abort) this.pending = null;
+    });
+    this.pending = { variant, abort, done };
+    return done;
+  }
+
+  private async switchTo(variant: HumanoidVariant, signal: AbortSignal): Promise<void> {
+    let buffer: ArrayBuffer | undefined;
+    try {
+      buffer = await (this.deps.fetchBuffer ?? fetchModel)(variant, signal);
+    } catch (error) {
+      if (!signal.aborted) console.warn(`Could not fetch ${variant} VRM`, error);
     }
+    if (signal.aborted) return;
 
-    if (active) {
-      this.activeSources.add(source);
-      this.cooldownElapsed = 0;
-      this.returningToCat = false;
-
-      if (this.mode === 'auto') {
-        const target = this.getHumanoidTarget();
-        const needsSwitch =
-          this.activeAdapter === null ||
-          (this.pendingTarget !== null
-            ? this.pendingTarget !== target
-            : this.activeForm !== target);
-        if (needsSwitch) {
-          void this.forceSwitch(target);
+    const mount = this.decoding.then(async () => {
+      if (signal.aborted) return;
+      const { heixiu } = this.deps;
+      if (this.active && heixiu && !heixiu.isTransitionActive() && !this.deps.isRenderingPaused?.()) {
+        // Keep model availability independent of a paused or interrupted portal animation.
+        void heixiu.playPortalTransition(() => {});
+      }
+      this.detach();
+      let adapter: PetRigAdapter | undefined;
+      if (buffer) {
+        try {
+          adapter = await (this.deps.loadAdapter?.(variant, buffer) ?? loadVrmRig(buffer, variant));
+        } catch (error) {
+          if (!signal.aborted) console.warn(`Could not decode ${variant} VRM`, error);
+        } finally {
+          buffer = undefined;
         }
       }
-      return;
-    }
-
-    const removed = this.activeSources.delete(source);
-    if (removed && this.activeSources.size === 0) {
-      this.cooldownElapsed = 0;
-    }
-  }
-
-  tick(dt: number): void {
-    if (
-      this.disposed ||
-      !Number.isFinite(dt) ||
-      dt <= 0 ||
-      this.mode !== 'auto' ||
-      this.activeSources.size > 0 ||
-      this.activeForm === 'cat' ||
-      this.pendingTarget !== null ||
-      this.returningToCat
-    ) {
-      return;
-    }
-
-    this.cooldownElapsed += dt;
-    if (this.cooldownElapsed + 1e-9 >= this.cooldownSec) {
-      this.returningToCat = true;
-      this.cooldownElapsed = 0;
-      void this.forceSwitch('cat');
-    }
-  }
-
-  async forceSwitch(target: ActiveForm): Promise<void> {
-    if (this.disposed) {
-      return;
-    }
-
-    // Unconditionally invalidate any earlier in-flight switch even when returning to mounted activeForm.
-    const myToken = ++this.switchToken;
-
-    if (this.activeForm === target && this.activeAdapter !== null) {
-      this.pendingTarget = null;
-      this.returningToCat = false;
-      return;
-    }
-
-    this.pendingTarget = target;
-    try {
-      await this.performSwitch(target, myToken);
-    } finally {
-      if (myToken === this.switchToken) {
-        this.pendingTarget = null;
-        this.returningToCat = false;
+      if (signal.aborted) {
+        adapter?.dispose();
+        return;
       }
-    }
+      this.active = { variant, adapter: adapter ?? makePlaceholder(variant), placeholder: !adapter };
+      this.deps.scene?.add(this.active.adapter.root);
+      this.deps.onVariantChanged?.(variant);
+    });
+    this.decoding = mount.catch(() => {});
+    await mount;
   }
 
   dispose(): void {
-    if (this.disposed) {
-      return;
-    }
     this.disposed = true;
-    this.switchToken += 1;
-    this.pendingTarget = null;
-    this.returningToCat = false;
-    this.cooldownElapsed = 0;
-    this.activeSources.clear();
-    this.detachAndDisposeCurrent();
+    this.pending?.abort.abort();
+    this.pending = null;
+    this.detach();
   }
 }

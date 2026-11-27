@@ -1,92 +1,100 @@
-use crate::storage::AppSettings;
+use crate::storage::{HumanoidVariant, SettingsPatch, SettingsStore};
 use crate::win_platform;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 
-pub const MENU_ID_FORM_AUTO: &str = "tray_form_auto";
-pub const MENU_ID_FORM_CAT: &str = "tray_form_cat";
-pub const MENU_ID_FORM_BLACK: &str = "tray_form_humanoid_black";
-pub const MENU_ID_FORM_WHITE: &str = "tray_form_humanoid_white";
-pub const MENU_ID_OPEN_SETTINGS: &str = "tray_open_settings";
-pub const MENU_ID_BOSS_TOGGLE: &str = "tray_boss_toggle";
-pub const MENU_ID_QUIT: &str = "tray_quit";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TrayCheckStates {
-    pub auto: bool,
-    pub cat: bool,
-    pub black: bool,
-    pub white: bool,
-}
+const MENU_BLACK: &str = "tray_black";
+const MENU_WHITE: &str = "tray_white";
+const MENU_CHAT: &str = "tray_chat";
+const MENU_OFFICE: &str = "tray_office";
+const MENU_SETTINGS: &str = "tray_open_settings";
+const MENU_BOSS: &str = "tray_boss_toggle";
+const MENU_QUIT: &str = "tray_quit";
 
 pub struct TrayState {
-    auto_item: CheckMenuItem<tauri::Wry>,
-    cat_item: CheckMenuItem<tauri::Wry>,
     black_item: CheckMenuItem<tauri::Wry>,
     white_item: CheckMenuItem<tauri::Wry>,
     boss_item: MenuItem<tauri::Wry>,
-    _tray_icon: TrayIcon<tauri::Wry>,
+    office_item: MenuItem<tauri::Wry>,
+    office_status: Mutex<OfficeTrayStatus>,
+    saved_white: AtomicBool,
+    tray_icon: TrayIcon<tauri::Wry>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OfficeTrayStatus {
+    #[default]
+    Idle,
+    Working,
+    Waiting,
+    Completed,
+    Review,
+}
+
+impl OfficeTrayStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "打开办公",
+            Self::Working => "打开办公 · 正在处理",
+            Self::Waiting => "打开办公 · 需要回复或审批",
+            Self::Completed => "打开办公 · 已完成",
+            Self::Review => "打开办公 · 需要查看",
+        }
+    }
 }
 
 impl TrayState {
-    pub fn sync_from_settings(&self, settings: &AppSettings) {
-        let states = compute_check_states(settings);
-        let _ = self.auto_item.set_checked(states.auto);
-        let _ = self.cat_item.set_checked(states.cat);
-        let _ = self.black_item.set_checked(states.black);
-        let _ = self.white_item.set_checked(states.white);
+    pub fn sync_variant(&self, variant: HumanoidVariant) {
+        self.saved_white
+            .store(variant == HumanoidVariant::White, Ordering::Relaxed);
+        self.restore_checks();
+    }
+
+    fn restore_checks(&self) {
+        let white = self.saved_white.load(Ordering::Relaxed);
+        for (item, checked) in [(&self.black_item, !white), (&self.white_item, white)] {
+            if let Err(error) = item.set_checked(checked) {
+                eprintln!("[tray] failed to update checkmark: {error}");
+            }
+        }
     }
 
     pub fn set_boss_hidden(&self, hidden: bool) {
-        let label = boss_menu_label(hidden);
-        let _ = self.boss_item.set_text(label);
+        if let Err(error) = self.boss_item.set_text(boss_label(hidden)) {
+            eprintln!("[tray] failed to set visibility label: {error}");
+        }
+    }
+
+    pub fn office_status(&self) -> OfficeTrayStatus {
+        *self.office_status.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn update_office(&self, status: OfficeTrayStatus) {
+        if self.office_status() == status {
+            return;
+        }
+        if let Err(error) = self.office_item.set_text(status.label()) {
+            eprintln!("[tray] failed to set office label: {error}");
+            return;
+        }
+        *self.office_status.lock().unwrap_or_else(|e| e.into_inner()) = status;
+        let tooltip = if status == OfficeTrayStatus::Idle {
+            "Project Xiaohei"
+        } else {
+            status.label()
+        };
+        if let Err(error) = self.tray_icon.set_tooltip(Some(tooltip)) {
+            eprintln!("[tray] failed to set office tooltip: {error}");
+        }
     }
 }
 
-pub fn compute_check_states(settings: &AppSettings) -> TrayCheckStates {
-    match settings.form_mode.as_str() {
-        "auto" => TrayCheckStates {
-            auto: true,
-            cat: false,
-            black: false,
-            white: false,
-        },
-        "cat_only" => TrayCheckStates {
-            auto: false,
-            cat: true,
-            black: false,
-            white: false,
-        },
-        "humanoid_only" => TrayCheckStates {
-            auto: false,
-            cat: false,
-            black: settings.humanoid_variant != "white",
-            white: settings.humanoid_variant == "white",
-        },
-        _ => TrayCheckStates {
-            auto: true,
-            cat: false,
-            black: false,
-            white: false,
-        },
-    }
-}
-
-pub fn resolve_form_for_menu_id(
-    menu_id: &str,
-    current_variant: &str,
-) -> Option<(&'static str, String)> {
-    match menu_id {
-        MENU_ID_FORM_AUTO => Some(("auto", current_variant.to_string())),
-        MENU_ID_FORM_CAT => Some(("cat_only", current_variant.to_string())),
-        MENU_ID_FORM_BLACK => Some(("humanoid_only", "black".to_string())),
-        MENU_ID_FORM_WHITE => Some(("humanoid_only", "white".to_string())),
-        _ => None,
-    }
-}
-
-pub fn boss_menu_label(hidden: bool) -> &'static str {
+fn boss_label(hidden: bool) -> &'static str {
     if hidden {
         "老板键显示"
     } else {
@@ -94,83 +102,44 @@ pub fn boss_menu_label(hidden: bool) -> &'static str {
     }
 }
 
-pub fn setup_tray(
-    app: &tauri::AppHandle,
-    initial_settings: &AppSettings,
-) -> tauri::Result<TrayState> {
-    let checks = compute_check_states(initial_settings);
-    let auto_item = CheckMenuItem::with_id(
-        app,
-        MENU_ID_FORM_AUTO,
-        "智能联动",
-        true,
-        checks.auto,
-        None::<&str>,
-    )?;
-    let cat_item = CheckMenuItem::with_id(
-        app,
-        MENU_ID_FORM_CAT,
-        "切换为小猫",
-        true,
-        checks.cat,
-        None::<&str>,
-    )?;
-    let black_item = CheckMenuItem::with_id(
-        app,
-        MENU_ID_FORM_BLACK,
-        "切换为黑发",
-        true,
-        checks.black,
-        None::<&str>,
-    )?;
-    let white_item = CheckMenuItem::with_id(
-        app,
-        MENU_ID_FORM_WHITE,
-        "切换为白发",
-        true,
-        checks.white,
-        None::<&str>,
-    )?;
+pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Result<TrayState> {
+    let white = variant == HumanoidVariant::White;
+    let black_item =
+        CheckMenuItem::with_id(app, MENU_BLACK, "黑发小黑", true, !white, None::<&str>)?;
+    let white_item =
+        CheckMenuItem::with_id(app, MENU_WHITE, "白发小黑", true, white, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let open_settings_item = MenuItem::with_id(
+    let chat_item = MenuItem::with_id(app, MENU_CHAT, "和小黑聊天", true, None::<&str>)?;
+    let office_item = MenuItem::with_id(
         app,
-        MENU_ID_OPEN_SETTINGS,
-        "打开设置",
+        MENU_OFFICE,
+        OfficeTrayStatus::Idle.label(),
         true,
         None::<&str>,
     )?;
-    let boss_item = MenuItem::with_id(
-        app,
-        MENU_ID_BOSS_TOGGLE,
-        boss_menu_label(false),
-        true,
-        Some("Alt+H"),
-    )?;
+    let settings_item = MenuItem::with_id(app, MENU_SETTINGS, "打开设置", true, None::<&str>)?;
+    let boss_item = MenuItem::with_id(app, MENU_BOSS, boss_label(false), true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, MENU_ID_QUIT, "退出", true, None::<&str>)?;
-
+    let quit_item = MenuItem::with_id(app, MENU_QUIT, "退出", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
-            &auto_item,
-            &cat_item,
             &black_item,
             &white_item,
             &sep1,
-            &open_settings_item,
+            &chat_item,
+            &office_item,
+            &settings_item,
             &boss_item,
             &sep2,
             &quit_item,
         ],
     )?;
-
     let mut builder = TrayIconBuilder::with_id("xiaohei-tray")
         .menu(&menu)
         .tooltip("Project Xiaohei")
         .show_menu_on_left_click(false)
-        .on_menu_event(|app_handle, event| {
-            handle_tray_menu_event(app_handle, event.id().as_ref());
-        })
+        .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -181,146 +150,71 @@ pub fn setup_tray(
                 win_platform::show_main_window(tray.app_handle());
             }
         });
-
     if let Some(icon) = app.default_window_icon().cloned() {
         builder = builder.icon(icon);
     }
-
-    let tray_icon = builder.build(app)?;
-
     Ok(TrayState {
-        auto_item,
-        cat_item,
         black_item,
         white_item,
         boss_item,
-        _tray_icon: tray_icon,
+        office_item,
+        office_status: Mutex::new(OfficeTrayStatus::Idle),
+        saved_white: AtomicBool::new(white),
+        tray_icon: builder.build(app)?,
     })
 }
 
-fn handle_tray_menu_event(app: &tauri::AppHandle, menu_id: &str) {
-    if menu_id == MENU_ID_QUIT {
-        app.exit(0);
-        return;
-    }
-
-    if menu_id == MENU_ID_BOSS_TOGGLE {
-        win_platform::toggle_boss_key(app);
-        return;
-    }
-
-    if menu_id == MENU_ID_OPEN_SETTINGS {
-        win_platform::show_main_window(app);
-        let _ = app.emit("evt_open_settings", ());
-        return;
-    }
-
-    let Some(store) = app.try_state::<crate::storage::SettingsStore>() else {
-        return;
-    };
-    let current_variant = store
-        .load_settings()
-        .map(|s| s.humanoid_variant)
-        .unwrap_or_else(|_| "black".to_string());
-
-    if let Some((form_mode, variant)) = resolve_form_for_menu_id(menu_id, &current_variant) {
-        if let Err(err) = crate::apply_form_change(app, &store, form_mode, &variant) {
-            eprintln!("[tray] failed to apply form change: {err}");
+fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
+    let variant = match menu_id {
+        MENU_BLACK => HumanoidVariant::Black,
+        MENU_WHITE => HumanoidVariant::White,
+        MENU_BOSS => {
+            win_platform::toggle_boss_key(app);
+            return;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn computes_exclusive_tray_check_states_from_settings() {
-        let auto = AppSettings {
-            form_mode: "auto".to_string(),
-            humanoid_variant: "white".to_string(),
-            ..AppSettings::default()
-        };
-        assert_eq!(
-            compute_check_states(&auto),
-            TrayCheckStates {
-                auto: true,
-                cat: false,
-                black: false,
-                white: false,
-            }
-        );
-
-        let cat = AppSettings {
-            form_mode: "cat_only".to_string(),
-            humanoid_variant: "black".to_string(),
-            ..AppSettings::default()
-        };
-        assert_eq!(
-            compute_check_states(&cat),
-            TrayCheckStates {
-                auto: false,
-                cat: true,
-                black: false,
-                white: false,
-            }
-        );
-
-        let black = AppSettings {
-            form_mode: "humanoid_only".to_string(),
-            humanoid_variant: "black".to_string(),
-            ..AppSettings::default()
-        };
-        assert_eq!(
-            compute_check_states(&black),
-            TrayCheckStates {
-                auto: false,
-                cat: false,
-                black: true,
-                white: false,
-            }
-        );
-
-        let white = AppSettings {
-            form_mode: "humanoid_only".to_string(),
-            humanoid_variant: "white".to_string(),
-            ..AppSettings::default()
-        };
-        assert_eq!(
-            compute_check_states(&white),
-            TrayCheckStates {
-                auto: false,
-                cat: false,
-                black: false,
-                white: true,
-            }
-        );
-    }
-
-    #[test]
-    fn resolves_menu_ids_to_form_mode_and_variant() {
-        assert_eq!(
-            resolve_form_for_menu_id(MENU_ID_FORM_AUTO, "white"),
-            Some(("auto", "white".to_string()))
-        );
-        assert_eq!(
-            resolve_form_for_menu_id(MENU_ID_FORM_CAT, "black"),
-            Some(("cat_only", "black".to_string()))
-        );
-        assert_eq!(
-            resolve_form_for_menu_id(MENU_ID_FORM_BLACK, "white"),
-            Some(("humanoid_only", "black".to_string()))
-        );
-        assert_eq!(
-            resolve_form_for_menu_id(MENU_ID_FORM_WHITE, "black"),
-            Some(("humanoid_only", "white".to_string()))
-        );
-        assert_eq!(resolve_form_for_menu_id(MENU_ID_OPEN_SETTINGS, "black"), None);
-    }
-
-    #[test]
-    fn boss_menu_label_reflects_visibility_state() {
-        assert_eq!(boss_menu_label(false), "老板键隐身");
-        assert_eq!(boss_menu_label(true), "老板键显示");
+        MENU_CHAT | MENU_OFFICE => {
+            let app = app.clone();
+            let is_chat = menu_id == MENU_CHAT;
+            tauri::async_runtime::spawn(async move {
+                let result = if is_chat {
+                    crate::ui_windows::open_chat(&app)
+                } else {
+                    crate::office::open_office(&app)
+                };
+                if let Err(error) = result {
+                    eprintln!("[tray] {error}");
+                }
+            });
+            return;
+        }
+        MENU_SETTINGS => {
+            win_platform::show_main_window(app);
+            let _ = app.emit("evt_open_settings", ());
+            return;
+        }
+        MENU_QUIT => {
+            app.exit(0);
+            return;
+        }
+        _ => return,
+    };
+    let patch = SettingsPatch {
+        humanoid_variant: Some(variant),
+        ..Default::default()
+    };
+    if let Err(error) = crate::apply_settings(app, &app.state::<SettingsStore>(), &patch) {
+        // CheckMenuItem toggles automatically. Restore from the last committed selection,
+        // including when the failing database cannot be queried again.
+        if let Some(tray) = app.try_state::<TrayState>() {
+            tray.restore_checks();
+        }
+        eprintln!("[tray] failed to change appearance: {error}");
+    } else if let Err(error) = app.emit(
+        "evt_variant_changed",
+        crate::VariantChanged {
+            humanoid_variant: variant,
+        },
+    ) {
+        eprintln!("[tray] failed to notify frontend of appearance change: {error}");
     }
 }

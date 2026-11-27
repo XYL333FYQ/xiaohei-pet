@@ -1,0 +1,1369 @@
+#[cfg(all(test, windows))]
+mod sidecar_tests;
+mod transport;
+
+use crate::cloud::{load_credential, save_credential, shared_deepseek_credentials, CloudState};
+use crate::tray::{OfficeTrayStatus, TrayState};
+use http_body_util::BodyExt;
+use hyper::{body::Incoming, Method};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tokio::{
+    process::{Child, Command},
+    time::sleep,
+};
+use transport::{
+    identifier, message as display_message, prompt_body, DisplayMessage, SseFrames, Transport,
+};
+use uuid::Uuid;
+
+const CRUSH_VERSION: &str = "0.102.0";
+const OFFICE_CREDENTIAL: &str = "office-provider";
+const HISTORY_LIMIT: usize = 240;
+
+pub struct OfficeState {
+    dir: PathBuf,
+    profile: Mutex<ProviderProfile>,
+    last_workspace: Mutex<Option<String>>,
+    active: Mutex<Option<Arc<OfficeRuntime>>>,
+    command: tokio::sync::Mutex<()>,
+}
+
+impl OfficeState {
+    pub fn new(dir: PathBuf) -> Self {
+        let dir = dir.join("office");
+        Self {
+            profile: Mutex::new(read_json(&dir.join("provider.json")).unwrap_or_default()),
+            last_workspace: Mutex::new(read_json(&dir.join("workspace.json"))),
+            active: Mutex::new(None),
+            command: tokio::sync::Mutex::new(()),
+            dir,
+        }
+    }
+
+    fn current(&self) -> Result<Arc<OfficeRuntime>, String> {
+        lock(&self.active)
+            .clone()
+            .ok_or_else(|| "请先连接办公目录".into())
+    }
+
+    fn status(&self) -> OfficeView {
+        self.current().map_or_else(
+            |_| OfficeView {
+                path: lock(&self.last_workspace).clone(),
+                ..Default::default()
+            },
+            |runtime| lock(&runtime.view).clone(),
+        )
+    }
+
+    fn tray_status(&self) -> OfficeTrayStatus {
+        self.current().map_or(OfficeTrayStatus::Idle, |runtime| {
+            lock(&runtime.view).tray_status()
+        })
+    }
+}
+
+pub fn shutdown(app: &AppHandle) {
+    if let Some(state) = app.try_state::<OfficeState>() {
+        if let Some(runtime) = lock(&state.active).take() {
+            runtime.stop();
+        }
+    }
+}
+
+impl Drop for OfficeState {
+    fn drop(&mut self) {
+        if let Some(runtime) = lock(&self.active).take() {
+            runtime.stop();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    fs::create_dir_all(path.parent().ok_or("找不到办公设置目录")?).map_err(|e| e.to_string())?;
+    let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    fs::write(&temp, serde_json::to_vec(value).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    fs::rename(&temp, path).map_err(|e| {
+        let _ = fs::remove_file(temp);
+        e.to_string()
+    })
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderProfile {
+    shared: bool,
+    base_url: String,
+    model: String,
+}
+
+impl Default for ProviderProfile {
+    fn default() -> Self {
+        Self {
+            shared: true,
+            base_url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-flash".into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderView {
+    #[serde(flatten)]
+    profile: ProviderProfile,
+    has_key: bool,
+}
+
+fn provider_view(office: &OfficeState, cloud: &CloudState) -> ProviderView {
+    let profile = lock(&office.profile).clone();
+    let has_key = if profile.shared {
+        shared_deepseek_credentials(cloud).is_ok()
+    } else {
+        load_credential(OFFICE_CREDENTIAL).ok().flatten().is_some()
+    };
+    ProviderView { profile, has_key }
+}
+
+fn validate_provider(profile: &ProviderProfile) -> Result<(), String> {
+    if profile.shared {
+        return Ok(());
+    }
+    let candidate =
+        reqwest::Url::parse(&profile.base_url).map_err(|_| "办公模型服务地址格式不正确")?;
+    let loopback = matches!(
+        candidate.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]")
+    );
+    if (candidate.scheme() != "https" && !(candidate.scheme() == "http" && loopback))
+        || candidate.host_str().is_none()
+        || !candidate.username().is_empty()
+        || candidate.password().is_some()
+        || candidate.query().is_some()
+        || candidate.fragment().is_some()
+    {
+        return Err("办公模型需要 HTTPS 或本机 HTTP 服务地址".into());
+    }
+    if profile.model.is_empty()
+        || profile.model.len() > 160
+        || profile.model.chars().any(char::is_control)
+    {
+        return Err("请填写有效的模型 ID".into());
+    }
+    Ok(())
+}
+
+fn provider_configuration(profile: &ProviderProfile, model: &str) -> Value {
+    let model_config = json!({
+        "id": model, "name": model, "context_window": 64000, "default_max_tokens": 8192
+    });
+    json!({
+        "providers": {
+            "xiaohei": {
+                "name": "Xiaohei", "type": "completions", "base_url": profile.base_url,
+                "api_key": "$XIAOHEI_OFFICE_API_KEY", "models": [model_config]
+            }
+        },
+        "models": {
+            "large": {"provider": "xiaohei", "model": model},
+            "small": {"provider": "xiaohei", "model": model}
+        }
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trust {
+    Plan,
+    #[default]
+    Ask,
+    Full,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct OfficeSession {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    updated_at: i64,
+    #[serde(default)]
+    parent_session_id: String,
+    #[serde(default)]
+    is_busy: bool,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficeView {
+    path: Option<String>,
+    connected: bool,
+    sessions: Vec<OfficeSession>,
+    session: Option<String>,
+    messages: Vec<DisplayMessage>,
+    permissions: Vec<Value>,
+    questions: Vec<Value>,
+    trust: Trust,
+    ambient_allowed: bool,
+    busy: bool,
+    #[serde(skip)]
+    completed: bool,
+    problem: Option<String>,
+    revision: u64,
+}
+
+impl OfficeView {
+    fn tray_status(&self) -> OfficeTrayStatus {
+        if !self.permissions.is_empty() || !self.questions.is_empty() {
+            OfficeTrayStatus::Waiting
+        } else if self.problem.is_some() {
+            OfficeTrayStatus::Review
+        } else if self.busy {
+            OfficeTrayStatus::Working
+        } else if self.completed {
+            OfficeTrayStatus::Completed
+        } else {
+            OfficeTrayStatus::Idle
+        }
+    }
+
+    fn finish_run(&mut self, run: &mut Option<String>, payload: &Value) -> Option<&'static str> {
+        let event_id = payload["run_id"].as_str()?;
+        if run
+            .as_deref()
+            .map_or(!self.busy, |expected| expected != event_id)
+        {
+            return None;
+        }
+        *run = None;
+        self.busy = false;
+        self.permissions.clear();
+        self.questions.clear();
+        self.problem = payload["error"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        self.completed = self.problem.is_none() && payload["cancelled"].as_bool() != Some(true);
+        Some(if self.completed {
+            "completed"
+        } else if self.problem.is_some() {
+            "failed"
+        } else {
+            ""
+        })
+    }
+}
+
+struct OfficeRuntime {
+    transport: Transport,
+    child: Mutex<Child>,
+    closed: AtomicBool,
+    path: String,
+    data_dir: PathBuf,
+    client: String,
+    workspace: Mutex<String>,
+    run: Mutex<Option<String>>,
+    view: Mutex<OfficeView>,
+}
+
+impl OfficeRuntime {
+    fn stop(&self) {
+        self.closed.store(true, Ordering::Release);
+        let _ = lock(&self.child).start_kill();
+    }
+
+    fn working(&self) -> bool {
+        let view = lock(&self.view);
+        view.busy || !view.permissions.is_empty() || !view.questions.is_empty()
+    }
+
+    fn route(&self, suffix: &str) -> String {
+        format!("/v1/workspaces/{}{suffix}", lock(&self.workspace))
+    }
+
+    async fn attach_workspace(&self) -> Result<(), String> {
+        let response = self
+            .transport
+            .json(
+                Method::POST,
+                "/v1/workspaces",
+                Some(json!({
+                    "path": self.path,
+                    "client_id": self.client,
+                    "data_dir": self.data_dir,
+                    "permission_mode": "normal"
+                })),
+            )
+            .await?;
+        let id = response["id"].as_str().ok_or("Crush 没有返回工作区标识")?;
+        *lock(&self.workspace) = identifier(id)?.to_owned();
+        Ok(())
+    }
+
+    async fn subscribe(&self) -> Result<Incoming, String> {
+        self.transport
+            .request(
+                Method::GET,
+                &self.route(&format!("/events?client_id={}", self.client)),
+                None,
+                true,
+            )
+            .await
+    }
+
+    async fn read_sessions(&self) -> Result<Vec<OfficeSession>, String> {
+        let result = self
+            .transport
+            .json(Method::GET, &self.route("/sessions"), None)
+            .await?;
+        let mut sessions = serde_json::from_value::<Option<Vec<OfficeSession>>>(result)
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        sessions.retain(|session| session.parent_session_id.is_empty());
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+        Ok(sessions)
+    }
+
+    async fn show_session(&self, session: Option<String>) -> Result<(), String> {
+        let id = session.as_deref().unwrap_or_default();
+        if !id.is_empty() {
+            identifier(id)?;
+        }
+        let messages = if id.is_empty() {
+            Vec::new()
+        } else {
+            let value = self
+                .transport
+                .json(
+                    Method::GET,
+                    &self.route(&format!("/sessions/{id}/messages")),
+                    None,
+                )
+                .await?;
+            let mut messages: Vec<_> = value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .filter_map(display_message)
+                .take(HISTORY_LIMIT)
+                .collect();
+            messages.reverse();
+            messages
+        };
+        {
+            let mut view = lock(&self.view);
+            if view.session != session {
+                view.completed = false;
+            }
+            view.session = session.clone();
+            view.messages = messages;
+            view.permissions.clear();
+            view.questions.clear();
+            view.problem = None;
+        }
+        self.transport
+            .json(
+                Method::POST,
+                &self.route(&format!("/current-session?client_id={}", self.client)),
+                Some(json!({
+                    "session_id": id
+                })),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn restore(&self) -> Result<(), String> {
+        let sessions = self.read_sessions().await?;
+        let last = lock(&self.view)
+            .session
+            .clone()
+            .or_else(|| read_json(&self.data_dir.join("xiaohei-session.json")));
+        let selected = last
+            .filter(|id| sessions.iter().any(|s| &s.id == id))
+            .or_else(|| sessions.first().map(|s| s.id.clone()));
+        {
+            let mut view = lock(&self.view);
+            view.busy = sessions
+                .iter()
+                .any(|s| Some(&s.id) == selected.as_ref() && s.is_busy);
+            if !view.busy {
+                *lock(&self.run) = None;
+            } else {
+                view.completed = false;
+            }
+            view.sessions = sessions;
+        }
+        self.show_session(selected).await?;
+        lock(&self.view).connected = true;
+        Ok(())
+    }
+
+    fn remember_session(&self) -> Result<(), String> {
+        if let Some(session) = lock(&self.view).session.clone() {
+            write_json(&self.data_dir.join("xiaohei-session.json"), &session)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OfficeRuntime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn notify_companion(app: &AppHandle, status: &str) {
+    let _ = app.emit_to("main", "office-companion", json!({"status": status}));
+}
+
+fn refresh_tray(app: &AppHandle) {
+    if let (Some(office), Some(tray)) =
+        (app.try_state::<OfficeState>(), app.try_state::<TrayState>())
+    {
+        if tray.office_status() == office.tray_status() {
+            return;
+        }
+        let handle = app.clone();
+        // Read again on the menu thread so delayed updates cannot restore an older result.
+        let _ = app.run_on_main_thread(move || {
+            if let (Some(office), Some(tray)) = (
+                handle.try_state::<OfficeState>(),
+                handle.try_state::<TrayState>(),
+            ) {
+                tray.update_office(office.tray_status());
+            }
+        });
+    }
+}
+
+fn broadcast(app: &AppHandle, runtime: &OfficeRuntime) {
+    let snapshot = {
+        let mut view = lock(&runtime.view);
+        view.revision = view.revision.wrapping_add(1);
+        view.clone()
+    };
+    let _ = app.emit_to("office", "office-update", snapshot);
+    refresh_tray(app);
+}
+
+fn native_config(state: &OfficeState, cloud: &CloudState) -> Result<(PathBuf, String), String> {
+    let mut profile = lock(&state.profile).clone();
+    let (key, model) = if profile.shared {
+        profile.base_url = ProviderProfile::default().base_url;
+        shared_deepseek_credentials(cloud)?
+    } else {
+        validate_provider(&profile)?;
+        let key = load_credential(OFFICE_CREDENTIAL)?.ok_or("请先在办公模型设置里填写 API Key")?;
+        (key, profile.model.clone())
+    };
+    let config = state.dir.join("crush-config");
+    write_json(
+        &config.join("crush.json"),
+        &provider_configuration(&profile, &model),
+    )?;
+    Ok((config, key))
+}
+
+fn binary(app: &AppHandle) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let executable_dir = exe.parent().ok_or("无法定位小黑安装目录")?;
+    let bundled = executable_dir.join("crush.exe");
+    let resources = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|path| path.join("crush.exe"));
+    let development =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries/crush-x86_64-pc-windows-msvc.exe");
+    [Some(bundled), resources, Some(development)]
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            "找不到安装包自带的 Crush。开发环境请先运行 pnpm.cmd run prepare:crush。".into()
+        })
+}
+
+fn canonical_folder(input: &str) -> Result<String, String> {
+    let path = Path::new(input)
+        .canonicalize()
+        .map_err(|e| format!("无法打开目录：{e}"))?;
+    if !path.is_dir() {
+        return Err("请选择目录".into());
+    }
+    let text = path.to_str().ok_or("该目录名称包含不支持的字符")?;
+    let text = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        text.strip_prefix(r"\\?\").unwrap_or(text).to_owned()
+    };
+    Ok(text)
+}
+
+fn workspace_data(dir: &Path, path: &str) -> Result<PathBuf, String> {
+    let mut registry: std::collections::BTreeMap<String, String> =
+        read_json(&dir.join("workspace-ids.json")).unwrap_or_default();
+    let id = registry
+        .entry(path.to_owned())
+        .or_insert_with(|| Uuid::new_v4().to_string())
+        .clone();
+    identifier(&id)?;
+    write_json(&dir.join("workspace-ids.json"), &registry)?;
+    let result = dir.join("workspaces").join(id);
+    fs::create_dir_all(&result).map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+#[cfg(windows)]
+fn launch_crush(
+    executable: &Path,
+    dir: &Path,
+    config: &Path,
+    log: &Path,
+    pipe_name: &str,
+    key: &str,
+) -> Result<Child, String> {
+    let log = File::create(log).map_err(|e| e.to_string())?;
+    let stderr = log.try_clone().map_err(|e| e.to_string())?;
+    Command::new(executable)
+        .args(["server", "--host", &format!("npipe:////./pipe/{pipe_name}")])
+        .current_dir(dir)
+        .env("CRUSH_GLOBAL_CONFIG", config)
+        .env("CRUSH_GLOBAL_DATA", dir)
+        .env("CRUSH_PERMISSIONS_PIPED", "1")
+        .env("XIAOHEI_OFFICE_API_KEY", key)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr))
+        .creation_flags(0x08000000)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("无法启动 Crush：{e}"))
+}
+
+#[cfg(not(windows))]
+fn launch_crush(
+    _executable: &Path,
+    _dir: &Path,
+    _config: &Path,
+    _log: &Path,
+    _pipe_name: &str,
+    _key: &str,
+) -> Result<Child, String> {
+    Err("办公窗口目前支持 Windows".into())
+}
+
+async fn connect_workspace(
+    app: &AppHandle,
+    state: &OfficeState,
+    cloud: &CloudState,
+    path: String,
+) -> Result<OfficeView, String> {
+    let _command = state.command.lock().await;
+    let path = canonical_folder(&path)?;
+    let previous = lock(&state.active).clone();
+    if let Some(runtime) = &previous {
+        if runtime.path == path && lock(&runtime.view).connected {
+            return Ok(lock(&runtime.view).clone());
+        }
+        if runtime.working() {
+            return Err("请先结束或取消当前办公任务".into());
+        }
+    }
+    let executable = binary(app)?;
+    let (config, key) = native_config(state, cloud)?;
+    let data_dir = workspace_data(&state.dir, &path)?;
+    let ambient_allowed = read_json(&data_dir.join("xiaohei-ambient.json")).unwrap_or(false);
+    if let Some(runtime) = lock(&state.active).take() {
+        runtime.stop();
+    }
+    refresh_tray(app);
+    let pipe_name = format!("xiaohei-crush-{}", Uuid::new_v4());
+    let child = launch_crush(
+        &executable,
+        &state.dir,
+        &config,
+        &state.dir.join("crush-process.log"),
+        &pipe_name,
+        &key,
+    )?;
+    let runtime = Arc::new(OfficeRuntime {
+        transport: Transport {
+            pipe: format!(r"\\.\pipe\{pipe_name}"),
+        },
+        child: Mutex::new(child),
+        closed: AtomicBool::new(false),
+        path: path.clone(),
+        data_dir,
+        client: Uuid::new_v4().to_string(),
+        workspace: Mutex::new(String::new()),
+        run: Mutex::new(None),
+        view: Mutex::new(OfficeView {
+            path: Some(path.clone()),
+            ambient_allowed,
+            ..Default::default()
+        }),
+    });
+    let mut ready = false;
+    for _ in 0..100 {
+        if runtime
+            .transport
+            .json(Method::GET, "/v1/health", None)
+            .await
+            .is_ok()
+        {
+            ready = true;
+            break;
+        }
+        if lock(&runtime.child)
+            .try_wait()
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Err("Crush 启动后退出，请检查办公模型设置。".into());
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    if !ready {
+        return Err("Crush 未能在 10 秒内启动".into());
+    }
+    let version = runtime
+        .transport
+        .json(Method::GET, "/v1/version", None)
+        .await?;
+    let returned_version = version["version"].as_str().unwrap_or_default();
+    if returned_version.trim_start_matches('v') != CRUSH_VERSION {
+        return Err(format!(
+            "需要 Crush {CRUSH_VERSION}，实际版本为 {returned_version}"
+        ));
+    }
+    runtime.attach_workspace().await?;
+    let stream = runtime.subscribe().await?;
+    runtime.restore().await?;
+    runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route("/permissions/mode"),
+            Some(json!({
+                "mode": "normal"
+            })),
+        )
+        .await?;
+    write_json(&state.dir.join("workspace.json"), &path)?;
+    *lock(&state.last_workspace) = Some(path);
+    *lock(&state.active) = Some(runtime.clone());
+    refresh_tray(app);
+    let event_runtime = runtime.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        watch_events(app, event_runtime, stream).await;
+    });
+    let snapshot = lock(&runtime.view).clone();
+    Ok(snapshot)
+}
+
+async fn consume_stream(
+    app: &AppHandle,
+    runtime: &OfficeRuntime,
+    mut stream: Incoming,
+) -> Result<(), String> {
+    let mut frames = SseFrames::default();
+    while let Some(frame) = stream.frame().await {
+        let frame = frame.map_err(|e| e.to_string())?;
+        if runtime.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if let Some(bytes) = frame.data_ref() {
+            for event in frames.push(bytes)? {
+                apply_event(app, runtime, &event);
+            }
+        }
+    }
+    Err("Crush 事件流已断开".into())
+}
+
+async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: Incoming) {
+    loop {
+        let failure = consume_stream(&app, &runtime, stream).await.err();
+        if runtime.closed.load(Ordering::Acquire) {
+            return;
+        }
+        {
+            let mut view = lock(&runtime.view);
+            view.connected = false;
+            view.problem = failure;
+        }
+        broadcast(&app, &runtime);
+        let mut reconnected = None;
+        for _ in 0..8 {
+            if runtime.closed.load(Ordering::Acquire) {
+                return;
+            }
+            if !matches!(lock(&runtime.child).try_wait(), Ok(None)) {
+                break;
+            }
+            sleep(Duration::from_millis(250)).await;
+            let candidate = match runtime.subscribe().await {
+                Ok(body) => Ok(body),
+                Err(_) => match runtime.attach_workspace().await {
+                    Ok(()) => {
+                        lock(&runtime.view).trust = Trust::Ask;
+                        runtime.subscribe().await
+                    }
+                    Err(err) => Err(err),
+                },
+            };
+            if let Ok(body) = candidate {
+                if runtime.restore().await.is_ok() {
+                    reconnected = Some(body);
+                    break;
+                }
+            }
+        }
+        if let Some(body) = reconnected {
+            broadcast(&app, &runtime);
+            stream = body;
+        } else {
+            {
+                let mut view = lock(&runtime.view);
+                view.connected = false;
+                view.busy = false;
+                view.completed = false;
+                view.permissions.clear();
+                view.questions.clear();
+                view.problem = Some("办公连接中断。重新连接可继续之前的会话。".into());
+            }
+            broadcast(&app, &runtime);
+            notify_companion(&app, "failed");
+            return;
+        }
+    }
+}
+
+fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
+    let payload = &event["payload"]["payload"];
+    let mut view = lock(&runtime.view);
+    let is_current = payload["session_id"]
+        .as_str()
+        .zip(view.session.as_deref())
+        .is_some_and(|(a, b)| a == b);
+    let status = match event["type"].as_str() {
+        Some("message") if is_current => {
+            if let Some(message) = display_message(payload) {
+                if let Some(current) = view.messages.iter_mut().find(|m| m.id == message.id) {
+                    *current = message;
+                } else {
+                    view.messages.push(message);
+                    if view.messages.len() > HISTORY_LIMIT {
+                        view.messages.remove(0);
+                    }
+                }
+            }
+            Some("")
+        }
+        Some("session") => {
+            let Ok(session) = serde_json::from_value::<OfficeSession>(payload.clone()) else {
+                return;
+            };
+            if !session.parent_session_id.is_empty() {
+                return;
+            }
+            if event["payload"]["type"] == "deleted" {
+                view.sessions.retain(|entry| entry.id != session.id);
+            } else if let Some(entry) = view.sessions.iter_mut().find(|s| s.id == session.id) {
+                entry.title = session.title;
+                entry.updated_at = session.updated_at;
+            } else {
+                view.sessions.insert(0, session);
+            }
+            Some("")
+        }
+        Some("permission_request") if is_current && payload["id"].is_string() => {
+            view.permissions
+                .retain(|request| request["id"] != payload["id"]);
+            view.permissions.push(payload.clone());
+            Some("waiting")
+        }
+        Some("permission_notification") if is_current => {
+            view.permissions
+                .retain(|request| request["tool_call_id"] != payload["tool_call_id"]);
+            Some("")
+        }
+        Some("question_batch_request") if is_current && payload["id"].is_string() => {
+            view.questions
+                .retain(|request| request["id"] != payload["id"]);
+            view.questions.push(payload.clone());
+            Some("waiting")
+        }
+        Some("question_batch_notification") if is_current => {
+            view.questions
+                .retain(|request| request["id"] != payload["batch_id"]);
+            Some("")
+        }
+        Some("run_complete") if is_current => view.finish_run(&mut lock(&runtime.run), payload),
+        _ => None,
+    };
+    drop(view);
+    if let Some(status) = status {
+        broadcast(app, runtime);
+        if !status.is_empty() {
+            notify_companion(app, status);
+        }
+    }
+}
+
+fn office_only(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "office" {
+        Ok(())
+    } else {
+        Err("请在办公窗口操作".into())
+    }
+}
+
+#[tauri::command]
+pub async fn office_open(app: AppHandle) -> Result<(), String> {
+    open_office(&app)
+}
+
+pub fn open_office(app: &AppHandle) -> Result<(), String> {
+    if let Some(office) = app.get_webview_window("office") {
+        office.show().map_err(|e| e.to_string())?;
+        return office.set_focus().map_err(|e| e.to_string());
+    }
+    let office = WebviewWindowBuilder::new(
+        app,
+        "office",
+        WebviewUrl::App("index.html?window=office".into()),
+    )
+    .title("小黑 · 办公")
+    .inner_size(1020., 710.)
+    .min_inner_size(720., 500.)
+    .build()
+    .map_err(|e| e.to_string())?;
+    let handle = office.clone();
+    office.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = handle.hide();
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn office_pick_folder(window: WebviewWindow) -> Result<Option<String>, String> {
+    office_only(&window)?;
+    #[cfg(windows)]
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    #[cfg(not(windows))]
+    let owner = 0;
+    tauri::async_runtime::spawn_blocking(move || pick_folder(owner))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+fn pick_folder(owner: isize) -> Result<Option<String>, String> {
+    use windows::Win32::{
+        Foundation::HWND,
+        System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED,
+        },
+        UI::Shell::{
+            FileOpenDialog, IFileDialog, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+            SIGDN_FILESYSPATH,
+        },
+    };
+    // COM stays on this blocking thread for the lifetime of its native dialog.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+            .ok()
+            .map_err(|e| e.to_string())?;
+        let result = (|| {
+            let picker: IFileDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| e.to_string())?;
+            let options = picker.GetOptions().map_err(|e| e.to_string())?;
+            picker
+                .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+                .map_err(|e| e.to_string())?;
+            if let Err(error) = picker.Show(HWND(owner as *mut _)) {
+                return if error.code().0 as u32 == 0x800704c7 {
+                    Ok(None)
+                } else {
+                    Err(error.to_string())
+                };
+            }
+            let selected = picker.GetResult().map_err(|e| e.to_string())?;
+            let value = selected
+                .GetDisplayName(SIGDN_FILESYSPATH)
+                .map_err(|e| e.to_string())?;
+            let result = value.to_string().map(Some).map_err(|e| e.to_string());
+            CoTaskMemFree(Some(value.0.cast()));
+            result
+        })();
+        CoUninitialize();
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_folder(_owner: isize) -> Result<Option<String>, String> {
+    Err("办公窗口目前支持 Windows".into())
+}
+
+#[tauri::command]
+pub fn office_status(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+) -> Result<OfficeView, String> {
+    office_only(&window)?;
+    Ok(state.status())
+}
+
+#[tauri::command]
+pub fn office_get_provider(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+    cloud: State<'_, CloudState>,
+) -> Result<ProviderView, String> {
+    office_only(&window)?;
+    Ok(provider_view(&state, &cloud))
+}
+
+#[tauri::command]
+pub async fn office_save_provider(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+    cloud: State<'_, CloudState>,
+    shared: bool,
+    base_url: String,
+    model: String,
+    key: Option<String>,
+) -> Result<ProviderView, String> {
+    office_only(&window)?;
+    let _command = state.command.lock().await;
+    if state.current().is_ok_and(|runtime| runtime.working()) {
+        return Err("任务结束后再更换办公模型".into());
+    }
+    let profile = ProviderProfile {
+        shared,
+        base_url: base_url.trim_end_matches('/').to_owned(),
+        model,
+    };
+    validate_provider(&profile)?;
+    if !shared {
+        if let Some(key) = key.filter(|key| !key.trim().is_empty()) {
+            if key.len() > 2048 {
+                return Err("API Key 太长".into());
+            }
+            save_credential(OFFICE_CREDENTIAL, key.trim())?;
+        }
+    }
+    write_json(&state.dir.join("provider.json"), &profile)?;
+    *lock(&state.profile) = profile;
+    if let Some(runtime) = lock(&state.active).take() {
+        runtime.stop();
+    }
+    refresh_tray(window.app_handle());
+    Ok(provider_view(&state, &cloud))
+}
+
+#[tauri::command]
+pub async fn office_connect(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, OfficeState>,
+    cloud: State<'_, CloudState>,
+    path: String,
+) -> Result<OfficeView, String> {
+    office_only(&window)?;
+    connect_workspace(&app, &state, &cloud, path).await
+}
+
+#[tauri::command]
+pub async fn office_create_session(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+) -> Result<OfficeView, String> {
+    office_only(&window)?;
+    let _command = state.command.lock().await;
+    let runtime = state.current()?;
+    if runtime.working() {
+        return Err("请先处理或取消当前任务".into());
+    }
+    let response = runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route("/sessions"),
+            Some(json!({
+                "title": "新任务"
+            })),
+        )
+        .await?;
+    let selected = response["id"]
+        .as_str()
+        .ok_or("Crush 没有返回会话标识")?
+        .to_owned();
+    let sessions = runtime.read_sessions().await?;
+    lock(&runtime.view).sessions = sessions;
+    runtime.show_session(Some(selected)).await?;
+    refresh_tray(window.app_handle());
+    runtime.remember_session()?;
+    let snapshot = lock(&runtime.view).clone();
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn office_view_session(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+    id: String,
+) -> Result<OfficeView, String> {
+    office_only(&window)?;
+    let _command = state.command.lock().await;
+    let runtime = state.current()?;
+    if runtime.working() {
+        return Err("请先处理或取消当前任务".into());
+    }
+    if !lock(&runtime.view)
+        .sessions
+        .iter()
+        .any(|session| session.id == id)
+    {
+        return Err("找不到该会话".into());
+    }
+    runtime.show_session(Some(id)).await?;
+    refresh_tray(window.app_handle());
+    runtime.remember_session()?;
+    let snapshot = lock(&runtime.view).clone();
+    Ok(snapshot)
+}
+
+async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<(), String> {
+    if text.trim().is_empty() || text.len() > 80_000 {
+        return Err("请填写任务内容，单条消息上限为 80 KB".into());
+    }
+    let session = {
+        let view = lock(&runtime.view);
+        if !view.connected
+            || view.busy
+            || !view.permissions.is_empty()
+            || !view.questions.is_empty()
+        {
+            return Err("Crush 正忙或正在重新连接".into());
+        }
+        view.session.clone().ok_or("请先选择一个办公会话")?
+    };
+    let run = Uuid::new_v4().to_string();
+    *lock(&runtime.run) = Some(run.clone());
+    {
+        let mut view = lock(&runtime.view);
+        view.busy = true;
+        view.completed = false;
+        view.problem = None;
+    }
+    broadcast(app, runtime);
+    notify_companion(app, "working");
+    let result = runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route("/agent"),
+            Some(prompt_body(&session, &run, text)),
+        )
+        .await;
+    if let Err(error) = result {
+        {
+            let mut view = lock(&runtime.view);
+            *lock(&runtime.run) = None;
+            view.busy = false;
+            view.problem = Some(error.clone());
+        }
+        broadcast(app, runtime);
+        notify_companion(app, "failed");
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn office_send(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, OfficeState>,
+    text: String,
+) -> Result<(), String> {
+    office_only(&window)?;
+    let _command = state.command.lock().await;
+    let runtime = state.current()?;
+    send(&app, &runtime, &text).await
+}
+
+pub async fn delegate_ambient_file_task(app: &AppHandle, text: String) -> Result<(), String> {
+    let state = app.state::<OfficeState>();
+    let _command = state.command.lock().await;
+    let runtime = state.current()?;
+    if !lock(&runtime.view).ambient_allowed {
+        return Err("还没有为这个办公目录允许陪伴任务".into());
+    }
+    let scoped = format!("请在当前工作区内处理以下桌面陪伴任务，作用范围仅限已选目录：\n{text}");
+    send(app, &runtime, &scoped).await
+}
+
+#[tauri::command]
+pub async fn office_set_ambient(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+    allowed: bool,
+) -> Result<OfficeView, String> {
+    office_only(&window)?;
+    let _command = state.command.lock().await;
+    let runtime = state.current()?;
+    write_json(&runtime.data_dir.join("xiaohei-ambient.json"), &allowed)?;
+    let mut view = lock(&runtime.view);
+    view.ambient_allowed = allowed;
+    Ok(view.clone())
+}
+
+#[tauri::command]
+pub async fn office_set_trust(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+    trust: Trust,
+) -> Result<OfficeView, String> {
+    office_only(&window)?;
+    let _command = state.command.lock().await;
+    let runtime = state.current()?;
+    if runtime.working() {
+        return Err("请在任务之间更改信任档位".into());
+    }
+    let old_trust = lock(&runtime.view).trust;
+    let mode = if trust == Trust::Full {
+        "sysadmin"
+    } else {
+        "normal"
+    };
+    let agent = if trust == Trust::Plan {
+        "plan"
+    } else {
+        "coder"
+    };
+    runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route("/permissions/mode"),
+            Some(json!({ "mode": mode })),
+        )
+        .await?;
+    let changed = runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route("/agent/main"),
+            Some(json!({
+                "agent_id": agent
+            })),
+        )
+        .await;
+    if let Err(error) = changed {
+        let old_mode = if old_trust == Trust::Full {
+            "sysadmin"
+        } else {
+            "normal"
+        };
+        if runtime
+            .transport
+            .json(
+                Method::POST,
+                &runtime.route("/permissions/mode"),
+                Some(json!({ "mode": old_mode })),
+            )
+            .await
+            .is_err()
+        {
+            runtime.stop();
+            lock(&runtime.view).connected = false;
+        }
+        return Err(error);
+    }
+    let mut view = lock(&runtime.view);
+    view.trust = trust;
+    Ok(view.clone())
+}
+
+#[tauri::command]
+pub async fn office_approve(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, OfficeState>,
+    id: String,
+    action: String,
+) -> Result<(), String> {
+    office_only(&window)?;
+    if !matches!(action.as_str(), "allow" | "allow_session" | "deny") {
+        return Err("无效的审批选择".into());
+    }
+    let _command = state.command.lock().await;
+    let runtime = state.current()?;
+    let permission = lock(&runtime.view)
+        .permissions
+        .iter()
+        .find(|p| p["id"].as_str() == Some(&id))
+        .cloned()
+        .ok_or("该审批已经结束")?;
+    runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route("/permissions/grant"),
+            Some(json!({"permission": permission, "action": action})),
+        )
+        .await?;
+    lock(&runtime.view)
+        .permissions
+        .retain(|request| request["id"].as_str() != Some(&id));
+    broadcast(&app, &runtime);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn office_answer(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, OfficeState>,
+    id: String,
+    responses: Option<Vec<Value>>,
+) -> Result<(), String> {
+    office_only(&window)?;
+    let _command = state.command.lock().await;
+    let runtime = state.current()?;
+    if !lock(&runtime.view)
+        .questions
+        .iter()
+        .any(|question| question["id"].as_str() == Some(&id))
+    {
+        return Err("该问题已经结束".into());
+    }
+    let (route, body) = match responses {
+        Some(responses) => (
+            "/questions/answer",
+            json!({"batch_request_id": id, "responses": responses}),
+        ),
+        None => ("/questions/cancel", json!({"batch_request_id": id})),
+    };
+    runtime
+        .transport
+        .json(Method::POST, &runtime.route(route), Some(body))
+        .await?;
+    lock(&runtime.view)
+        .questions
+        .retain(|request| request["id"].as_str() != Some(&id));
+    broadcast(&app, &runtime);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn office_cancel(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+) -> Result<(), String> {
+    office_only(&window)?;
+    let _command = state.command.lock().await;
+    let runtime = state.current()?;
+    let selected = lock(&runtime.view)
+        .session
+        .clone()
+        .ok_or("没有选中的会话")?;
+    let id = identifier(&selected)?;
+    runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route(&format!("/agent/sessions/{id}/cancel")),
+            None,
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+
+    #[test]
+    fn tray_status_tracks_pending_questions_and_known_completion() {
+        let mut view = OfficeView::default();
+        assert_eq!(view.tray_status(), OfficeTrayStatus::Idle);
+        assert!(view.finish_run(&mut None, &json!({"run_id":"1"})).is_none());
+        assert_eq!(view.tray_status(), OfficeTrayStatus::Idle);
+
+        view.busy = true;
+        let mut run = Some("1".to_string());
+        view.permissions.push(json!({"id":"permission"}));
+        view.questions.push(json!({"id":"question"}));
+        assert_eq!(view.tray_status(), OfficeTrayStatus::Waiting);
+        view.permissions.clear();
+        assert_eq!(view.tray_status(), OfficeTrayStatus::Waiting);
+        view.questions.clear();
+        assert_eq!(view.tray_status(), OfficeTrayStatus::Working);
+        assert!(view
+            .finish_run(&mut run, &json!({"run_id":"other"}))
+            .is_none());
+        assert_eq!(
+            view.finish_run(&mut run, &json!({"run_id":"1"})),
+            Some("completed")
+        );
+        assert_eq!(view.tray_status(), OfficeTrayStatus::Completed);
+    }
+
+    #[test]
+    fn tray_status_never_treats_a_cancelled_or_failed_run_as_completed() {
+        let mut view = OfficeView {
+            busy: true,
+            ..Default::default()
+        };
+        let mut run = Some("1".to_string());
+        assert_eq!(
+            view.finish_run(&mut run, &json!({"run_id":"1","cancelled":true})),
+            Some("")
+        );
+        assert_eq!(view.tray_status(), OfficeTrayStatus::Idle);
+
+        view.busy = true;
+        let mut run = Some("2".to_string());
+        assert_eq!(
+            view.finish_run(&mut run, &json!({"run_id":"2","error":"offline"})),
+            Some("failed")
+        );
+        assert_eq!(view.tray_status(), OfficeTrayStatus::Review);
+    }
+}

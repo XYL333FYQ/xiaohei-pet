@@ -11,13 +11,8 @@ import {
   projectScreenHitbox,
   unprojectNdcToZ0,
 } from '../src/scene/petFSM';
-import {
-  getSettings,
-  saveSettings,
-  setForm,
-} from '../src/bridge/tauriBridge';
 import type {
-  ActiveForm,
+  HumanoidVariant,
   BaseAnimType,
   PetRigAdapter,
   ResolvedPose,
@@ -27,7 +22,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function createSpyAdapter(form: ActiveForm): {
+function createSpyAdapter(form: HumanoidVariant): {
   adapter: PetRigAdapter;
   lastPose: () => ResolvedPose | undefined;
   lastAnim: () => BaseAnimType | undefined;
@@ -42,7 +37,7 @@ function createSpyAdapter(form: ActiveForm): {
   const updateDts: number[] = [];
 
   const adapter: PetRigAdapter = {
-    kind: form === 'cat' ? 'cat' : 'humanoid',
+    kind: 'humanoid',
     root,
     update: vi.fn((dt: number) => {
       updateDts.push(dt);
@@ -58,8 +53,8 @@ function createSpyAdapter(form: ActiveForm): {
     setSpeechActive: vi.fn(),
     getWorldBounds: () =>
       new THREE.Box3().setFromCenterAndSize(
-        new THREE.Vector3(0, form === 'cat' ? 0.225 : 0.495, 0),
-        new THREE.Vector3(0.4, form === 'cat' ? 0.45 : 0.99, 0.4)
+        new THREE.Vector3(0, 0.495, 0),
+        new THREE.Vector3(0.4, 0.99, 0.4)
       ),
     dispose: vi.fn(),
   };
@@ -74,20 +69,20 @@ function createSpyAdapter(form: ActiveForm): {
 }
 
 async function createHarness(
-  initialForm: ActiveForm = 'cat',
+  initialForm: HumanoidVariant = 'black',
   portalDurationSec = 0
 ): Promise<{
   fsm: PetFSM;
   formCoordinator: FormCoordinator;
   boneController: BoneController;
   heixiu: HeixiuEffect;
-  adapters: Map<ActiveForm, ReturnType<typeof createSpyAdapter>>;
+  adapters: Map<HumanoidVariant, ReturnType<typeof createSpyAdapter>>;
 }> {
   const scene = new THREE.Scene();
   const heixiu = new HeixiuEffect({ transitionDurationSec: portalDurationSec });
   scene.add(heixiu.group);
 
-  const adapters = new Map<ActiveForm, ReturnType<typeof createSpyAdapter>>();
+  const adapters = new Map<HumanoidVariant, ReturnType<typeof createSpyAdapter>>();
   const formCoordinator = new FormCoordinator({
     scene,
     heixiu,
@@ -99,7 +94,7 @@ async function createHarness(
     },
   });
 
-  const initPromise = formCoordinator.forceSwitch(initialForm);
+  const initPromise = formCoordinator.setVariant(initialForm);
   if (portalDurationSec > 0) {
     let settled = false;
     void initPromise.then(() => {
@@ -142,8 +137,8 @@ describe('computeTargetFps', () => {
 
 describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
   it('protects dragging state from autonomous patrol and AI action overrides', async () => {
-    const { fsm, adapters } = await createHarness('cat');
-    const cat = adapters.get('cat')!;
+    const { fsm, adapters } = await createHarness('black');
+    const pet = adapters.get('black')!;
 
     fsm.startDrag(640, 360);
     expect(fsm.getState()).toBe('dragging');
@@ -161,7 +156,7 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
       pose: { eye: 'star', head_yaw: 35, ears: 'alert' },
     });
     expect(fsm.getState()).toBe('dragging');
-    expect(cat.animHistory).not.toContain('sit');
+    expect(pet.animHistory).not.toContain('sit');
 
     // Horizontal drag produces finite opposite tilt and endDrag rebounds cleanly
     fsm.dragMove(760, 280, 0.05);
@@ -175,7 +170,7 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
   });
 
   it('preserves grab offset on startDrag without teleporting pet to pointer coordinates', async () => {
-    const { fsm } = await createHarness('cat');
+    const { fsm } = await createHarness('black');
     const initialPos = fsm.getPosition();
 
     // Grabbing the head (120px above groundY and 20px left of center) must not teleport pet
@@ -195,8 +190,8 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
   });
 
   it('triggers happy_squint and twitching ears on petting', async () => {
-    const { fsm, adapters } = await createHarness('cat');
-    const cat = adapters.get('cat')!;
+    const { fsm, adapters } = await createHarness('black');
+    const pet = adapters.get('black')!;
 
     fsm.onPetHead();
     expect(fsm.getState()).toBe('petting');
@@ -205,7 +200,7 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
       fsm.step(0.05);
     }
 
-    const pose = cat.lastPose();
+    const pose = pet.lastPose();
     expect(pose).toBeDefined();
     expect(pose!.eye).toBe('happy_squint');
     expect(pose!.ears).toBe('twitch');
@@ -214,8 +209,8 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
   });
 
   it('triggers startled shock + airplane_angry + arched spine on >= 4 rapid clicks', async () => {
-    const { fsm, adapters } = await createHarness('cat');
-    const cat = adapters.get('cat')!;
+    const { fsm, adapters } = await createHarness('black');
+    const pet = adapters.get('black')!;
 
     // 3 clicks should not yet trigger startled
     fsm.onClick();
@@ -231,7 +226,7 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
       fsm.step(0.05);
     }
 
-    const pose = cat.lastPose();
+    const pose = pet.lastPose();
     expect(pose).toBeDefined();
     expect(pose!.eye).toBe('shock');
     expect(pose!.ears).toBe('airplane_angry');
@@ -254,41 +249,13 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     fsm.dispose();
   });
 
-  it('enters red-dot chase mode in cat form and moves toward target', async () => {
-    const { fsm, adapters } = await createHarness('cat');
-    const cat = adapters.get('cat')!;
-    const startX = fsm.getPosition().x;
-
-    fsm.setRedDotMode(true, startX + 260, 620);
-    expect(fsm.getState()).toBe('red_dot');
-
-    for (let i = 0; i < 15; i++) {
-      fsm.step(0.05);
-    }
-
-    expect(fsm.getState()).toBe('red_dot');
-    expect(cat.lastAnim()).toBe('walk');
-    expect(fsm.getPosition().x).toBeGreaterThan(startX + 40);
-
-    fsm.setRedDotMode(false);
-    expect(fsm.getState()).toBe('idle');
-
-    // Manual base anim sets sit/sleep cleanly and stays safe on humanoid for peek_edge
-    fsm.setManualBaseAnim('sit');
-    expect(fsm.getBaseAnim()).toBe('sit');
-    expect(cat.lastAnim()).toBe('sit');
-
-    fsm.dispose();
-  });
-
   it('clamps rawDt to <= 0.1s on step and when resuming from hidden state', async () => {
-    const { fsm, formCoordinator, boneController, heixiu, adapters } =
-      await createHarness('cat');
-    const cat = adapters.get('cat')!;
+    const { fsm, boneController, heixiu, adapters } =
+      await createHarness('black');
+    const pet = adapters.get('black')!;
 
     const boneSpy = vi.spyOn(boneController, 'update');
     const heixiuSpy = vi.spyOn(heixiu, 'update');
-    const coordSpy = vi.spyOn(formCoordinator, 'tick');
 
     // Idle accumulation transitions target FPS from 60 to 24 at 10s
     expect(fsm.getTargetFps()).toBe(60);
@@ -303,80 +270,28 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     expect(fsm.getTargetFps()).toBe(0);
     expect(fsm.computeTargetFps(0, true)).toBe(0);
 
-    const updatesBeforeHide = cat.updateDts.length;
+    const updatesBeforeHide = pet.updateDts.length;
     fsm.step(2.0);
-    expect(cat.updateDts.length).toBe(updatesBeforeHide);
+    expect(pet.updateDts.length).toBe(updatesBeforeHide);
 
     // Resuming from hidden with rawDt = 2.0s clamps internal dt <= 0.1s everywhere
     boneSpy.mockClear();
     heixiuSpy.mockClear();
-    coordSpy.mockClear();
 
     fsm.setHidden(false);
     fsm.step(2.0);
 
     expect(fsm.getLastStepDt()).toBeGreaterThan(0);
     expect(fsm.getLastStepDt()).toBeLessThanOrEqual(0.1);
-    expect(cat.updateDts[cat.updateDts.length - 1]).toBeLessThanOrEqual(0.1);
+    expect(pet.updateDts[pet.updateDts.length - 1]).toBeLessThanOrEqual(0.1);
     expect(boneSpy.mock.calls[0][0]).toBeLessThanOrEqual(0.1);
     expect(heixiuSpy.mock.calls[0][0]).toBeLessThanOrEqual(0.1);
-    expect(coordSpy.mock.calls[0][0]).toBeLessThanOrEqual(0.1);
 
     fsm.dispose();
   });
 
-  it('triggers peek_edge at left/right edges for cat, but uses Heixiu portal reposition (never peek_edge) for humanoid', async () => {
-    // 1. Cat edge behavior
-    const catHarness = await createHarness('cat');
-    const catAdapter = catHarness.adapters.get('cat')!;
-
-    catHarness.fsm.startDrag(640, 620);
-    catHarness.fsm.dragMove(12, 620, 0.05);
-    catHarness.fsm.endDrag();
-
-    expect(catHarness.fsm.getState()).toBe('peek_edge');
-    expect(catHarness.fsm.getEdgeSide()).toBe('left');
-    expect(catAdapter.lastAnim()).toBe('peek_edge');
-
-    // Right edge for cat
-    catHarness.fsm.startDrag(12, 620);
-    catHarness.fsm.dragMove(1270, 620, 0.05);
-    catHarness.fsm.endDrag();
-
-    expect(catHarness.fsm.getState()).toBe('peek_edge');
-    expect(catHarness.fsm.getEdgeSide()).toBe('right');
-    expect(catAdapter.lastAnim()).toBe('peek_edge');
-    catHarness.fsm.dispose();
-
-    // 2. Humanoid edge behavior: never peek_edge, uses Heixiu portal short-range reposition
-    const humanHarness = await createHarness('humanoid_black', 0.4);
-    const humanAdapter = humanHarness.adapters.get('humanoid_black')!;
-    const portalSpy = vi.spyOn(humanHarness.heixiu, 'playPortalTransition');
-
-    humanHarness.fsm.startDrag(640, 620);
-    humanHarness.fsm.dragMove(10, 620, 0.05);
-    humanHarness.fsm.endDrag();
-
-    expect(humanHarness.fsm.getState()).not.toBe('peek_edge');
-    expect(humanAdapter.animHistory).not.toContain('peek_edge');
-    expect(portalSpy).toHaveBeenCalledTimes(1);
-
-    // Advance Heixiu portal closing + opening frames so reposition completes safely inside viewport
-    for (let i = 0; i < 8; i++) {
-      humanHarness.fsm.step(0.1);
-      await Promise.resolve();
-    }
-
-    const posAfterPortal = humanHarness.fsm.getPosition();
-    expect(posAfterPortal.x).toBeGreaterThanOrEqual(120);
-    expect(posAfterPortal.x).toBeLessThanOrEqual(1280 - 120);
-    expect(humanAdapter.animHistory).not.toContain('peek_edge');
-
-    humanHarness.fsm.dispose();
-  });
-
   it('aborts portal reposition midpoint teleport if user grabs humanoid during portal closing', async () => {
-    const humanHarness = await createHarness('humanoid_black', 0.4);
+    const humanHarness = await createHarness('black', 0.4);
 
     humanHarness.fsm.startDrag(640, 620);
     humanHarness.fsm.dragMove(10, 620, 0.05);
@@ -403,13 +318,13 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
   });
 
   it('keeps PetFSM seated and pauses autonomous patrol when cornerMini is active', async () => {
-    const { fsm, adapters } = await createHarness('cat');
-    const cat = adapters.get('cat')!;
+    const { fsm, adapters } = await createHarness('black');
+    const pet = adapters.get('black')!;
 
     fsm.setCornerMini(true);
     fsm.setPosition(1184, 688);
     expect(fsm.getBaseAnim()).toBe('sit');
-    expect(cat.lastAnim()).toBe('sit');
+    expect(pet.lastAnim()).toBe('sit');
 
     // Advance well past patrolIntervalSec (7.5s): must stay idle/sit in the corner, never patrol
     for (let i = 0; i < 120; i++) {
@@ -428,29 +343,27 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
   });
 
   it('syncs active baseAnim (sit/sleep) onto newly mounted adapter via syncMountedAdapter', async () => {
-    const { fsm, formCoordinator, adapters } = await createHarness('cat');
+    const { fsm, formCoordinator, adapters } = await createHarness('black');
 
     fsm.setManualBaseAnim('sleep');
     expect(fsm.getBaseAnim()).toBe('sleep');
 
-    await formCoordinator.forceSwitch('humanoid_black');
-    const humanoid = adapters.get('humanoid_black')!;
+    await formCoordinator.setVariant('black');
+    const humanoid = adapters.get('black')!;
     fsm.syncMountedAdapter(humanoid.adapter);
     expect(humanoid.lastAnim()).toBe('sleep');
 
-    // Switching from cat peek_edge to humanoid clamps peek_edge safely to idle
-    await formCoordinator.forceSwitch('cat');
-    fsm.setManualBaseAnim('peek_edge');
-    await formCoordinator.forceSwitch('humanoid_white');
-    const humanoidWhite = adapters.get('humanoid_white')!;
+
+    await formCoordinator.setVariant('white');
+    const humanoidWhite = adapters.get('white')!;
     fsm.syncMountedAdapter(humanoidWhite.adapter);
-    expect(humanoidWhite.lastAnim()).toBe('idle');
+    expect(humanoidWhite.lastAnim()).toBe('sleep');
 
     fsm.dispose();
   });
 
   it('captures pointer, expands drag hitbox on dragStarted, and cleans up dragging on pointercancel and window.blur', async () => {
-    const { fsm } = await createHarness('cat');
+    const { fsm } = await createHarness('black');
     const canvas = document.createElement('canvas');
     const captured = new Set<number>();
     const setPointerCapture = vi.fn((id: number) => {
@@ -589,8 +502,8 @@ describe('projectScreenHitbox', () => {
   });
 });
 
-describe('unprojectNdcToZ0, HeadRubDetector, and tauriBridge settings hydration', () => {
-  it('unprojects screen NDC accurately onto z=0 plane so grounded cat feet stay inside viewport', () => {
+describe('unprojectNdcToZ0, HeadRubDetector, and pointer interactions', () => {
+  it('unprojects screen NDC accurately onto z=0 plane so grounded pet feet stay inside viewport', () => {
     const camera = new THREE.PerspectiveCamera(36, 1280 / 720, 0.05, 50);
     camera.position.set(0, 0.36, 2.8);
     camera.lookAt(0, 0.22, 0);
@@ -604,14 +517,14 @@ describe('unprojectNdcToZ0, HeadRubDetector, and tauriBridge settings hydration'
     expect(reprojected.x).toBeCloseTo(0.25, 4);
     expect(reprojected.y).toBeCloseTo(-0.72, 4);
 
-    // A 0.45m tall grounded cat placed at unprojected ground position stays inside [0, 720]
+    // A 0.45m tall grounded pet placed at unprojected ground position stays inside [0, 720]
     const catBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.4, 0.45, 0.4),
       new THREE.MeshBasicMaterial()
     );
     catBox.geometry.translate(0, 0.225, 0);
     catBox.position.copy(worldPos);
-    const rect = projectScreenHitbox(catBox, camera, 1280, 720, 'cat');
+    const rect = projectScreenHitbox(catBox, camera, 1280, 720, 'black');
     expect(rect.y).toBeGreaterThan(0);
     expect(rect.y + rect.h).toBeLessThan(720);
     expect(rect.y + rect.h).toBeGreaterThanOrEqual(720 * 0.86 - 1);
@@ -642,63 +555,5 @@ describe('unprojectNdcToZ0, HeadRubDetector, and tauriBridge settings hydration'
     expect(detector.update(590, 430, 4, box, 600)).toBe(false);
   });
 
-  it('hydrates tauriBridge settings cache on getSettings() so saveSettings/setForm preserve loaded Tauri values', async () => {
-    let persisted = {
-      form_mode: 'humanoid_only' as const,
-      humanoid_variant: 'white' as const,
-      auto_return_delay_sec: 120,
-      fullscreen_mode: 'corner_mini' as const,
-      pet_scale: 1.25,
-    };
 
-    const invokeSpy = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'cmd_get_settings') {
-        return { ...persisted };
-      }
-      if (cmd === 'cmd_save_settings') {
-        persisted = { ...(args?.settings as typeof persisted) };
-        return undefined;
-      }
-      if (cmd === 'cmd_set_form') {
-        persisted = {
-          ...persisted,
-          form_mode: args?.form_mode as typeof persisted.form_mode,
-          humanoid_variant: args?.humanoid_variant as typeof persisted.humanoid_variant,
-        };
-        return { ...persisted };
-      }
-      return undefined;
-    });
-
-    const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
-    const originalInternals = win.__TAURI_INTERNALS__;
-    win.__TAURI_INTERNALS__ = { invoke: invokeSpy };
-
-    try {
-      const loaded = await getSettings();
-      expect(loaded).toEqual(persisted);
-
-      const saved = await saveSettings({ pet_scale: 1.5 });
-      expect(saved).toEqual({
-        form_mode: 'humanoid_only',
-        humanoid_variant: 'white',
-        auto_return_delay_sec: 120,
-        fullscreen_mode: 'corner_mini',
-        pet_scale: 1.5,
-      });
-
-      const formUpdated = await setForm('auto');
-      expect(formUpdated.form_mode).toBe('auto');
-      expect(formUpdated.humanoid_variant).toBe('white');
-      expect(formUpdated.fullscreen_mode).toBe('corner_mini');
-      expect(formUpdated.auto_return_delay_sec).toBe(120);
-      expect(formUpdated.pet_scale).toBe(1.5);
-    } finally {
-      if (originalInternals === undefined) {
-        delete win.__TAURI_INTERNALS__;
-      } else {
-        win.__TAURI_INTERNALS__ = originalInternals;
-      }
-    }
-  });
 });

@@ -3,7 +3,6 @@ import sharp from 'sharp';
 import {
   parseGlb,
   rebuildGlb,
-  optimizeCatGlb,
   optimizeVrmGlb,
 } from '../scripts/optimize-models.mjs';
 
@@ -282,7 +281,7 @@ describe('optimize-models GLB/VRM binary tools', () => {
     expect(reparsed.bin.subarray(12, 16)).toEqual(replacement);
   });
 
-  it('optimizeVrmGlb downscales >1024px PNGs while preserving RGBA alpha, VRM extensions, and <=1024px textures', async () => {
+  it('optimizeVrmGlb downscales >512px PNGs while preserving RGBA alpha, VRM extensions, and <=512px textures', async () => {
     // Construct a 1200x1200 RGBA PNG with explicit transparent + opaque pixels
     const wBig = 1200;
     const hBig = 1200;
@@ -347,86 +346,12 @@ describe('optimize-models GLB/VRM binary tools', () => {
     const bv0 = parsed.json.bufferViews[1];
     const outBigPng = parsed.bin.subarray(bv0.byteOffset, bv0.byteOffset + bv0.byteLength);
     const meta0 = await sharp(outBigPng).metadata();
-    expect(meta0.width).toBeLessThanOrEqual(1024);
-    expect(meta0.height).toBeLessThanOrEqual(1024);
+    expect(meta0.width).toBeLessThanOrEqual(512);
+    expect(meta0.height).toBeLessThanOrEqual(512);
     expect(meta0.hasAlpha).toBe(true);
 
     const bv1 = parsed.json.bufferViews[2];
     const outSmallPng = parsed.bin.subarray(bv1.byteOffset, bv1.byteOffset + bv1.byteLength);
     expect(Buffer.from(outSmallPng)).toEqual(smallPng);
-  });
-
-  it('optimizeCatGlb resizes baseColor <=512px, replaces normal/metallicRoughness, and preserves skins & Walking animation', async () => {
-    const bigColor = await sharp({
-      create: { width: 1024, height: 1024, channels: 3, background: { r: 20, g: 20, b: 25 } },
-    })
-      .png({ compressionLevel: 0 })
-      .toBuffer();
-    const bigNormal = await sharp({
-      create: { width: 1024, height: 1024, channels: 3, background: { r: 128, g: 128, b: 255 } },
-    })
-      .png({ compressionLevel: 0 })
-      .toBuffer();
-    const bigMr = await sharp({
-      create: { width: 1024, height: 1024, channels: 3, background: { r: 0, g: 200, b: 0 } },
-    })
-      .png({ compressionLevel: 0 })
-      .toBuffer();
-
-    const posBytes = new Uint8Array(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer);
-    const catJson = {
-      asset: { version: '2.0' },
-      skins: [{ joints: [0, 1] }],
-      animations: [{ name: 'Walking', channels: [], samplers: [] }],
-      materials: [
-        {
-          name: 'BakedMaterial',
-          pbrMetallicRoughness: {
-            baseColorTexture: { index: 1 },
-            metallicRoughnessTexture: { index: 2 },
-          },
-          normalTexture: { index: 0 },
-        },
-      ],
-      textures: [{ source: 0 }, { source: 1 }, { source: 2 }],
-      buffers: [{ byteLength: 0 }],
-      bufferViews: [
-        { buffer: 0, byteOffset: 0, byteLength: 0, target: 34962 },
-        { buffer: 0, byteOffset: 0, byteLength: 0 },
-        { buffer: 0, byteOffset: 0, byteLength: 0 },
-        { buffer: 0, byteOffset: 0, byteLength: 0 },
-      ],
-      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }],
-      images: [
-        { name: 'normal', mimeType: 'image/png', bufferView: 1 },
-        { name: 'texture_0', mimeType: 'image/png', bufferView: 2 },
-        { name: 'texture_0_metallic_roughness', mimeType: 'image/png', bufferView: 3 },
-      ],
-    };
-
-    const inputCat = buildTestGlb(catJson, [posBytes, bigNormal, bigColor, bigMr]);
-    const optimized = await optimizeCatGlb(inputCat);
-    expect(optimized.byteLength).toBeLessThan(inputCat.byteLength);
-
-    const parsed = parseGlb(optimized);
-    expect(hasOutOfBoundsAccessors(parsed.json, parsed.bin)).toBe(false);
-    expect(parsed.json.skins).toEqual([{ joints: [0, 1] }]);
-    expect(parsed.json.animations[0].name).toBe('Walking');
-    expect(parsed.json.materials[0].normalTexture).toBeUndefined();
-    expect(parsed.json.materials[0].pbrMetallicRoughness.metallicRoughnessTexture).toBeUndefined();
-
-    const bvColor = parsed.json.bufferViews[parsed.json.images[1].bufferView];
-    const colorMeta = await sharp(
-      parsed.bin.subarray(bvColor.byteOffset, bvColor.byteOffset + bvColor.byteLength)
-    ).metadata();
-    expect(colorMeta.width).toBeLessThanOrEqual(512);
-    expect(colorMeta.height).toBeLessThanOrEqual(512);
-
-    const bvNorm = parsed.json.bufferViews[parsed.json.images[0].bufferView];
-    const normMeta = await sharp(
-      parsed.bin.subarray(bvNorm.byteOffset, bvNorm.byteOffset + bvNorm.byteLength)
-    ).metadata();
-    expect(normMeta.width).toBe(1);
-    expect(normMeta.height).toBe(1);
   });
 });

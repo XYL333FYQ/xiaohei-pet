@@ -1,3 +1,6 @@
+import { invoke } from '@tauri-apps/api/core';
+import { getDesktopScene } from './bridge/desktopBridge';
+import { PetDirector } from './scene/petDirector';
 import * as THREE from 'three';
 import {
   adjustSystemVolume,
@@ -5,14 +8,17 @@ import {
   isTauriRuntime,
   onBossToggle,
   onCursorGlobal,
-  onFormChanged,
+  onVariantChanged,
+  dragWindow,
+  overlayReady,
   onOpenSettings,
   onSystemState,
   saveSettings,
-  setForm,
+  setVariant,
   updateHitboxes,
   type UnlistenFn,
 } from './bridge/tauriBridge';
+import { SilhouetteReader } from './scene/silhouette';
 import { BoneController } from './scene/boneController';
 import { FormCoordinator } from './scene/formCoordinator';
 import { HeixiuEffect } from './scene/heixiuEffect';
@@ -33,7 +39,7 @@ import {
   computeEffectivePetScale,
 } from './ui/SettingsModal';
 import type {
-  ActiveForm,
+  HumanoidVariant,
   AppSettings,
   BaseAnimType,
   EyeStyleType,
@@ -46,7 +52,6 @@ const BASE_ANIMS: readonly BaseAnimType[] = [
   'sleep',
   'walk',
   'stretch',
-  'peek_edge',
 ];
 
 const EYE_STYLES: readonly EyeStyleType[] = [
@@ -99,7 +104,7 @@ async function bootstrap(): Promise<void> {
 
   const renderer = new THREE.WebGLRenderer({
     alpha: true,
-    antialias: true,
+    antialias: !inTauri,
     powerPreference: 'low-power',
   });
   renderer.setPixelRatio(
@@ -149,6 +154,7 @@ async function bootstrap(): Promise<void> {
   petStage.add(heixiu.group);
 
   let currentSettings: AppSettings = await getSettings();
+  const shortcuts = inTauri ? await invoke<{boss: string | null}>('cmd_shortcut_status') : undefined;
   if (disposed) {
     heixiu.dispose();
     renderer.dispose();
@@ -161,9 +167,12 @@ async function bootstrap(): Promise<void> {
   let stage0OrbitMode = !inTauri;
   let stage0GridBackdrop = false;
   let cornerMiniActive = false;
+  let preCornerPosition: { x: number; y: number } | null = null;
   let lastReportedHitboxes: HitboxRect[] | null = null;
-  let lastSyncedRedDot = false;
+  const silhouette = inTauri ? new SilhouetteReader(renderer.getContext() as WebGL2RenderingContext) : null;
+  let petPixels: HitboxRect[] = [];
   let settingsModal: SettingsModal | null = null;
+  let director: PetDirector | undefined;
 
   const visibility = new DesktopVisibilityController({
     documentHidden: document.hidden,
@@ -179,18 +188,17 @@ async function bootstrap(): Promise<void> {
     scene: petStage,
     heixiu,
     isRenderingPaused: isEffectivelyHidden,
-    onFormChanged: (form) => {
-      syncCameraPresetForForm(form);
-      syncFormButtons(form);
+    onVariantChanged: (variant) => {
+      syncVariantButtons(variant);
       const nextAdapter = formCoordinator.getAdapter();
       if (nextAdapter) {
         petFSM.syncMountedAdapter(nextAdapter);
         nextAdapter.setSpeechActive(currentSpeech);
+        director?.syncMountedRig();
         if (currentEye !== 'normal') {
           boneController.setTargetPose({ eye: currentEye });
         }
       }
-      syncRedDotUi();
       syncPetStageTransform();
       refreshHitboxes(inTauri, performance.now(), true);
     },
@@ -202,50 +210,38 @@ async function bootstrap(): Promise<void> {
     heixiu,
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
+    desktopPhysics: inTauri,
+  });
+  if (inTauri) director = new PetDirector({
+    root: container, pet: petFSM, bones: boneController, model: formCoordinator, heixiu,
+    isAvailable: () => !isEffectivelyHidden() && !cornerMiniActive && !settingsModal?.isOpen(),
   });
 
-  const syncCameraPresetForForm = (form: ActiveForm): void => {
-    if (!inTauri) {
-      orbit.targetY = form === 'cat' ? 0.26 : 0.38;
-      orbit.distance = form === 'cat' ? 1.68 : 2.65;
-      applyCameraOrbit();
-    } else {
-      camera.position.set(0, form === 'cat' ? 0.36 : 0.65, form === 'cat' ? 2.8 : 3.2);
-      camera.lookAt(0, form === 'cat' ? 0.22 : 0.45, 0);
+  const resetCamera = (): void => {
+    orbit.targetY = 0.46;
+    orbit.distance = 2.35;
+    if (inTauri) {
+      // At maximum scale the entire character still fits above the desktop baseline.
+      camera.position.set(0, 0.55, 3.0);
+      camera.lookAt(0, 0.55, 0);
       camera.updateMatrixWorld();
+    } else {
+      applyCameraOrbit();
     }
   };
-
-  syncCameraPresetForForm('cat');
-
-  // Red-dot visual cursor for Stage 0 & cat teaser mode
-  const redDotEl = document.createElement('div');
-  redDotEl.style.cssText = [
-    'position: fixed',
-    'width: 14px',
-    'height: 14px',
-    'border-radius: 50%',
-    'background: radial-gradient(circle, #ff8585 0%, #ff1e1e 65%, rgba(255,30,30,0) 100%)',
-    'box-shadow: 0 0 12px 4px rgba(255, 45, 45, 0.75)',
-    'pointer-events: none',
-    'transform: translate(-50%, -50%)',
-    'display: none',
-    'z-index: 20',
-  ].join(';');
-  document.body.appendChild(redDotEl);
+  resetCamera();
 
   // Stage 0 Preview Floating Toolbar (only rendered outside Tauri runtime)
   let toolbarEl: HTMLDivElement | null = null;
   let statsEl: HTMLSpanElement | null = null;
-  const formButtons = new Map<ActiveForm, HTMLButtonElement>();
+  const variantButtons = new Map<HumanoidVariant, HTMLButtonElement>();
   let speechBtn: HTMLButtonElement | null = null;
-  let redDotBtn: HTMLButtonElement | null = null;
   let heixiuBtn: HTMLButtonElement | null = null;
   let interactionBtn: HTMLButtonElement | null = null;
   let backdropBtn: HTMLButtonElement | null = null;
 
-  const syncFormButtons = (form: ActiveForm): void => {
-    for (const [key, btn] of formButtons) {
+  const syncVariantButtons = (form: HumanoidVariant): void => {
+    for (const [key, btn] of variantButtons) {
       const active = key === form;
       btn.style.background = active ? '#4f7cff' : '#262b36';
       btn.style.color = active ? '#ffffff' : '#d8dde8';
@@ -297,26 +293,18 @@ async function bootstrap(): Promise<void> {
 
     const formGroup = document.createElement('div');
     formGroup.style.cssText = 'display:flex;gap:4px;align-items:center;';
-    const formDefs: Array<[ActiveForm, string]> = [
-      ['cat', '猫形态'],
-      ['humanoid_black', '黑发 VRM'],
-      ['humanoid_white', '白发 VRM'],
+    const variants: Array<[HumanoidVariant, string]> = [
+      ['black', '黑发小黑'],
+      ['white', '白发小黑'],
     ];
-    for (const [form, label] of formDefs) {
+    for (const [form, label] of variants) {
       const btn = makeBtn(label, () => {
         petFSM.notifyActivity();
-        const nextSettings: AppSettings =
-          form === 'cat'
-            ? { ...currentSettings, form_mode: 'cat_only' }
-            : {
-                ...currentSettings,
-                form_mode: 'humanoid_only',
-                humanoid_variant: form === 'humanoid_white' ? 'white' : 'black',
-              };
+        const nextSettings = { ...currentSettings, humanoid_variant: form };
         settingsModal?.updateSettings(nextSettings);
         settingsSync.applyChange(nextSettings);
       });
-      formButtons.set(form, btn);
+      variantButtons.set(form, btn);
       formGroup.appendChild(btn);
     }
 
@@ -370,15 +358,11 @@ async function bootstrap(): Promise<void> {
       }
     });
 
-    redDotBtn = makeBtn('红点逗猫: 关', () => {
-      toggleRedDotMode();
-    });
-
     heixiuBtn = makeBtn('黑咻: 0', () => {
       petFSM.notifyActivity();
       const nextCount = (heixiu.getCount() + 1) % 4;
       heixiu.setCount(nextCount);
-      heixiu.setSignText(nextCount > 0 ? 'Stage 0 OK!' : undefined);
+      heixiu.setSignText(nextCount > 0 ? '在这里！' : undefined);
       if (heixiuBtn) {
         heixiuBtn.textContent = `黑咻: ${nextCount}`;
       }
@@ -415,7 +399,7 @@ async function bootstrap(): Promise<void> {
     const resetViewBtn = makeBtn('重置视角', () => {
       orbit.azimuth = 0;
       orbit.polar = 1.42;
-      syncCameraPresetForForm(formCoordinator.getActiveForm());
+      resetCamera();
       petFSM.setPosition(window.innerWidth * 0.5, window.innerHeight * 0.86);
     });
 
@@ -433,7 +417,6 @@ async function bootstrap(): Promise<void> {
       animSelect,
       eyeSelect,
       speechBtn,
-      redDotBtn,
       heixiuBtn,
       portalBtn,
       interactionBtn,
@@ -443,45 +426,39 @@ async function bootstrap(): Promise<void> {
       statsEl
     );
     document.body.appendChild(toolbarEl);
-    syncFormButtons('cat');
+    syncVariantButtons(currentSettings.humanoid_variant);
   }
-
-  const syncRedDotUi = (): void => {
-    const active = petFSM.isRedDotMode();
-    lastSyncedRedDot = active;
-    redDotEl.style.display = active && !isEffectivelyHidden() ? 'block' : 'none';
-    if (active) {
-      const target = petFSM.getRedDotTarget();
-      if (target) {
-        redDotEl.style.left = `${target.x}px`;
-        redDotEl.style.top = `${target.y}px`;
-      }
-    }
-    if (redDotBtn) {
-      redDotBtn.textContent = active ? '红点逗猫: 开' : '红点逗猫: 关';
-      redDotBtn.style.background = active ? '#b33a3a' : '#262b36';
-    }
-    settingsModal?.setRedDotActive(active);
-  };
-
-  const toggleRedDotMode = (requested?: boolean): void => {
-    const next = requested ?? !petFSM.isRedDotMode();
-    petFSM.setRedDotMode(next, window.innerWidth * 0.72, window.innerHeight * 0.84);
-    syncRedDotUi();
-  };
 
   // Cached screen hitbox (updated at <=15Hz or on discrete layout changes) for O(1) hit tests & Tauri IPC
   let cachedPetHitbox: HitboxRect = { id: 'pet', x: 0, y: 0, w: 0, h: 0 };
   let lastHitboxReportMs = 0;
   let pointerController: PetPointerController | null = null;
 
+  const containsPoint = (box: HitboxRect, x: number, y: number): boolean =>
+    x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h;
   const isPointInCachedHitbox = (x: number, y: number): boolean =>
-    cachedPetHitbox.w > 0 &&
-    cachedPetHitbox.h > 0 &&
-    x >= cachedPetHitbox.x &&
-    x <= cachedPetHitbox.x + cachedPetHitbox.w &&
-    y >= cachedPetHitbox.y &&
-    y <= cachedPetHitbox.y + cachedPetHitbox.h;
+    silhouette ? petPixels.some(box => containsPoint(box, x, y)) : containsPoint(cachedPetHitbox, x, y);
+
+  // Send only the newest snapshot if native IPC is slower than rendering.
+  let queuedHitboxes: HitboxRect[] | null = null;
+  let publishing = false;
+  const publishHitboxes = async (boxes: HitboxRect[]): Promise<void> => {
+    queuedHitboxes = boxes;
+    if (publishing) return;
+    publishing = true;
+    try {
+      while (queuedHitboxes && !disposed) {
+        const snapshot = queuedHitboxes;
+        queuedHitboxes = null;
+        await updateHitboxes(snapshot);
+      }
+    } catch (error) {
+      console.warn('Failed to update desktop hitboxes', error);
+      lastReportedHitboxes = null;
+    } finally {
+      publishing = false;
+    }
+  };
 
   const refreshHitboxes = (
     reportTauri = false,
@@ -506,9 +483,11 @@ async function bootstrap(): Promise<void> {
       !hidden && pointerController?.isDragging()
         ? { w: window.innerWidth, h: window.innerHeight }
         : null;
-    const nextBoxes = hidden
-      ? []
-      : buildHitboxes(cachedPetHitbox, modalHitbox, dragViewport);
+    let nextBoxes = buildHitboxes(cachedPetHitbox, modalHitbox, dragViewport);
+    if (hidden) nextBoxes = [];
+    else if (silhouette && !dragViewport) {
+      nextBoxes = modalHitbox ? [...petPixels, modalHitbox] : petPixels;
+    }
     lastHitboxReportMs = nowMs;
 
     if (
@@ -517,13 +496,13 @@ async function bootstrap(): Promise<void> {
       (forceReport || !areHitboxesEqual(lastReportedHitboxes, nextBoxes))
     ) {
       lastReportedHitboxes = nextBoxes;
-      void updateHitboxes(nextBoxes);
+      void publishHitboxes(nextBoxes);
     }
   };
 
   const settingsSync = new SettingsSyncCoordinator({
     initialSettings: currentSettings,
-    setForm,
+    setVariant,
     saveSettings,
     getSettings,
     onApplyRuntime: (settings, meta) => {
@@ -532,12 +511,8 @@ async function bootstrap(): Promise<void> {
       if (meta.isRollback) {
         settingsModal?.updateSettings(currentSettings);
       }
-      if (meta.formOrDelayChanged) {
-        void formCoordinator.setSettings(
-          currentSettings.form_mode,
-          currentSettings.humanoid_variant,
-          currentSettings.auto_return_delay_sec
-        );
+      if (meta.variantChanged) {
+        void formCoordinator.setVariant(currentSettings.humanoid_variant);
       }
       if (meta.fullscreenChanged) {
         syncVisibilityAndFullscreen();
@@ -551,14 +526,21 @@ async function bootstrap(): Promise<void> {
   settingsModal = new SettingsModal({
     container,
     initialSettings: currentSettings,
-    initialRedDotActive: petFSM.isRedDotMode(),
+    bossShortcut: shortcuts?.boss,
+    onPlayAnimation: anim => petFSM.setManualBaseAnim(anim),
+    launchActions: director ? [
+      { label: '聊天', run: () => invoke('cmd_open_chat') },
+      { label: '办公', run: () => invoke('office_open') },
+      { label: '攀窗', run: async () => director?.climbNearby() },
+    ] : undefined,
     onSettingsChange: (next) => {
       settingsSync.applyChange(next);
     },
-    onToggleRedDot: (nextActive) => {
-      toggleRedDotMode(nextActive);
-    },
     onOpenChange: (isOpen) => {
+      if (inTauri) {
+        director?.visibilityChanged();
+        void invoke('cmd_desktop_pause', { paused: isOpen }).catch(() => undefined);
+      }
       if (!isOpen) {
         settingsSync.flushPendingSave();
       }
@@ -589,10 +571,10 @@ async function bootstrap(): Promise<void> {
       }
       refreshHitboxes(inTauri, performance.now(), true);
     },
-    onRedDotMove: (x, y) => {
-      redDotEl.style.left = `${x}px`;
-      redDotEl.style.top = `${y}px`;
-    },
+    onPetPointerDown: () => director?.interrupt(),
+    onNativeDrag: inTauri ? (x, y) => {
+      void dragWindow(x, y).catch(error => console.warn('Failed to drag desktop window', error));
+    } : undefined,
   });
 
   renderer.domElement.addEventListener(
@@ -660,7 +642,6 @@ async function bootstrap(): Promise<void> {
   };
 
   const syncPetStageTransform = (): void => {
-    const adapter = formCoordinator.getAdapter();
     const scaleFactor = computeEffectivePetScale(
       currentSettings.pet_scale || 1,
       visibility.getState().fullscreenActive,
@@ -668,15 +649,21 @@ async function bootstrap(): Promise<void> {
     );
     const bounce = petFSM.getBounceScale();
     const tilt = petFSM.getDragTilt();
-    const yaw = petFSM.getFacingYaw();
+    const yaw = petFSM.getFacingYaw() + (director?.yaw ?? 0);
 
     const pos = petFSM.getPosition();
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
-    const ndcX = (pos.x / w) * 2 - 1;
+    const fallOffset = Math.sin(director?.tilt ?? 0) * 68;
+    const ndcX = ((pos.x + fallOffset) / w) * 2 - 1;
     const ndcY = -(pos.y / h) * 2 + 1;
 
     if (inTauri) {
+      const distance = 3.0 * Math.max(1, scaleFactor / 1.45);
+      if (distance !== camera.position.z) {
+        camera.position.z = distance;
+        camera.updateMatrixWorld();
+      }
       unprojectNdcToZ0(ndcX, ndcY, camera, stageWorldPos);
       petStage.position.set(stageWorldPos.x, stageWorldPos.y, 0);
     } else {
@@ -686,21 +673,19 @@ async function bootstrap(): Promise<void> {
       petStage.position.copy(stageHitPoint).sub(stageAnchorPoint);
     }
 
-    petStage.rotation.set(0, yaw, tilt);
+    petStage.rotation.set(0, yaw, tilt + (director?.tilt ?? 0));
     petStage.scale.set(
       scaleFactor * bounce.x,
       scaleFactor * bounce.y,
       scaleFactor
     );
 
-    if (adapter && petFSM.isRedDotMode() !== lastSyncedRedDot) {
-      syncRedDotUi();
-    }
   };
 
   // Dynamic rAF loop matching computeTargetFps (60 active / 24 idle >= 10s / 0 hidden)
   let rafId: number | null = null;
   let lastRenderMs: number | null = null;
+  let nextFrameMs = 0;
   let fpsWindowStart = performance.now();
   let fpsFrameCount = 0;
   let measuredFps = 60;
@@ -732,25 +717,26 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    if (lastRenderMs === null) {
-      lastRenderMs = nowMs;
-    }
-
-    const elapsedMs = nowMs - lastRenderMs;
-    const minIntervalMs = targetFps === 24 ? 1000 / 24 : 1000 / 60 - 1;
-    if (elapsedMs < minIntervalMs) {
+    const interval = 1000 / targetFps;
+    if (lastRenderMs !== null && nowMs + 0.75 < nextFrameMs) {
       scheduleNextFrame();
       return;
     }
-
+    const elapsed = lastRenderMs === null ? 1000 / 60 : nowMs - lastRenderMs;
+    // Carry the fractional frame interval across display refreshes (24 FPS on 60 Hz).
+    nextFrameMs = lastRenderMs === null || nowMs - nextFrameMs > interval
+      ? nowMs + interval : nextFrameMs + interval;
     lastRenderMs = nowMs;
-    const rawDt = Math.max(0.001, elapsedMs / 1000);
+    const rawDt = Math.min(0.05, Math.max(0.001, elapsed / 1000));
 
+    director?.step(rawDt, nowMs);
     petFSM.step(rawDt);
     syncPetStageTransform();
     renderer.render(scene, camera);
 
-    if (nowMs - lastHitboxReportMs >= 66) {
+    const sampled = silhouette?.read(nowMs);
+    if (sampled) petPixels = sampled;
+    if (sampled || nowMs - lastHitboxReportMs >= 66) {
       refreshHitboxes(inTauri, nowMs);
     }
 
@@ -776,17 +762,18 @@ async function bootstrap(): Promise<void> {
     }
     const changed = petFSM.getIsHidden() !== hidden;
     petFSM.setHidden(hidden);
+    director?.visibilityChanged();
     renderer.domElement.style.visibility = hidden ? 'hidden' : 'visible';
     if (hidden) {
       pointerController?.cancel();
-      redDotEl.style.display = 'none';
+      petPixels = [];
+      silhouette?.reset();
       if (settingsModal?.isOpen()) {
         settingsModal.close();
       }
       stopRenderLoop();
       refreshHitboxes(inTauri, performance.now(), changed);
     } else {
-      syncRedDotUi();
       lastRenderMs = null;
       scheduleNextFrame();
       refreshHitboxes(inTauri, performance.now(), changed);
@@ -802,6 +789,7 @@ async function bootstrap(): Promise<void> {
 
     if (wantCornerMini && !cornerMiniActive) {
       cornerMiniActive = true;
+      preCornerPosition = petFSM.getPosition();
       petFSM.setCornerMini(true);
       petFSM.setPosition(
         Math.max(60, window.innerWidth - 96),
@@ -810,11 +798,11 @@ async function bootstrap(): Promise<void> {
     } else if (!wantCornerMini && cornerMiniActive) {
       cornerMiniActive = false;
       petFSM.setCornerMini(false);
-      const safeX = Math.min(
-        Math.max(140, petFSM.getPosition().x),
-        Math.max(140, window.innerWidth - 140)
+      petFSM.setPosition(
+        Math.min(preCornerPosition?.x ?? window.innerWidth * 0.5, window.innerWidth),
+        window.innerHeight * 0.86
       );
-      petFSM.setPosition(safeX);
+      preCornerPosition = null;
     }
 
     syncPetStageTransform();
@@ -824,15 +812,16 @@ async function bootstrap(): Promise<void> {
   teardownRuntime = (): void => {
     settingsSync.flushPendingSave();
     settingsSync.dispose();
+    director?.dispose();
     pointerController?.dispose();
     stopRenderLoop();
     settingsModal?.dispose();
     petFSM.dispose();
     formCoordinator.dispose();
     heixiu.dispose();
+    silhouette?.dispose();
     renderer.dispose();
     renderer.domElement.remove();
-    redDotEl.remove();
     toolbarEl?.remove();
   };
 
@@ -853,6 +842,8 @@ async function bootstrap(): Promise<void> {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      petPixels = [];
+      silhouette?.reset();
       petFSM.setViewportSize(w, h);
       if (cornerMiniActive) {
         petFSM.setPosition(Math.max(60, w - 96), Math.max(60, h - 32));
@@ -875,23 +866,33 @@ async function bootstrap(): Promise<void> {
     unlistenFns.push(unlisten);
   };
 
+  let appearanceRevision = 0;
+  let fullscreenRevision = 0;
+  let bossRevision = 0;
+  const applyExternalVariant = (variant: HumanoidVariant): void => {
+    if (settingsSync.applyExternalVariantChange(variant)) {
+      currentSettings = settingsSync.getCurrentSettings();
+      settingsModal?.updateSettings(currentSettings);
+      void formCoordinator.setVariant(variant);
+    }
+  };
   await Promise.all([
     registerListener(
       onCursorGlobal((evt) => {
         if (isEffectivelyHidden()) {
           return;
         }
-        if (petFSM.isRedDotMode()) {
-          petFSM.updateRedDotTarget(evt.x, evt.y);
-          redDotEl.style.left = `${evt.x}px`;
-          redDotEl.style.top = `${evt.y}px`;
-        } else {
-          petFSM.setCursorPosition(evt.x, evt.y);
-        }
+        // Relax the gaze when the cursor is far outside the compact overlay.
+        const margin = 240;
+        const nearby = evt.x >= -margin && evt.x <= window.innerWidth + margin
+          && evt.y >= -margin && evt.y <= window.innerHeight + margin;
+        const pos = petFSM.getPosition();
+        petFSM.setCursorPosition(nearby ? evt.x : pos.x, nearby ? evt.y : pos.y - 90);
       })
     ),
     registerListener(
       onSystemState((evt) => {
+        fullscreenRevision++;
         const nextFullscreen = Boolean(evt.is_fullscreen);
         if (nextFullscreen !== visibility.getState().fullscreenActive) {
           visibility.setFullscreenActive(nextFullscreen);
@@ -900,20 +901,9 @@ async function bootstrap(): Promise<void> {
       })
     ),
     registerListener(
-      onFormChanged((evt) => {
-        const changed = settingsSync.applyExternalFormChange(
-          evt.form_mode,
-          evt.humanoid_variant
-        );
-        currentSettings = settingsSync.getCurrentSettings();
-        settingsModal?.updateSettings(currentSettings);
-        if (changed) {
-          void formCoordinator.setSettings(
-            evt.form_mode,
-            evt.humanoid_variant,
-            currentSettings.auto_return_delay_sec
-          );
-        }
+      onVariantChanged((evt) => {
+        appearanceRevision++;
+        applyExternalVariant(evt.humanoid_variant);
       })
     ),
     registerListener(
@@ -927,6 +917,7 @@ async function bootstrap(): Promise<void> {
     ),
     registerListener(
       onBossToggle((evt) => {
+        bossRevision++;
         const nextBossHidden = Boolean(evt.hidden);
         const { wasBossHidden, isHidden } = visibility.handleBossToggle(nextBossHidden);
         syncVisibilityAndFullscreen();
@@ -944,20 +935,50 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
-  if (isEffectivelyHidden()) {
-    updateVisibilityState(true);
+  if (inTauri) {
+    await director?.start();
+    const prior = { appearanceRevision, bossRevision, fullscreenRevision };
+    const snapshot = await overlayReady();
+    if (disposed) return;
+    if (bossRevision === prior.bossRevision) visibility.setBossHidden(snapshot.hidden);
+    if (fullscreenRevision === prior.fullscreenRevision) visibility.setFullscreenActive(snapshot.is_fullscreen);
+    if (appearanceRevision === prior.appearanceRevision) applyExternalVariant(snapshot.settings.humanoid_variant);
   }
-
-  // Start render loop before mounting initial rig so Heixiu portal transition ticks smoothly
-  scheduleNextFrame();
-
-  await formCoordinator.setSettings(
-    currentSettings.form_mode,
-    currentSettings.humanoid_variant,
-    currentSettings.auto_return_delay_sec
-  );
+  syncVisibilityAndFullscreen();
+  await formCoordinator.setVariant(currentSettings.humanoid_variant);
 }
 
-void bootstrap().catch((err) => {
-  console.error('Failed to bootstrap Project Xiaohei:', err);
+async function startWindow(): Promise<void> {
+  const root = document.getElementById('app') ?? document.body;
+  if (isTauriRuntime()) {
+    const view = new URLSearchParams(location.search).get('window');
+    if (view === 'chat') {
+      const { mountChatWindow } = await import('./ui/ChatWindow');
+      const dispose = mountChatWindow(root, {
+        getScene: getDesktopScene,
+        selectRegion: () => invoke('cmd_open_capture'),
+      });
+      window.addEventListener('pagehide', dispose, { once: true });
+      return;
+    }
+    if (view === 'capture') {
+      const { mountCaptureWindow } = await import('./ui/CaptureWindow');
+      await mountCaptureWindow(root);
+      return;
+    }
+    if (view === 'office') {
+      const { mountOfficeWindow } = await import('./ui/OfficeWindow');
+      await mountOfficeWindow(root);
+      return;
+    }
+  }
+  await bootstrap();
+}
+
+void startWindow().catch(error => {
+  console.error('Failed to bootstrap Project Xiaohei', error);
+  const root = document.getElementById('app');
+  if (root && new URLSearchParams(location.search).has('window')) {
+    root.textContent = '小黑窗口无法打开：' + String(error);
+  }
 });

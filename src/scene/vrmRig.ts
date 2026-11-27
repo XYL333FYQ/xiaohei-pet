@@ -17,11 +17,14 @@ import type {
 } from '../types/protocol';
 import { disposeObject3DTree, normalizeAndGroundObject } from './rigAdapter';
 
+import { clampPoseInput } from './boneController';
+import { sampleHumanoidMotion } from './humanoidMotion';
+
 export interface LoadVrmRigOptions {
   targetHeight?: number;
 }
 
-const DEFAULT_VRM_TARGET_HEIGHT = 0.45 * 2.2;
+const DEFAULT_VRM_TARGET_HEIGHT = 0.99;
 const MAX_FRAME_DT = 0.1;
 const MAX_SPEECH_MOUTH_WEIGHT = 0.85;
 
@@ -205,7 +208,15 @@ function parseVrmBuffer(buffer: ArrayBuffer): Promise<VRM> {
             reject(new Error('Parsed glTF does not contain a valid VRM payload'));
             return;
           }
-          resolve(vrm);
+          // Blender exports shared vertex streams across material primitives. Compact
+          // each indexed primitive so Three.js allocates smaller morph textures.
+          try {
+            VRMUtils.removeUnnecessaryVertices(vrm.scene);
+            resolve(vrm);
+          } catch (error) {
+            disposeObject3DTree(vrm.scene);
+            reject(error);
+          }
         },
         (err) => reject(err instanceof Error ? err : new Error(String(err)))
       );
@@ -335,20 +346,13 @@ function createVrmRigAdapter(
   const rightEyeRawRest = bones.rightEyeRaw?.quaternion.clone() ?? null;
 
   const restScenePos = vrm.scene.position.clone();
-  const restSceneQuat = vrm.scene.quaternion.clone();
+
 
   let currentAnim: BaseAnimType = 'idle';
-  let currentPose: ResolvedPose = {
-    head_yaw: 0,
-    head_pitch: 0,
-    head_roll: 0,
-    ears: 'neutral',
-    spine_arch: 0,
-    tail_speed: 1,
-    eye: 'normal',
-  };
+  let currentPose: ResolvedPose = clampPoseInput();
 
   let animTime = 0;
+  let animElapsed = 0;
   let tailPhase = 0;
   let blinkTimer = 0;
   let speechActive = false;
@@ -362,22 +366,16 @@ function createVrmRigAdapter(
   const tmpQuat = new THREE.Quaternion();
   const tmpDeltaQuat = new THREE.Quaternion();
 
-  const multiplyHumanoidBase = (
-    bone: THREE.Object3D | null,
-    x: number,
-    y: number,
-    z: number
-  ): void => {
-    if (!bone) {
-      return;
-    }
-    const base = humanoidBaseQuats.get(bone);
-    if (!base) {
-      return;
-    }
+  let motionAlpha = 1;
+  const rotateMotionBone: Parameters<typeof sampleHumanoidMotion>[3] = (name, x, y, z) => {
+    const bone = bones[name];
+    if (!bone) return;
+    const rest = humanoidRestQuats.get(bone)!;
+    const base = humanoidBaseQuats.get(bone)!;
     tmpEuler.set(x, y, z, 'YXZ');
-    tmpQuat.setFromEuler(tmpEuler);
-    base.multiply(tmpQuat);
+    tmpQuat.setFromEuler(tmpEuler).premultiply(rest);
+    base.slerp(tmpQuat, motionAlpha);
+    bone.quaternion.copy(base);
   };
 
   const applyHumanoidWithOffset = (
@@ -425,111 +423,17 @@ function createVrmRigAdapter(
     }
   };
 
-  const updateBasePose = (): void => {
-    vrm.scene.position.copy(restScenePos);
-    vrm.scene.quaternion.copy(restSceneQuat);
-
-    for (const bone of trackedHumanoidBones) {
-      const rest = humanoidRestQuats.get(bone);
-      const base = humanoidBaseQuats.get(bone);
-      if (rest && base) {
-        base.copy(rest);
-      }
-    }
-
-    const breathe = Math.sin(animTime * 2.1);
-    const sway = Math.sin(animTime * 1.15);
-
-    switch (currentAnim) {
-      case 'sit': {
-        vrm.scene.position.y -= targetHeight * 0.14;
-        const legSwingL = Math.sin(animTime * 2.4) * 0.05;
-        const legSwingR = Math.sin(animTime * 2.4 + Math.PI * 0.6) * 0.05;
-        multiplyHumanoidBase(bones.leftUpperLeg, 1.42, 0.04, -0.04);
-        multiplyHumanoidBase(bones.rightUpperLeg, 1.42, -0.04, 0.04);
-        multiplyHumanoidBase(bones.leftLowerLeg, -1.48 + legSwingL, 0, 0);
-        multiplyHumanoidBase(bones.rightLowerLeg, -1.48 + legSwingR, 0, 0);
-        multiplyHumanoidBase(bones.leftUpperArm, -0.18, -0.14, 1.08);
-        multiplyHumanoidBase(bones.rightUpperArm, -0.18, 0.14, -1.08);
-        multiplyHumanoidBase(bones.leftLowerArm, 0, -0.35, 0);
-        multiplyHumanoidBase(bones.rightLowerArm, 0, 0.35, 0);
-        multiplyHumanoidBase(bones.spine, 0.04, 0, 0);
-        multiplyHumanoidBase(bones.chest, breathe * 0.025, 0, 0);
-        break;
-      }
-      case 'sleep': {
-        vrm.scene.position.y -= targetHeight * 0.04;
-        multiplyHumanoidBase(bones.spine, -0.14, 0, 0);
-        multiplyHumanoidBase(bones.chest, -0.16 + breathe * 0.02, 0, 0);
-        multiplyHumanoidBase(bones.neck, -0.24, 0, 0);
-        multiplyHumanoidBase(bones.head, -0.28, 0.08, 0.12);
-        multiplyHumanoidBase(bones.leftUpperArm, -0.22, -0.35, 1.12);
-        multiplyHumanoidBase(bones.rightUpperArm, -0.22, 0.35, -1.12);
-        multiplyHumanoidBase(bones.leftLowerArm, 0, -0.78, 0);
-        multiplyHumanoidBase(bones.rightLowerArm, 0, 0.78, 0);
-        multiplyHumanoidBase(bones.leftUpperLeg, 0.18, 0, 0);
-        multiplyHumanoidBase(bones.rightUpperLeg, 0.18, 0, 0);
-        multiplyHumanoidBase(bones.leftLowerLeg, -0.25, 0, 0);
-        multiplyHumanoidBase(bones.rightLowerLeg, -0.25, 0, 0);
-        break;
-      }
-      case 'walk': {
-        // Portal teleport handles locomotion in M1; keep clean grounded upright posture.
-        vrm.scene.position.y +=
-          Math.abs(Math.sin(animTime * 4.5)) * targetHeight * 0.008;
-        multiplyHumanoidBase(bones.chest, -0.05 + breathe * 0.02, 0, 0);
-        multiplyHumanoidBase(bones.leftUpperArm, -0.1, -0.15, 1.12);
-        multiplyHumanoidBase(bones.rightUpperArm, -0.1, 0.15, -1.12);
-        multiplyHumanoidBase(bones.leftLowerArm, 0, -0.32, 0);
-        multiplyHumanoidBase(bones.rightLowerArm, 0, 0.32, 0);
-        break;
-      }
-      case 'stretch': {
-        multiplyHumanoidBase(bones.spine, 0.1, 0, 0);
-        multiplyHumanoidBase(bones.chest, 0.14, 0, 0);
-        multiplyHumanoidBase(bones.head, 0.15, 0, 0);
-        multiplyHumanoidBase(bones.leftUpperArm, 0.28, -0.18, 0.55);
-        multiplyHumanoidBase(bones.rightUpperArm, 0.28, 0.18, -0.55);
-        multiplyHumanoidBase(bones.leftLowerArm, 0, -0.25, 0);
-        multiplyHumanoidBase(bones.rightLowerArm, 0, 0.25, 0);
-        break;
-      }
-      case 'peek_edge': {
-        multiplyHumanoidBase(bones.spine, -0.08, 0, 0);
-        multiplyHumanoidBase(bones.chest, -0.08, 0, 0);
-        multiplyHumanoidBase(bones.head, -0.1, 0, 0.14);
-        multiplyHumanoidBase(bones.leftUpperArm, -0.12, -0.12, 1.05);
-        multiplyHumanoidBase(bones.rightUpperArm, -0.12, 0.12, -1.05);
-        multiplyHumanoidBase(bones.leftLowerArm, 0, -0.45, 0);
-        multiplyHumanoidBase(bones.rightLowerArm, 0, 0.45, 0);
-        break;
-      }
-      case 'idle':
-      default: {
-        multiplyHumanoidBase(bones.hips, 0, sway * 0.02, sway * 0.015);
-        multiplyHumanoidBase(bones.spine, breathe * 0.02, 0, sway * 0.01);
-        multiplyHumanoidBase(bones.chest, breathe * 0.03, 0, 0);
-        multiplyHumanoidBase(bones.neck, -breathe * 0.015, 0, 0);
-        multiplyHumanoidBase(bones.leftUpperArm, 0.04, -0.06, 1.18);
-        multiplyHumanoidBase(bones.rightUpperArm, 0.04, 0.06, -1.18);
-        multiplyHumanoidBase(bones.leftLowerArm, 0, -0.22, 0);
-        multiplyHumanoidBase(bones.rightLowerArm, 0, 0.22, 0);
-        break;
-      }
-    }
-
-    // Apply unchanged base quaternions to legs/arms/hips not touched by pose offsets
-    for (const bone of trackedHumanoidBones) {
-      const base = humanoidBaseQuats.get(bone);
-      if (base) {
-        bone.quaternion.copy(base);
-      }
-    }
+  const updateBasePose = (alpha: number): void => {
+    motionAlpha = alpha;
+    const height = sampleHumanoidMotion(currentAnim, animTime, currentPose, rotateMotionBone, animElapsed);
+    const y = restScenePos.y + targetHeight * height;
+    vrm.scene.position.y += (y - vrm.scene.position.y) * alpha;
   };
 
   const applyHumanoidPoseOffsets = (): void => {
     const yawRad = THREE.MathUtils.degToRad(currentPose.head_yaw);
-    const pitchRad = THREE.MathUtils.degToRad(currentPose.head_pitch);
+    const nodAngle = currentPose.nod * (0.5 - 0.5 * Math.cos(animTime * 4.6));
+    const pitchRad = THREE.MathUtils.degToRad(currentPose.head_pitch + nodAngle);
     const rollRad = THREE.MathUtils.degToRad(currentPose.head_roll);
 
     // VRMUtils.rotateVRM0(vrm) rotates vrm.scene by Math.PI around Y, leaving normalized bones
@@ -538,8 +442,11 @@ function createVrmRigAdapter(
     applyHumanoidWithOffset(bones.neck, -pitchRad * 0.25, yawRad * 0.25, 0);
 
     const spineOffset = currentPose.spine_arch * 0.16;
-    applyHumanoidWithOffset(bones.spine, -spineOffset, 0, 0);
-    applyHumanoidWithOffset(bones.chest, -spineOffset, 0, 0);
+    const bodyYaw = THREE.MathUtils.degToRad(currentPose.body_yaw);
+    const lean = THREE.MathUtils.degToRad(currentPose.body_lean);
+    applyHumanoidWithOffset(bones.hips, 0, bodyYaw, 0);
+    applyHumanoidWithOffset(bones.spine, -spineOffset, 0, lean * 0.65);
+    applyHumanoidWithOffset(bones.chest, -spineOffset, 0, lean * 0.35);
   };
 
   const applyExtraBoneOffsets = (): void => {
@@ -655,7 +562,7 @@ function createVrmRigAdapter(
   };
 
   // Initialize into relaxed idle posture immediately so no T-pose frame renders.
-  updateBasePose();
+  updateBasePose(1);
   applyHumanoidPoseOffsets();
   applyExpressions(0);
   vrm.update(0);
@@ -672,10 +579,11 @@ function createVrmRigAdapter(
       }
       const safeDt = Math.min(dt, MAX_FRAME_DT);
       animTime += safeDt;
+      animElapsed += safeDt;
       blinkTimer += safeDt;
       tailPhase += safeDt * (1.1 + currentPose.tail_speed * 2.5);
 
-      updateBasePose();
+      updateBasePose(1 - Math.exp(-14 * safeDt));
       applyHumanoidPoseOffsets();
       // Reset un-sprung extra bones to rest before vrm.update() so spring solvers and pose offsets never accumulate.
       for (const bone of extraBones) {
@@ -697,7 +605,7 @@ function createVrmRigAdapter(
       // Only re-snapshot sprung bones overwritten by SpringBoneManager; un-sprung bones keep their rest base.
       for (const bone of extraBones) {
         if (sprungExtraBones.has(bone)) {
-          extraBaseQuats.set(bone, bone.quaternion.clone());
+          extraBaseQuats.get(bone)!.copy(bone.quaternion);
         }
       }
       applyExtraBoneOffsets();
@@ -709,14 +617,8 @@ function createVrmRigAdapter(
       if (disposed) {
         return;
       }
+      if (currentAnim !== anim) animElapsed = 0;
       currentAnim = anim;
-      updateBasePose();
-      applyHumanoidPoseOffsets();
-      syncEyeBones(true);
-      applyExpressions(0);
-      vrm.expressionManager?.update();
-      applyExtraBoneOffsets();
-      root.updateWorldMatrix(true, true);
     },
     applyPose(pose: ResolvedPose): void {
       if (disposed) {
@@ -778,7 +680,7 @@ function createVrmRigAdapter(
  * Loads a VRM 0.x / 1.0 ArrayBuffer into a normalized, MToon-preserving PetRigAdapter
  * with safe `Blink`/`Aa` expression driving, paired `eye.L`/`eye.R` gaze tracking,
  * procedural humanoid poses, and SpringBone updates.
- * Rejects cleanly on invalid or empty VRM buffers so FormCoordinator can fall back to cat form.
+ * Rejects cleanly on invalid or empty VRM buffers so appearance switching can recover.
  */
 export async function loadVrmRig(
   buffer: ArrayBuffer,

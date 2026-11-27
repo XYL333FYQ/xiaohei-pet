@@ -1,196 +1,68 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
-  AppSettings,
-  BossToggleEvent,
-  CursorGlobalEvent,
-  FormChangedEvent,
-  FormMode,
-  HitboxRect,
-  HumanoidVariant,
-  SystemStateEvent,
+  AppSettings, BossToggleEvent, CursorGlobalEvent, HitboxRect,
+  HumanoidVariant, SystemStateEvent, VariantChangedEvent,
 } from '../types/protocol';
 
 export type { UnlistenFn };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  form_mode: 'auto',
   humanoid_variant: 'black',
-  auto_return_delay_sec: 45,
   fullscreen_mode: 'hide',
-  pet_scale: 1.0,
+  pet_scale: 1,
 };
 
-let browserSettings: AppSettings = { ...DEFAULT_APP_SETTINGS };
-let tauriSettingsHydrated = false;
-const browserFormListeners = new Set<(event: FormChangedEvent) => void>();
+let browserSettings = { ...DEFAULT_APP_SETTINGS };
 
-/**
- * Detects whether the frontend is hosted inside the Tauri v2 WebView runtime.
- */
 export function isTauriRuntime(): boolean {
-  if (typeof window === 'undefined') {
-    return false;
-  }
-  const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
-  return win.__TAURI_INTERNALS__ !== undefined && win.__TAURI_INTERNALS__ !== null;
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+    && window.__TAURI_INTERNALS__ != null;
 }
 
 export async function getSettings(): Promise<AppSettings> {
-  if (!isTauriRuntime()) {
-    return { ...browserSettings };
-  }
-  const loaded = await invoke<AppSettings>('cmd_get_settings');
-  browserSettings = { ...DEFAULT_APP_SETTINGS, ...loaded };
-  tauriSettingsHydrated = true;
-  return { ...browserSettings };
+  return isTauriRuntime() ? invoke('cmd_get_settings') : { ...browserSettings };
 }
 
-export async function saveSettings(
-  settings: Partial<AppSettings>
-): Promise<AppSettings> {
-  const inTauri = isTauriRuntime();
-  if (inTauri && !tauriSettingsHydrated) {
-    await getSettings().catch(() => undefined);
-  }
-
-  const merged: AppSettings = {
-    ...browserSettings,
-    ...settings,
-  };
-
-  if (!inTauri) {
-    browserSettings = merged;
-    console.info('[tauriBridge:browser] saveSettings', merged);
-    return { ...merged };
-  }
-
-  await invoke<void>('cmd_save_settings', { settings: merged });
+export async function saveSettings(settings: Partial<AppSettings>): Promise<AppSettings> {
+  if (isTauriRuntime()) return invoke('cmd_save_settings', { settings });
   browserSettings = { ...browserSettings, ...settings };
-  tauriSettingsHydrated = true;
   return { ...browserSettings };
 }
 
-export async function setForm(
-  formMode: FormMode,
-  humanoidVariant?: HumanoidVariant
-): Promise<AppSettings> {
-  const inTauri = isTauriRuntime();
-  if (inTauri && !tauriSettingsHydrated) {
-    await getSettings().catch(() => undefined);
-  }
+export async function setVariant(humanoid_variant: HumanoidVariant): Promise<AppSettings> {
+  if (isTauriRuntime()) return invoke('cmd_set_variant', { humanoid_variant });
+  return saveSettings({ humanoid_variant });
+}
 
-  const resolvedVariant = humanoidVariant ?? browserSettings.humanoid_variant;
+export function overlayReady(): Promise<BossToggleEvent & SystemStateEvent & {settings: AppSettings}> {
+  return invoke('cmd_overlay_ready');
+}
 
-  if (!inTauri) {
-    browserSettings = {
-      ...browserSettings,
-      form_mode: formMode,
-      humanoid_variant: resolvedVariant,
-    };
-    console.info('[tauriBridge:browser] setForm', {
-      form_mode: formMode,
-      humanoid_variant: resolvedVariant,
-    });
-    const event: FormChangedEvent = {
-      form_mode: formMode,
-      humanoid_variant: resolvedVariant,
-    };
-    for (const listener of browserFormListeners) {
-      listener(event);
-    }
-    return { ...browserSettings };
-  }
-
-  const updated = await invoke<AppSettings>('cmd_set_form', {
-    form_mode: formMode,
-    humanoid_variant: resolvedVariant,
-  });
-  browserSettings = { ...DEFAULT_APP_SETTINGS, ...updated };
-  tauriSettingsHydrated = true;
-  return { ...browserSettings };
+export async function dragWindow(x: number, y: number): Promise<void> {
+  if (isTauriRuntime()) await invoke('cmd_begin_window_drag', { x, y });
 }
 
 export async function updateHitboxes(boxes: HitboxRect[]): Promise<void> {
-  if (!isTauriRuntime()) {
-    return;
-  }
-  await invoke<void>('cmd_update_hitboxes', { boxes });
+  if (isTauriRuntime()) await invoke('cmd_update_hitboxes', { boxes });
 }
 
 export async function adjustSystemVolume(deltaSteps: number): Promise<void> {
-  const safeSteps = Number.isFinite(deltaSteps) ? Math.trunc(deltaSteps) : 0;
-  if (safeSteps === 0) {
-    return;
-  }
-  if (!isTauriRuntime()) {
-    console.info('[tauriBridge:browser] adjustSystemVolume', {
-      delta_steps: safeSteps,
-    });
-    return;
-  }
-  await invoke<void>('cmd_adjust_system_volume', { delta_steps: safeSteps });
+  if (!isTauriRuntime() || !Number.isFinite(deltaSteps) || !Math.trunc(deltaSteps)) return;
+  await invoke('cmd_adjust_system_volume', { delta_steps: Math.trunc(deltaSteps) });
 }
 
-export async function onCursorGlobal(
-  handler: (event: CursorGlobalEvent) => void
-): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) {
-    return () => {};
-  }
-  return listen<CursorGlobalEvent>('evt_cursor_global', (evt) => {
-    handler(evt.payload);
-  });
+function onEvent<T>(name: string, handler: (event: T) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return Promise.resolve(() => {});
+  return listen<T>(name, event => handler(event.payload));
 }
 
-export async function onSystemState(
-  handler: (event: SystemStateEvent) => void
-): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) {
-    return () => {};
-  }
-  return listen<SystemStateEvent>('evt_system_state', (evt) => {
-    handler(evt.payload);
-  });
-}
-
-export async function onFormChanged(
-  handler: (event: FormChangedEvent) => void
-): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) {
-    browserFormListeners.add(handler);
-    return () => {
-      browserFormListeners.delete(handler);
-    };
-  }
-  return listen<FormChangedEvent>('evt_form_changed', (evt) => {
-    browserSettings = {
-      ...browserSettings,
-      form_mode: evt.payload.form_mode,
-      humanoid_variant: evt.payload.humanoid_variant,
-    };
-    handler(evt.payload);
-  });
-}
-
-export async function onOpenSettings(
-  handler: () => void
-): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) {
-    return () => {};
-  }
-  return listen<void>('evt_open_settings', () => {
-    handler();
-  });
-}
-
-export async function onBossToggle(
-  handler: (event: BossToggleEvent) => void
-): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) {
-    return () => {};
-  }
-  return listen<BossToggleEvent>('evt_boss_toggle', (evt) => {
-    handler(evt.payload);
-  });
-}
+export const onCursorGlobal = (handler: (event: CursorGlobalEvent) => void) =>
+  onEvent('evt_cursor_global', handler);
+export const onSystemState = (handler: (event: SystemStateEvent) => void) =>
+  onEvent('evt_system_state', handler);
+export const onVariantChanged = (handler: (event: VariantChangedEvent) => void) =>
+  onEvent('evt_variant_changed', handler);
+export const onOpenSettings = (handler: () => void) => onEvent('evt_open_settings', handler);
+export const onBossToggle = (handler: (event: BossToggleEvent) => void) =>
+  onEvent('evt_boss_toggle', handler);

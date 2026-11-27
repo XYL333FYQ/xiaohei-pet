@@ -9,6 +9,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "prepare:crush": "node scripts/prepare-crush.mjs",
+    "build:desktop": "node scripts/prepare-crush.mjs && tauri build --config src-tauri/tauri.office.conf.json",
     "optimize:models": "node scripts/optimize-models.mjs"
   },
   "dependencies": {

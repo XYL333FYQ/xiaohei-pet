@@ -14,7 +14,7 @@ function createMockAdapter(): {
 } {
   const applyPose = vi.fn<(pose: ResolvedPose) => void>();
   const adapter: PetRigAdapter = {
-    kind: 'cat',
+    kind: 'humanoid',
     root: new THREE.Group(),
     update: vi.fn(),
     setBaseAnim: vi.fn(),
@@ -35,6 +35,9 @@ describe('POSE_LIMITS & clampPoseInput', () => {
       head_roll: [-30, 30],
       spine_arch: [-1.0, 1.0],
       tail_speed: [0.0, 3.0],
+      body_yaw: [-65, 65],
+      body_lean: [-18, 18],
+      nod: [0, 20],
     });
   });
 
@@ -51,6 +54,11 @@ describe('POSE_LIMITS & clampPoseInput', () => {
       head_yaw: 45,
       head_pitch: -30,
       head_roll: 30,
+      left_arm: 'relaxed',
+      right_arm: 'relaxed',
+      body_yaw: 0,
+      body_lean: 0,
+      nod: 0,
       ears: 'neutral',
       spine_arch: 1.0,
       tail_speed: 0,
@@ -68,6 +76,11 @@ describe('POSE_LIMITS & clampPoseInput', () => {
         eye: 'star',
       })
     ).toEqual({
+      left_arm: 'relaxed',
+      right_arm: 'relaxed',
+      body_yaw: 0,
+      body_lean: 0,
+      nod: 0,
       head_yaw: -45,
       head_pitch: 35,
       head_roll: -30,
@@ -78,11 +91,33 @@ describe('POSE_LIMITS & clampPoseInput', () => {
     });
   });
 
+  it('validates arm presets and limits body controls before damping', () => {
+    const { adapter, applyPose } = createMockAdapter();
+    const controller = new BoneController();
+    controller.setTargetPose({ left_arm: 'wave', right_arm: 'unknown' as never, body_yaw: -1000, body_lean: 90, nod: 60 });
+    controller.update(1 / 60, adapter);
+    const first = applyPose.mock.lastCall![0];
+    expect(first.left_arm).toBe('wave');
+    expect(first.right_arm).toBe('relaxed');
+    expect(first.body_yaw).toBeLessThan(0);
+    expect(first.body_yaw).toBeGreaterThan(-30);
+    for (let i = 0; i < 120; i++) controller.update(1 / 60, adapter);
+    const settled = applyPose.mock.lastCall![0];
+    expect(settled.body_yaw).toBeCloseTo(-65);
+    expect(settled.body_lean).toBeCloseTo(18);
+    expect(settled.nod).toBeCloseTo(20);
+  });
+
   it('handles undefined, NaN, and Infinity safely with defaults', () => {
     expect(clampPoseInput(undefined)).toEqual({
       head_yaw: 0,
       head_pitch: 0,
       head_roll: 0,
+      left_arm: 'relaxed',
+      right_arm: 'relaxed',
+      body_yaw: 0,
+      body_lean: 0,
+      nod: 0,
       ears: 'neutral',
       spine_arch: 0,
       tail_speed: 1,
@@ -101,6 +136,11 @@ describe('POSE_LIMITS & clampPoseInput', () => {
       head_yaw: 0,
       head_pitch: 0,
       head_roll: 0,
+      left_arm: 'relaxed',
+      right_arm: 'relaxed',
+      body_yaw: 0,
+      body_lean: 0,
+      nod: 0,
       ears: 'neutral',
       spine_arch: 0,
       tail_speed: 1,

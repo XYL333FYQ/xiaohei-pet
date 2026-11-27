@@ -1,6 +1,6 @@
 import type {
   AppSettings,
-  FormMode,
+  BaseAnimType,
   FullscreenMode,
   HitboxRect,
   HumanoidVariant,
@@ -20,9 +20,10 @@ export interface EffectiveHiddenState {
 export interface SettingsModalOptions {
   container?: HTMLElement;
   initialSettings: AppSettings;
-  initialRedDotActive?: boolean;
+  bossShortcut?: string | null;
   onSettingsChange: (next: AppSettings) => void;
-  onToggleRedDot?: (nextActive: boolean) => void;
+  onPlayAnimation?: (anim: BaseAnimType) => void;
+  launchActions?: ReadonlyArray<{ label: string; run: () => Promise<unknown> }>;
   onOpenChange?: (isOpen: boolean) => void;
   onHitboxChange?: () => void;
 }
@@ -32,21 +33,9 @@ interface OptionDescriptor<T extends string | number> {
   label: string;
 }
 
-const FORM_MODE_OPTIONS: readonly OptionDescriptor<AppSettings['form_mode']>[] = [
-  { value: 'auto', label: '智能联动' },
-  { value: 'cat_only', label: '仅猫形态' },
-  { value: 'humanoid_only', label: '仅长大小黑' },
-];
-
 const VARIANT_OPTIONS: readonly OptionDescriptor<AppSettings['humanoid_variant']>[] = [
   { value: 'black', label: '黑发小黑' },
   { value: 'white', label: '白发小黑' },
-];
-
-const RETURN_DELAY_OPTIONS: readonly OptionDescriptor<number>[] = [
-  { value: 15, label: '15s' },
-  { value: 45, label: '45s' },
-  { value: 120, label: '120s' },
 ];
 
 const FULLSCREEN_MODE_OPTIONS: readonly OptionDescriptor<FullscreenMode>[] = [
@@ -218,307 +207,107 @@ export class DesktopVisibilityController {
 }
 
 export interface SettingsSyncMeta {
-  formOrDelayChanged: boolean;
+  variantChanged: boolean;
   fullscreenChanged: boolean;
   scaleChanged: boolean;
   isRollback: boolean;
 }
 
-export interface SettingsSyncCoordinatorOptions {
+interface SettingsSyncCoordinatorOptions {
   initialSettings: AppSettings;
-  setForm: (mode: FormMode, variant: HumanoidVariant) => Promise<AppSettings>;
+  setVariant: (variant: HumanoidVariant) => Promise<AppSettings>;
   saveSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   getSettings: () => Promise<AppSettings>;
   onApplyRuntime: (settings: AppSettings, meta: SettingsSyncMeta) => void;
   debounceMs?: number;
 }
 
-/**
- * Coordinates optimistic settings updates with debounced scale writes and full state rollback
- * across modal UI, FormCoordinator, visibility, and scale if backend persistence rejects.
- */
-export class SettingsSyncCoordinator {
-  private readonly setFormFn: SettingsSyncCoordinatorOptions['setForm'];
-  private readonly saveSettingsFn: SettingsSyncCoordinatorOptions['saveSettings'];
-  private readonly getSettingsFn: SettingsSyncCoordinatorOptions['getSettings'];
-  private readonly onApplyRuntime: SettingsSyncCoordinatorOptions['onApplyRuntime'];
-  private readonly debounceMs: number;
+function changes(prev: AppSettings, next: AppSettings, isRollback: boolean): SettingsSyncMeta {
+  return {
+    variantChanged: prev.humanoid_variant !== next.humanoid_variant,
+    fullscreenChanged: prev.fullscreen_mode !== next.fullscreen_mode,
+    scaleChanged: prev.pet_scale !== next.pet_scale,
+    isRollback,
+  };
+}
 
-  private currentSettings: AppSettings;
-  private lastPersisted: AppSettings;
-  private formSeq = 0;
-  private settingsSeq = 0;
-  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingScalePatch: { patch: Partial<AppSettings>; seq: number } | null = null;
-  private pendingScaleDirty = false;
+/** Serialize local writes. A failed field can roll back only its own latest edit. */
+export class SettingsSyncCoordinator {
+  private current: AppSettings;
+  private persisted: AppSettings;
+  private revisions = { humanoid_variant: 0, fullscreen_mode: 0, pet_scale: 0 };
+  private queue: Promise<void> = Promise.resolve();
+  private scaleTimer?: ReturnType<typeof setTimeout>;
   private disposed = false;
 
-  constructor(options: SettingsSyncCoordinatorOptions) {
-    this.currentSettings = { ...options.initialSettings };
-    this.lastPersisted = { ...options.initialSettings };
-    this.setFormFn = options.setForm;
-    this.saveSettingsFn = options.saveSettings;
-    this.getSettingsFn = options.getSettings;
-    this.onApplyRuntime = options.onApplyRuntime;
-    this.debounceMs = options.debounceMs ?? 120;
+  constructor(private readonly options: SettingsSyncCoordinatorOptions) {
+    this.current = { ...options.initialSettings };
+    this.persisted = { ...options.initialSettings };
   }
 
   getCurrentSettings(): AppSettings {
-    return { ...this.currentSettings };
+    return { ...this.current };
   }
 
-  private clearPendingTimer(): void {
-    if (this.debounceTimer !== null) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
-  }
-
-  private async rollback(
-    scopes: { formSeq?: number; settingsSeq?: number },
-    err: unknown
-  ): Promise<void> {
-    console.error('Failed to persist settings, rolling back:', err);
-    if (this.disposed) {
-      return;
-    }
-    const formStillCurrent =
-      scopes.formSeq !== undefined && scopes.formSeq === this.formSeq;
-    const settingsStillCurrent =
-      scopes.settingsSeq !== undefined && scopes.settingsSeq === this.settingsSeq;
-    if (!formStillCurrent && !settingsStillCurrent) {
-      return;
-    }
-
-    const restored = await this.getSettingsFn().catch(() => ({ ...this.lastPersisted }));
-    if (this.disposed) {
-      return;
-    }
-
-    const canRollbackForm =
-      scopes.formSeq !== undefined && scopes.formSeq === this.formSeq;
-    const canRollbackSettings =
-      scopes.settingsSeq !== undefined && scopes.settingsSeq === this.settingsSeq;
-    if (!canRollbackForm && !canRollbackSettings) {
-      return;
-    }
-
-    const prev = this.currentSettings;
-    const nextCurrent: AppSettings = { ...this.currentSettings };
-    const nextPersisted: AppSettings = { ...this.lastPersisted };
-
-    if (canRollbackForm) {
-      nextCurrent.form_mode = restored.form_mode;
-      nextCurrent.humanoid_variant = restored.humanoid_variant;
-      nextPersisted.form_mode = restored.form_mode;
-      nextPersisted.humanoid_variant = restored.humanoid_variant;
-    }
-
-    if (canRollbackSettings) {
-      nextCurrent.auto_return_delay_sec = restored.auto_return_delay_sec;
-      nextCurrent.fullscreen_mode = restored.fullscreen_mode;
-      nextCurrent.pet_scale = restored.pet_scale;
-      nextPersisted.auto_return_delay_sec = restored.auto_return_delay_sec;
-      nextPersisted.fullscreen_mode = restored.fullscreen_mode;
-      nextPersisted.pet_scale = restored.pet_scale;
-      this.pendingScaleDirty = false;
-    }
-
-    this.currentSettings = nextCurrent;
-    this.lastPersisted = nextPersisted;
-
-    this.onApplyRuntime(
-      { ...this.currentSettings },
-      {
-        formOrDelayChanged:
-          prev.form_mode !== this.currentSettings.form_mode ||
-          prev.humanoid_variant !== this.currentSettings.humanoid_variant ||
-          prev.auto_return_delay_sec !== this.currentSettings.auto_return_delay_sec,
-        fullscreenChanged: prev.fullscreen_mode !== this.currentSettings.fullscreen_mode,
-        scaleChanged: Math.abs(prev.pet_scale - this.currentSettings.pet_scale) > 1e-4,
-        isRollback: true,
+  private enqueue<K extends keyof AppSettings>(key: K): void {
+    const value = this.current[key];
+    const revision = ++this.revisions[key];
+    this.queue = this.queue.then(async () => {
+      if (revision !== this.revisions[key]) return;
+      try {
+        const saved = key === 'humanoid_variant'
+          ? await this.options.setVariant(value as HumanoidVariant)
+          : await this.options.saveSettings({ [key]: value });
+        if (revision === this.revisions[key]) this.persisted[key] = saved[key];
+      } catch (error) {
+        if (this.disposed || revision !== this.revisions[key]) return;
+        console.error('Failed to persist settings', error);
+        const restored = await this.options.getSettings().catch(() => this.persisted);
+        if (this.disposed || revision !== this.revisions[key]) return;
+        const before = this.current;
+        this.persisted[key] = restored[key];
+        this.current = { ...before, [key]: restored[key] };
+        this.options.onApplyRuntime({ ...this.current }, changes(before, this.current, true));
       }
-    );
-  }
-
-  private async persistImmediate(
-    next: AppSettings,
-    seqs: { formSeq?: number; settingsSeq?: number },
-    flags: {
-      formChanged: boolean;
-      needsSettingsSave: boolean;
-    }
-  ): Promise<void> {
-    try {
-      if (flags.formChanged) {
-        const formSnapshot = await this.setFormFn(
-          next.form_mode,
-          next.humanoid_variant
-        );
-        if (
-          formSnapshot &&
-          !this.disposed &&
-          seqs.formSeq !== undefined &&
-          seqs.formSeq === this.formSeq
-        ) {
-          this.lastPersisted = {
-            ...this.lastPersisted,
-            form_mode: formSnapshot.form_mode,
-            humanoid_variant: formSnapshot.humanoid_variant,
-          };
-        }
-      }
-      if (flags.needsSettingsSave) {
-        const savedSnapshot = await this.saveSettingsFn({
-          auto_return_delay_sec: next.auto_return_delay_sec,
-          fullscreen_mode: next.fullscreen_mode,
-          pet_scale: next.pet_scale,
-        });
-        if (
-          savedSnapshot &&
-          !this.disposed &&
-          seqs.settingsSeq !== undefined &&
-          seqs.settingsSeq === this.settingsSeq
-        ) {
-          this.lastPersisted = {
-            ...this.lastPersisted,
-            auto_return_delay_sec: savedSnapshot.auto_return_delay_sec,
-            fullscreen_mode: savedSnapshot.fullscreen_mode,
-            pet_scale: savedSnapshot.pet_scale,
-          };
-          this.pendingScaleDirty = false;
-        }
-      }
-    } catch (err) {
-      await this.rollback(seqs, err);
-    }
+    });
   }
 
   applyChange(next: AppSettings): void {
-    if (this.disposed) {
-      return;
+    if (this.disposed) return;
+    const meta = changes(this.current, next, false);
+    if (!meta.variantChanged && !meta.fullscreenChanged && !meta.scaleChanged) return;
+    this.current = { ...next };
+    this.options.onApplyRuntime({ ...this.current }, meta);
+
+    if (meta.scaleChanged) {
+      ++this.revisions.pet_scale;
+      clearTimeout(this.scaleTimer);
+      this.scaleTimer = setTimeout(() => this.flushPendingSave(), this.options.debounceMs ?? 120);
     }
-
-    const prev = this.currentSettings;
-    const formChanged =
-      prev.form_mode !== next.form_mode ||
-      prev.humanoid_variant !== next.humanoid_variant;
-    const delayChanged = prev.auto_return_delay_sec !== next.auto_return_delay_sec;
-    const fullscreenChanged = prev.fullscreen_mode !== next.fullscreen_mode;
-    const scaleChanged = Math.abs(prev.pet_scale - next.pet_scale) > 1e-4;
-
-    if (!formChanged && !delayChanged && !fullscreenChanged && !scaleChanged) {
-      return;
-    }
-
-    this.currentSettings = { ...next };
-
-    this.onApplyRuntime(
-      { ...this.currentSettings },
-      {
-        formOrDelayChanged: formChanged || delayChanged,
-        fullscreenChanged,
-        scaleChanged,
-        isRollback: false,
-      }
-    );
-
-    if (formChanged || delayChanged || fullscreenChanged) {
-      const hasUnpersistedScale =
-        this.pendingScaleDirty ||
-        this.pendingScalePatch !== null ||
-        Math.abs(next.pet_scale - this.lastPersisted.pet_scale) > 1e-4;
-      const needsSettingsSave =
-        delayChanged || fullscreenChanged || hasUnpersistedScale;
-
-      this.clearPendingTimer();
-      this.pendingScalePatch = null;
-
-      const seqs: { formSeq?: number; settingsSeq?: number } = {};
-      if (formChanged) {
-        seqs.formSeq = ++this.formSeq;
-      }
-      if (needsSettingsSave) {
-        seqs.settingsSeq = ++this.settingsSeq;
-      }
-
-      void this.persistImmediate({ ...this.currentSettings }, seqs, {
-        formChanged,
-        needsSettingsSave,
-      });
-      return;
-    }
-
-    const seq = ++this.settingsSeq;
-    this.pendingScaleDirty = true;
-    this.pendingScalePatch = {
-      patch: { pet_scale: next.pet_scale },
-      seq,
-    };
-    this.clearPendingTimer();
-    this.debounceTimer = setTimeout(() => {
-      this.flushPendingSave();
-    }, this.debounceMs);
+    if (meta.variantChanged) this.enqueue('humanoid_variant');
+    if (meta.fullscreenChanged) this.enqueue('fullscreen_mode');
+    if (meta.variantChanged || meta.fullscreenChanged) this.flushPendingSave();
   }
 
   flushPendingSave(): void {
-    this.clearPendingTimer();
-    if (this.disposed || !this.pendingScalePatch) {
-      return;
-    }
-    const { patch, seq } = this.pendingScalePatch;
-    this.pendingScalePatch = null;
-    void this.saveSettingsFn(patch)
-      .then((saved) => {
-        if (!this.disposed && seq === this.settingsSeq) {
-          this.lastPersisted = {
-            ...this.lastPersisted,
-            auto_return_delay_sec: saved.auto_return_delay_sec,
-            fullscreen_mode: saved.fullscreen_mode,
-            pet_scale: saved.pet_scale,
-          };
-          this.pendingScaleDirty = false;
-        }
-      })
-      .catch((err) => {
-        void this.rollback({ settingsSeq: seq }, err);
-      });
+    if (this.scaleTimer === undefined) return;
+    clearTimeout(this.scaleTimer);
+    this.scaleTimer = undefined;
+    this.enqueue('pet_scale');
   }
 
-  applyExternalFormChange(
-    formMode: FormMode,
-    humanoidVariant: HumanoidVariant
-  ): boolean {
-    if (this.disposed) {
-      return false;
-    }
-    this.lastPersisted = {
-      ...this.lastPersisted,
-      form_mode: formMode,
-      humanoid_variant: humanoidVariant,
-    };
-    const changed =
-      this.currentSettings.form_mode !== formMode ||
-      this.currentSettings.humanoid_variant !== humanoidVariant;
-    if (changed) {
-      this.formSeq += 1;
-      this.currentSettings = {
-        ...this.currentSettings,
-        form_mode: formMode,
-        humanoid_variant: humanoidVariant,
-      };
-    }
+  applyExternalVariantChange(variant: HumanoidVariant): boolean {
+    if (this.disposed) return false;
+    ++this.revisions.humanoid_variant;
+    this.persisted.humanoid_variant = variant;
+    const changed = this.current.humanoid_variant !== variant;
+    this.current.humanoid_variant = variant;
     return changed;
   }
 
   dispose(): void {
-    if (this.disposed) {
-      return;
-    }
+    this.flushPendingSave();
     this.disposed = true;
-    this.clearPendingTimer();
-    this.pendingScalePatch = null;
-    this.pendingScaleDirty = false;
   }
 }
 
@@ -554,7 +343,6 @@ export class SettingsModal {
   private readonly root: HTMLDivElement;
   private readonly ac = new AbortController();
   private readonly onSettingsChange: (next: AppSettings) => void;
-  private readonly onToggleRedDot?: (nextActive: boolean) => void;
   private readonly onOpenChange?: (isOpen: boolean) => void;
   private readonly onHitboxChange?: () => void;
 
@@ -565,19 +353,15 @@ export class SettingsModal {
   }> = [];
   private readonly scaleInput: HTMLInputElement;
   private readonly scaleValueEl: HTMLSpanElement;
-  private readonly redDotBtn: HTMLButtonElement;
 
   private resizeObserver: ResizeObserver | null = null;
   private settings: AppSettings;
-  private redDotActive: boolean;
   private opened = false;
   private disposed = false;
 
   constructor(options: SettingsModalOptions) {
     this.settings = { ...options.initialSettings };
-    this.redDotActive = Boolean(options.initialRedDotActive);
     this.onSettingsChange = options.onSettingsChange;
-    this.onToggleRedDot = options.onToggleRedDot;
     this.onOpenChange = options.onOpenChange;
     this.onHitboxChange = options.onHitboxChange;
 
@@ -590,8 +374,8 @@ export class SettingsModal {
     this.root.setAttribute('aria-label', '小黑设置');
     this.root.style.cssText = [
       'position: fixed',
-      'right: 24px',
-      'bottom: 72px',
+      'right: 12px',
+      'bottom: 12px',
       'width: 320px',
       'max-width: calc(100vw - 24px)',
       'max-height: calc(100vh - 24px)',
@@ -626,7 +410,9 @@ export class SettingsModal {
     titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#ffffff;';
 
     const bossBadge = document.createElement('span');
-    bossBadge.textContent = 'Alt+H';
+    const bossShortcut = options.bossShortcut === undefined ? 'Alt+H' : options.bossShortcut;
+    bossBadge.textContent = bossShortcut ?? '';
+    bossBadge.hidden = !bossShortcut;
     bossBadge.style.cssText =
       'font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(140,245,216,0.14);color:#8cf5d8;border:1px solid rgba(140,245,216,0.28);';
 
@@ -662,31 +448,13 @@ export class SettingsModal {
     header.append(titleWrap, closeBtn);
     this.root.appendChild(header);
 
-    // Segmented sections
-    this.root.appendChild(
-      this.createOptionSection('形态模式', 'form_mode', FORM_MODE_OPTIONS, (val) => {
-        this.commitSettingChange({ form_mode: val });
-      })
-    );
-
     this.root.appendChild(
       this.createOptionSection(
-        '长大小黑发色',
+        '发色',
         'humanoid_variant',
         VARIANT_OPTIONS,
         (val) => {
           this.commitSettingChange({ humanoid_variant: val });
-        }
-      )
-    );
-
-    this.root.appendChild(
-      this.createOptionSection(
-        '自动回变猫冷却',
-        'auto_return_delay_sec',
-        RETURN_DELAY_OPTIONS,
-        (val) => {
-          this.commitSettingChange({ auto_return_delay_sec: val });
         }
       )
     );
@@ -744,35 +512,58 @@ export class SettingsModal {
     quickSection.style.cssText =
       'display:flex;flex-direction:column;gap:8px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.08);';
 
-    this.redDotBtn = document.createElement('button');
-    this.redDotBtn.type = 'button';
-    this.redDotBtn.setAttribute('data-action', 'toggle-red-dot');
-    this.redDotBtn.style.cssText = [
-      'width: 100%',
-      'padding: 7px 10px',
-      'border-radius: 9px',
-      'border: 1px solid rgba(255,255,255,0.14)',
-      'cursor: pointer',
-      'font: inherit',
-      'transition: background 120ms ease, border-color 120ms ease',
-    ].join(';');
-    this.redDotBtn.addEventListener(
-      'click',
-      () => {
-        if (this.disposed) {
-          return;
-        }
-        this.onToggleRedDot?.(!this.redDotActive);
-      },
-      { signal: this.ac.signal }
-    );
+    if (options.onPlayAnimation) {
+      quickSection.appendChild(createSectionTitle('动作'));
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;';
+      const motions: readonly OptionDescriptor<BaseAnimType>[] = [
+        { value: 'idle', label: '站立' }, { value: 'walk', label: '踱步' },
+        { value: 'sit', label: '坐下' }, { value: 'stretch', label: '伸懒腰' },
+        { value: 'sleep', label: '小憩' },
+      ];
+      for (const { value, label } of motions) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.dataset.animation = value;
+        button.style.cssText = 'flex:1;padding:5px 3px;border-radius:6px;border:1px solid #485461;background:#232834;color:#eef3fb;cursor:pointer;';
+        button.addEventListener('click', () => {
+          this.close();
+          options.onPlayAnimation?.(value);
+        }, { signal: this.ac.signal });
+        actions.appendChild(button);
+      }
+      quickSection.appendChild(actions);
+    }
+
+    if (options.launchActions?.length) {
+      const shortcuts = document.createElement('div');
+      shortcuts.style.cssText = 'display:flex;gap:6px;';
+      const status = document.createElement('small');
+      status.setAttribute('role', 'status');
+      for (const action of options.launchActions) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = action.label;
+        button.style.cssText = 'flex:1;padding:6px;border-radius:7px;border:1px solid #485461;background:#232834;color:#eef3fb;cursor:pointer;';
+        button.addEventListener('click', () => {
+          this.close();
+          void action.run().catch(error => {
+            status.textContent = String(error);
+            this.open();
+          });
+        }, { signal: this.ac.signal });
+        shortcuts.append(button);
+      }
+      quickSection.append(shortcuts, status);
+    }
 
     const hintEl = document.createElement('div');
     hintEl.textContent =
-      '快捷键：Alt+H 老板键隐身/恢复 · 右键小黑打开设置 · 滚轮调音量';
+      '轻点挥手 · 右键设置 · 滚轮调音量' + (bossShortcut ? ' · ' + bossShortcut + ' 隐藏或恢复' : '');
     hintEl.style.cssText = 'font-size:11px;line-height:1.45;color:#8e9ab0;';
 
-    quickSection.append(this.redDotBtn, hintEl);
+    quickSection.append(hintEl);
     this.root.appendChild(quickSection);
 
     // Prevent pointer/wheel/contextmenu events inside modal from triggering stage drag/volume/browser menu
@@ -905,13 +696,6 @@ export class SettingsModal {
     this.scaleInput.value = String(clampSliderScale(scaleVal));
     this.scaleValueEl.textContent = `${scaleVal.toFixed(2)}x`;
 
-    this.redDotBtn.setAttribute('aria-pressed', this.redDotActive ? 'true' : 'false');
-    this.redDotBtn.textContent = this.redDotActive ? '红点逗猫: 开' : '红点逗猫: 关';
-    this.redDotBtn.style.background = this.redDotActive ? '#a83636' : '#232834';
-    this.redDotBtn.style.borderColor = this.redDotActive
-      ? '#ff8585'
-      : 'rgba(255, 255, 255, 0.14)';
-    this.redDotBtn.style.color = this.redDotActive ? '#ffffff' : '#d5dce8';
   }
 
   open(): void {
@@ -955,14 +739,6 @@ export class SettingsModal {
       return;
     }
     this.settings = { ...next };
-    this.syncControls();
-  }
-
-  setRedDotActive(active: boolean): void {
-    if (this.disposed) {
-      return;
-    }
-    this.redDotActive = Boolean(active);
     this.syncControls();
   }
 

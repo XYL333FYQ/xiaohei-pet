@@ -8,8 +8,7 @@ const GLB_VERSION = 2;
 const CHUNK_JSON = 0x4e4f534a;
 const CHUNK_BIN = 0x004e4942;
 
-const CAT_MAX_TEX_DIM = 512;
-const VRM_MAX_TEX_DIM = 1024;
+const VRM_MAX_TEX_DIM = 512;
 
 function align4(n) {
   return (n + 3) & ~3;
@@ -243,7 +242,7 @@ function getImageSlice(json, bin, imageIndex) {
   return bin.subarray(start, start + bv.byteLength);
 }
 
-async function compressPng(inputBytes, maxDimension, preserveMaskAlpha = true) {
+async function compressPng(inputBytes, maxDimension) {
   const meta = await sharp(inputBytes).metadata();
   const pipeline = sharp(inputBytes).resize(maxDimension, maxDimension, {
     fit: 'inside',
@@ -255,7 +254,7 @@ async function compressPng(inputBytes, maxDimension, preserveMaskAlpha = true) {
     .png({ compressionLevel: 9, palette: true, effort: 10 })
     .toBuffer();
 
-  if (preserveMaskAlpha && meta.hasAlpha) {
+  if (meta.hasAlpha) {
     // Verify palette quantization did not strip alpha when the source actually used transparency
     const origRaw = await sharp(inputBytes).ensureAlpha().raw().toBuffer();
     let hadTransparency = false;
@@ -278,77 +277,8 @@ async function compressPng(inputBytes, maxDimension, preserveMaskAlpha = true) {
 }
 
 /**
- * Optimizes the cat GLB: keeps skeleton and Walking animation intact, strips redundant
- * PBR normal/metallicRoughness material references and replaces them with 1x1 PNGs,
- * and scales base-color textures down to <= 512px palette PNG.
- */
-export async function optimizeCatGlb(buffer) {
-  const { json, bin } = parseGlb(buffer);
-  const nextJson = structuredClone(json);
-  const replacedImages = new Map();
-
-  const baseColorImages = new Set();
-  const redundantImages = new Set();
-
-  for (const mat of nextJson.materials ?? []) {
-    const baseTexIdx = mat.pbrMetallicRoughness?.baseColorTexture?.index;
-    if (baseTexIdx !== undefined && nextJson.textures?.[baseTexIdx]?.source !== undefined) {
-      baseColorImages.add(nextJson.textures[baseTexIdx].source);
-    }
-
-    const mrTexIdx = mat.pbrMetallicRoughness?.metallicRoughnessTexture?.index;
-    if (mrTexIdx !== undefined && nextJson.textures?.[mrTexIdx]?.source !== undefined) {
-      redundantImages.add(nextJson.textures[mrTexIdx].source);
-    }
-    if (mat.pbrMetallicRoughness?.metallicRoughnessTexture) {
-      delete mat.pbrMetallicRoughness.metallicRoughnessTexture;
-    }
-
-    const normTexIdx = mat.normalTexture?.index;
-    if (normTexIdx !== undefined && nextJson.textures?.[normTexIdx]?.source !== undefined) {
-      redundantImages.add(nextJson.textures[normTexIdx].source);
-    }
-    if (mat.normalTexture) {
-      delete mat.normalTexture;
-    }
-  }
-
-  const placeholderPng = new Uint8Array(
-    await sharp({
-      create: { width: 1, height: 1, channels: 3, background: { r: 128, g: 128, b: 255 } },
-    })
-      .png({ compressionLevel: 9 })
-      .toBuffer()
-  );
-
-  for (let i = 0; i < (nextJson.images?.length ?? 0); i++) {
-    const img = nextJson.images[i];
-    if (img.bufferView === undefined) continue;
-
-    const nameLower = (img.name ?? '').toLowerCase();
-    const isRedundant =
-      !baseColorImages.has(i) &&
-      (redundantImages.has(i) ||
-        nameLower.includes('normal') ||
-        nameLower.includes('metallic') ||
-        nameLower.includes('roughness'));
-
-    if (isRedundant) {
-      replacedImages.set(i, { data: placeholderPng, mimeType: 'image/png' });
-      continue;
-    }
-
-    const slice = getImageSlice(nextJson, bin, i);
-    const compressed = await compressPng(slice, CAT_MAX_TEX_DIM, true);
-    replacedImages.set(i, { data: compressed, mimeType: 'image/png' });
-  }
-
-  return rebuildGlb(nextJson, bin, replacedImages);
-}
-
-/**
- * Optimizes a VRM 0.x file by downscaling PNG textures larger than 1024px to max 1024px
- * while preserving RGBA alpha masks, mimeType='image/png', geometry, skins, morphTargets,
+ * Optimizes a VRM 0.x file by downscaling embedded PNG/JPEG textures to at most 512px
+ * while preserving alpha masks, image formats, geometry, skins, morph targets,
  * and extensions.VRM intact.
  */
 export async function optimizeVrmGlb(buffer) {
@@ -357,15 +287,17 @@ export async function optimizeVrmGlb(buffer) {
 
   for (let i = 0; i < (json.images?.length ?? 0); i++) {
     const img = json.images[i];
-    if (img.bufferView === undefined || img.mimeType !== 'image/png') {
+    if (img.bufferView === undefined || !['image/png', 'image/jpeg'].includes(img.mimeType)) {
       continue;
     }
 
     const slice = getImageSlice(json, bin, i);
     const meta = await sharp(slice).metadata();
     if ((meta.width ?? 0) > VRM_MAX_TEX_DIM || (meta.height ?? 0) > VRM_MAX_TEX_DIM) {
-      const compressed = await compressPng(slice, VRM_MAX_TEX_DIM, true);
-      replacedImages.set(i, { data: compressed, mimeType: 'image/png' });
+      const compressed = img.mimeType === 'image/png'
+        ? await compressPng(slice, VRM_MAX_TEX_DIM)
+        : await sharp(slice).resize(VRM_MAX_TEX_DIM, VRM_MAX_TEX_DIM, { fit: 'inside' }).jpeg({ quality: 88 }).toBuffer();
+      replacedImages.set(i, { data: compressed, mimeType: img.mimeType });
     }
   }
 
@@ -383,12 +315,6 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
 
   const jobs = [
-    {
-      label: 'cat',
-      input: path.join(rootDir, 'assets', 'models', 'cat-glb', 'xiaohei-cat-walk-rigged-meshy.glb'),
-      output: path.join(outDir, 'xiaohei-cat.glb'),
-      optimize: optimizeCatGlb,
-    },
     {
       label: 'vrm-black',
       input: path.join(rootDir, 'assets', 'models', 'humanoid-vrm', '黑发小黑.vrm'),

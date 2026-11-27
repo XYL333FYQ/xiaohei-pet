@@ -1,4 +1,6 @@
 import type {
+  ArmGesture,
+  ArmJoint,
   EarPresetType,
   EyeStyleType,
   PetActionPayload,
@@ -12,6 +14,9 @@ export const POSE_LIMITS = {
   head_roll: [-30, 30] as const,
   spine_arch: [-1.0, 1.0] as const,
   tail_speed: [0.0, 3.0] as const,
+  body_yaw: [-65, 65] as const,
+  body_lean: [-18, 18] as const,
+  nod: [0, 20] as const,
 } as const;
 
 export type RequiredPoseTargets = ResolvedPose;
@@ -33,6 +38,22 @@ const VALID_EYE_STYLES = new Set<EyeStyleType>([
   'dizzy',
   'sleepy',
 ]);
+
+const ARM_GESTURES = new Set<ArmGesture>(['relaxed', 'wave', 'reach', 'hand_on_hip', 'salute']);
+
+export const ARM_JOINT_LIMITS = {
+  left_shoulder: [-50, 50],
+  right_shoulder: [-50, 50],
+  left_elbow: [-65, 65],
+  right_elbow: [-65, 65],
+  left_wrist: [-35, 35],
+  right_wrist: [-35, 35],
+} as const satisfies Record<ArmJoint, readonly [number, number]>;
+
+const ARM_JOINTS = Object.keys(ARM_JOINT_LIMITS) as ArmJoint[];
+function resolveArm(value?: ArmGesture): ArmGesture {
+  return value && ARM_GESTURES.has(value) ? value : 'relaxed';
+}
 
 const MAX_SPRING_DT = 0.1;
 const MAX_SPRING_SUBSTEP = 1 / 60;
@@ -61,15 +82,32 @@ export function clampPoseInput(
       ? pose.eye
       : 'normal';
 
-  return {
+  const result: RequiredPoseTargets = {
     head_yaw: clampFinite(pose?.head_yaw, POSE_LIMITS.head_yaw, 0),
     head_pitch: clampFinite(pose?.head_pitch, POSE_LIMITS.head_pitch, 0),
     head_roll: clampFinite(pose?.head_roll, POSE_LIMITS.head_roll, 0),
     ears,
+    left_arm: resolveArm(pose?.left_arm),
+    right_arm: resolveArm(pose?.right_arm),
+    body_yaw: clampFinite(pose?.body_yaw, POSE_LIMITS.body_yaw, 0),
+    body_lean: clampFinite(pose?.body_lean, POSE_LIMITS.body_lean, 0),
+    nod: clampFinite(pose?.nod, POSE_LIMITS.nod, 0),
     spine_arch: clampFinite(pose?.spine_arch, POSE_LIMITS.spine_arch, 0),
     tail_speed: clampFinite(pose?.tail_speed, POSE_LIMITS.tail_speed, 1),
     eye,
   };
+  for (const joint of ARM_JOINTS) {
+    const rotation = pose?.[joint];
+    if (rotation && typeof rotation === 'object') {
+      const limits = ARM_JOINT_LIMITS[joint];
+      result[joint] = {
+        pitch: clampFinite(rotation.pitch, limits, 0),
+        yaw: clampFinite(rotation.yaw, limits, 0),
+        roll: clampFinite(rotation.roll, limits, 0),
+      };
+    }
+  }
+  return result;
 }
 
 /**
@@ -121,15 +159,22 @@ export class SpringScalar {
  * Smoothly interpolates clamped pose targets via SpringScalar and drives PetRigAdapter.applyPose.
  */
 export class BoneController {
-  private readonly headYaw = new SpringScalar();
-  private readonly headPitch = new SpringScalar();
-  private readonly headRoll = new SpringScalar();
-  private readonly spineArch = new SpringScalar();
-  private readonly tailSpeed = new SpringScalar();
-  private targets: RequiredPoseTargets = clampPoseInput(undefined);
+  private readonly springs = {
+    head_yaw: new SpringScalar(),
+    head_pitch: new SpringScalar(),
+    head_roll: new SpringScalar(),
+    spine_arch: new SpringScalar(),
+    tail_speed: new SpringScalar(),
+    body_yaw: new SpringScalar(),
+    body_lean: new SpringScalar(),
+    nod: new SpringScalar(),
+  };
+
+  private targets = clampPoseInput();
+  private readonly numericKeys = Object.keys(POSE_LIMITS) as (keyof typeof POSE_LIMITS)[];
 
   constructor() {
-    this.tailSpeed.reset(1);
+    this.reset();
   }
 
   setTargetPose(pose?: PetActionPayload['pose']): void {
@@ -137,46 +182,16 @@ export class BoneController {
   }
 
   reset(pose?: PetActionPayload['pose']): void {
-    const resolved = clampPoseInput(pose);
-    this.targets = resolved;
-    this.headYaw.reset(resolved.head_yaw);
-    this.headPitch.reset(resolved.head_pitch);
-    this.headRoll.reset(resolved.head_roll);
-    this.spineArch.reset(resolved.spine_arch);
-    this.tailSpeed.reset(resolved.tail_speed);
+    this.setTargetPose(pose);
+    for (const key of this.numericKeys) this.springs[key].reset(this.targets[key]);
   }
 
   update(dt: number, adapter: PetRigAdapter): void {
-    const pose: ResolvedPose = {
-      head_yaw: clampFinite(
-        this.headYaw.step(this.targets.head_yaw, dt),
-        POSE_LIMITS.head_yaw,
-        0
-      ),
-      head_pitch: clampFinite(
-        this.headPitch.step(this.targets.head_pitch, dt),
-        POSE_LIMITS.head_pitch,
-        0
-      ),
-      head_roll: clampFinite(
-        this.headRoll.step(this.targets.head_roll, dt),
-        POSE_LIMITS.head_roll,
-        0
-      ),
-      ears: this.targets.ears,
-      spine_arch: clampFinite(
-        this.spineArch.step(this.targets.spine_arch, dt),
-        POSE_LIMITS.spine_arch,
-        0
-      ),
-      tail_speed: clampFinite(
-        this.tailSpeed.step(this.targets.tail_speed, dt),
-        POSE_LIMITS.tail_speed,
-        1
-      ),
-      eye: this.targets.eye,
-    };
-
+    const pose = { ...this.targets };
+    for (const key of this.numericKeys) {
+      const value = this.springs[key].step(this.targets[key], dt);
+      pose[key] = clampFinite(value, POSE_LIMITS[key], this.targets[key]);
+    }
     adapter.applyPose(pose);
   }
 }

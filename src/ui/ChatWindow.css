@@ -1,0 +1,105 @@
+.xchat {
+  --xchat-background: #12151c;
+  --xchat-panel: #1a2029;
+  --xchat-stroke: #303b48;
+  --xchat-text: #f0f4f5;
+  --xchat-muted: #a4b3be;
+  --xchat-accent: #9cedd7;
+  align-items: stretch;
+  background: var(--xchat-background);
+  color: var(--xchat-text);
+  color-scheme: dark;
+  display: grid;
+  font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  grid-template: auto minmax(0, 1fr) / minmax(175px, 28%) minmax(0, 1fr);
+  height: 100%;
+  user-select: text;
+}
+
+.xchat *, .xchat *::before, .xchat *::after { box-sizing: border-box; }
+.xchat [hidden] { display: none !important; }
+.xchat input, .xchat textarea, .xchat select, .xchat button { font: inherit; }
+
+.xchat-header {
+  align-items: center;
+  border-bottom: 1px solid var(--xchat-stroke);
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: space-between;
+  padding: 16px 22px;
+}
+.xchat-header h1 { font-size: 20px; line-height: 1.2; margin: 0; }
+.xchat button {
+  background: var(--xchat-panel);
+  border: 1px solid var(--xchat-stroke);
+  border-radius: 7px;
+  color: inherit;
+  cursor: pointer;
+  padding: 5px 10px;
+}
+.xchat button:hover { border-color: #608980; }
+.xchat button:disabled { cursor: default; opacity: .52; }
+.xchat button[aria-current], .xchat button[aria-pressed="true"] {
+  background: #23403a;
+  border-color: #437167;
+  color: var(--xchat-accent);
+}
+
+.xchat-side {
+  background: #151a22;
+  border-right: 1px solid var(--xchat-stroke);
+  min-width: 0;
+  overflow: auto;
+  padding: 14px;
+}
+.xchat-side nav { display: grid; gap: 5px; margin: 12px 0 18px; }
+.xchat-side nav button { overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
+.xchat summary { border-top: 1px solid var(--xchat-stroke); color: var(--xchat-muted); cursor: pointer; padding-top: 12px; }
+.xchat-side label { display: block; margin: 8px 0; }
+.xchat label input:not([type="checkbox"]), .xchat select { display: block; margin-top: 3px; width: 100%; }
+.xchat input, .xchat select, .xchat textarea {
+  background: #10151c;
+  border: 1px solid var(--xchat-stroke);
+  border-radius: 6px;
+  color: inherit;
+  padding: 6px 8px;
+}
+.xchat fieldset { border: 1px solid var(--xchat-stroke); border-radius: 6px; margin: 12px 0; padding: 0 10px; }
+.xchat-memory { border-top: 1px solid var(--xchat-stroke); margin-top: 15px; padding-top: 10px; }
+.xchat-memory h2 { font-size: 14px; margin: 0 0 8px; }
+.xchat-memory p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.xchat-memory textarea { resize: vertical; width: 100%; }
+.xchat-memory-row { border-bottom: 1px solid var(--xchat-stroke); padding: 6px 0; }
+.xchat-memory-row button { font-size: 12px; margin-right: 5px; padding: 2px 5px; }
+.xchat-memory form { margin-top: 8px; }
+
+.xchat-main { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; }
+.xchat-messages { display: flex; flex-direction: column; gap: 16px; overflow: auto; padding: 20px; }
+.xchat-empty { color: var(--xchat-muted); margin: auto; text-align: center; }
+.xchat-message { align-self: start; max-width: 88%; }
+.xchat-message[data-role="user"] { align-self: end; }
+.xchat-message span { color: var(--xchat-muted); display: block; font-size: 12px; margin-bottom: 2px; }
+.xchat-message[data-role="user"] span { text-align: right; }
+.xchat-message p {
+  background: var(--xchat-panel);
+  border-radius: 3px 12px 12px 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: 8px 12px;
+  white-space: pre-wrap;
+}
+.xchat-message[data-role="user"] p { background: #23403a; border-radius: 12px 3px 12px 12px; }
+.xchat-compose { background: #151a22; border-top: 1px solid var(--xchat-stroke); padding: 14px 18px 10px; }
+.xchat-compose textarea { display: block; margin: 0 0 8px; resize: vertical; width: 100%; }
+.xchat-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.xchat-actions .xchat-send { background: var(--xchat-accent); border-color: var(--xchat-accent); color: #102825; margin-left: auto; }
+.xchat-attachment { align-items: flex-end; display: flex; gap: 8px; margin-bottom: 8px; }
+.xchat-attachment img { border: 1px solid var(--xchat-stroke); border-radius: 5px; max-height: 94px; max-width: 170px; object-fit: contain; }
+.xchat-compose [role="status"] { color: var(--xchat-muted); font-size: 12px; margin: 4px 0 0; min-height: 20px; overflow-wrap: anywhere; }
+
+@media (max-width: 520px) {
+  .xchat { grid-template-columns: minmax(125px, 34%) minmax(0, 1fr); }
+  .xchat-header, .xchat-compose, .xchat-messages { padding: 10px; }
+  .xchat-side { padding: 8px; }
+  .xchat-actions { gap: 3px; }
+}

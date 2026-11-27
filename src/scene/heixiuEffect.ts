@@ -34,7 +34,6 @@ interface PortalTransitionState {
 
 /**
  * Pure Three.js Heixiu companion orbs, overhead signboard, and space portal transition effect.
- * Avoids Canvas2D dependencies so it runs deterministically in both WebGL and jsdom tests.
  */
 export class HeixiuEffect {
   readonly group: THREE.Group;
@@ -46,6 +45,8 @@ export class HeixiuEffect {
 
   private readonly companions: THREE.Group[] = [];
   private readonly signGroup: THREE.Group;
+  private readonly signCardMat: THREE.MeshBasicMaterial;
+  private signTexture?: THREE.CanvasTexture;
   private readonly portalGroup: THREE.Group;
   private readonly portalVoidMat: THREE.MeshBasicMaterial;
   private readonly portalRingMat: THREE.MeshBasicMaterial;
@@ -119,8 +120,8 @@ export class HeixiuEffect {
       this.group.add(companion);
     }
 
-    // Pure Three.js signboard (cream placard + dark border + indicator bars)
-    const signCardMat = this.trackMat(
+    // Text is drawn only when the placard changes.
+    this.signCardMat = this.trackMat(
       new THREE.MeshBasicMaterial({ color: SIGN_CARD_COLOR, side: THREE.DoubleSide })
     );
     const signBorderMat = this.trackMat(
@@ -132,26 +133,14 @@ export class HeixiuEffect {
     this.signGroup.visible = false;
 
     const borderMesh = new THREE.Mesh(
-      this.trackGeom(new THREE.PlaneGeometry(0.34, 0.14)),
+      this.trackGeom(new THREE.PlaneGeometry(0.49, 0.14)),
       signBorderMat
     );
     const cardMesh = new THREE.Mesh(
-      this.trackGeom(new THREE.PlaneGeometry(0.31, 0.11)),
-      signCardMat
+      this.trackGeom(new THREE.PlaneGeometry(0.47, 0.12)),
+      this.signCardMat
     );
     cardMesh.position.z = 0.002;
-
-    const barTop = new THREE.Mesh(
-      this.trackGeom(new THREE.PlaneGeometry(0.22, 0.015)),
-      signBorderMat
-    );
-    barTop.position.set(0, 0.02, 0.004);
-
-    const barBottom = new THREE.Mesh(
-      this.trackGeom(new THREE.PlaneGeometry(0.15, 0.015)),
-      signBorderMat
-    );
-    barBottom.position.set(-0.035, -0.02, 0.004);
 
     const stick = new THREE.Mesh(
       this.trackGeom(new THREE.PlaneGeometry(0.016, 0.075)),
@@ -159,7 +148,7 @@ export class HeixiuEffect {
     );
     stick.position.set(0, -0.105, 0);
 
-    this.signGroup.add(borderMesh, cardMesh, barTop, barBottom, stick);
+    this.signGroup.add(borderMesh, cardMesh, stick);
     this.group.add(this.signGroup);
 
     // Space portal mask + concentric animated rings
@@ -253,7 +242,7 @@ export class HeixiuEffect {
         const anchor = this.companions[0].position;
         this.signGroup.position.set(anchor.x, anchor.y + 0.19, anchor.z + 0.02);
       } else {
-        this.signGroup.position.set(0, 0.72, 0.12);
+        this.signGroup.position.set(0, 1.1, 0.12);
       }
     } else {
       this.signGroup.visible = false;
@@ -329,8 +318,32 @@ export class HeixiuEffect {
     if (this.disposed) {
       return;
     }
-    this.signText =
-      typeof text === 'string' && text.trim().length > 0 ? text : undefined;
+    const label = typeof text === 'string' ? Array.from(text.trim()).slice(0, 12).join('') : '';
+    if (this.signText === (label || undefined)) return;
+    this.signText = label || undefined;
+    if (label && typeof CanvasRenderingContext2D !== 'undefined') {
+      const canvas = this.signTexture?.image ?? document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#fffde6';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#231815';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 78px "Microsoft YaHei", system-ui, sans-serif';
+        ctx.fillText(label, 256, 66, 488);
+        if (!this.signTexture) {
+          this.signTexture = new THREE.CanvasTexture(canvas);
+          this.signTexture.colorSpace = THREE.SRGBColorSpace;
+          this.signCardMat.color.set(0xffffff);
+          this.signCardMat.map = this.signTexture;
+          this.signCardMat.needsUpdate = true;
+        }
+        this.signTexture.needsUpdate = true;
+      }
+    }
     this.layoutCompanions();
   }
 
@@ -442,6 +455,7 @@ export class HeixiuEffect {
     this.cancelActivePortalState();
     this.group.removeFromParent();
 
+    this.signTexture?.dispose();
     for (const material of this.materials) {
       material.dispose();
     }
