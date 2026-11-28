@@ -1,0 +1,29 @@
+.capture-mode {
+  position: fixed;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+  background: rgba(12, 18, 29, .32);
+}
+
+.capture-guide {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 9px 18px;
+  border-radius: 10px;
+  background: #1e2838;
+  color: #f4f7fb;
+  font: 15px system-ui;
+  pointer-events: none;
+}
+
+.capture-frame {
+  position: absolute;
+  display: none;
+  box-sizing: border-box;
+  border: 2px solid #8adfd1;
+  background: rgba(160, 224, 216, .18);
+  pointer-events: none;
+}

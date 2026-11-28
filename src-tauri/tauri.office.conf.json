@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "externalBin": [
+      "binaries/crush"
+    ],
+    "resources": {
+      "binaries/Crush-LICENSE.md": "Crush-LICENSE.md"
+    },
+    "targets": [
+      "nsis"
+    ]
+  }
+}

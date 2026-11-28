@@ -1,0 +1,252 @@
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::{path::Path, sync::Mutex};
+
+const MIN_PET_SCALE: f32 = 0.5;
+const MAX_PET_SCALE: f32 = 2.5;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanoidVariant {
+    #[default]
+    Black,
+    White,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullscreenMode {
+    #[default]
+    Hide,
+    CornerMini,
+    Keep,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AppSettings {
+    pub humanoid_variant: HumanoidVariant,
+    pub fullscreen_mode: FullscreenMode,
+    pub pet_scale: f32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            humanoid_variant: HumanoidVariant::Black,
+            fullscreen_mode: FullscreenMode::Hide,
+            pet_scale: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPatch {
+    pub humanoid_variant: Option<HumanoidVariant>,
+    pub fullscreen_mode: Option<FullscreenMode>,
+    pub pet_scale: Option<f32>,
+}
+
+pub struct SettingsStore {
+    conn: Mutex<Connection>,
+}
+
+impl SettingsStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+        let conn =
+            Connection::open(path).map_err(|e| format!("failed to open settings db: {e}"))?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 3000;
+             PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             DELETE FROM settings WHERE key IN ('form_mode', 'auto_return_delay_sec');",
+        )
+        .map_err(|e| format!("failed to initialize settings: {e}"))?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn load(conn: &Connection) -> rusqlite::Result<AppSettings> {
+        let mut result = AppSettings::default();
+        let mut stmt = conn.prepare("SELECT key, value FROM settings WHERE key IN ('humanoid_variant','fullscreen_mode','pet_scale')")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (key, value) = row?;
+            match (key.as_str(), value.as_str()) {
+                ("humanoid_variant", "white") => result.humanoid_variant = HumanoidVariant::White,
+                ("fullscreen_mode", "keep") => result.fullscreen_mode = FullscreenMode::Keep,
+                ("fullscreen_mode", "corner_mini") => {
+                    result.fullscreen_mode = FullscreenMode::CornerMini
+                }
+                ("pet_scale", value) => {
+                    if let Ok(scale) = value.parse::<f32>() {
+                        if scale.is_finite() {
+                            result.pet_scale = scale.clamp(MIN_PET_SCALE, MAX_PET_SCALE);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn load_settings(&self) -> Result<AppSettings, String> {
+        let conn = self.conn.lock().map_err(|_| "settings lock poisoned")?;
+        Self::load(&conn).map_err(|e| e.to_string())
+    }
+
+    pub fn update(&self, patch: &SettingsPatch) -> Result<AppSettings, String> {
+        let mut conn = self.conn.lock().map_err(|_| "settings lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let write = |key: &str, value: &str| {
+            tx.execute(
+                "INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, value],
+            ).map_err(|e| format!("failed to save {key}: {e}"))
+        };
+        if let Some(variant) = patch.humanoid_variant {
+            write(
+                "humanoid_variant",
+                match variant {
+                    HumanoidVariant::Black => "black",
+                    HumanoidVariant::White => "white",
+                },
+            )?;
+        }
+        if let Some(mode) = patch.fullscreen_mode {
+            write(
+                "fullscreen_mode",
+                match mode {
+                    FullscreenMode::Hide => "hide",
+                    FullscreenMode::CornerMini => "corner_mini",
+                    FullscreenMode::Keep => "keep",
+                },
+            )?;
+        }
+        if let Some(scale) = patch.pet_scale {
+            if !scale.is_finite() {
+                return Err("pet_scale must be finite".to_string());
+            }
+            write(
+                "pet_scale",
+                &scale.clamp(MIN_PET_SCALE, MAX_PET_SCALE).to_string(),
+            )?;
+        }
+        let settings = Self::load(&tx).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn legacy_databases_migrate_idempotently_without_losing_preferences() {
+        static DB_SEQ: AtomicU32 = AtomicU32::new(0);
+        for mode in ["auto", "cat_only", "humanoid_only"] {
+            let path = std::env::temp_dir().join(format!(
+                "xiaohei-legacy-{}-{}.db",
+                std::process::id(),
+                DB_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            {
+                let conn = Connection::open(&path).unwrap();
+                conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); INSERT INTO settings VALUES ('auto_return_delay_sec','15'),('humanoid_variant','white'),('pet_scale','1.4'),('fullscreen_mode','corner_mini'),('future_setting','keep');").unwrap();
+                conn.execute("INSERT INTO settings VALUES ('form_mode', ?1)", [mode])
+                    .unwrap();
+            }
+            for _ in 0..2 {
+                let store = SettingsStore::open(&path).unwrap();
+                let settings = store.load_settings().unwrap();
+                assert_eq!(settings.humanoid_variant, HumanoidVariant::White);
+                assert_eq!(settings.pet_scale, 1.4);
+                assert_eq!(settings.fullscreen_mode, FullscreenMode::CornerMini);
+                let conn = store.conn.lock().unwrap();
+                let left: i32 = conn
+                    .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(left, 4);
+                assert!(conn
+                    .query_row(
+                        "SELECT 1 FROM settings WHERE key='future_setting'",
+                        [],
+                        |_| Ok(())
+                    )
+                    .is_ok());
+            }
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn fresh_and_corrupt_settings_load_valid_defaults() {
+        let store = SettingsStore::open(":memory:").unwrap();
+        assert_eq!(
+            serde_json::to_value(store.load_settings().unwrap()).unwrap(),
+            serde_json::json!({
+                "humanoid_variant": "black", "fullscreen_mode": "hide", "pet_scale": 1.0,
+            })
+        );
+        store.conn.lock().unwrap().execute_batch("INSERT INTO settings VALUES ('humanoid_variant','blue'),('pet_scale','NaN'),('fullscreen_mode','zoom')").unwrap();
+        assert_eq!(store.load_settings().unwrap(), AppSettings::default());
+    }
+
+    #[test]
+    fn patch_merges_only_requested_fields_and_clamps_scale() {
+        let store = SettingsStore::open(":memory:").unwrap();
+        store
+            .update(&SettingsPatch {
+                humanoid_variant: Some(HumanoidVariant::White),
+                ..Default::default()
+            })
+            .unwrap();
+        let result = store
+            .update(&SettingsPatch {
+                fullscreen_mode: Some(FullscreenMode::Keep),
+                pet_scale: Some(9.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            result,
+            AppSettings {
+                humanoid_variant: HumanoidVariant::White,
+                fullscreen_mode: FullscreenMode::Keep,
+                pet_scale: 2.5
+            }
+        );
+        assert_eq!(
+            store
+                .update(&SettingsPatch {
+                    pet_scale: Some(0.1),
+                    ..Default::default()
+                })
+                .unwrap()
+                .pet_scale,
+            0.5
+        );
+    }
+
+    #[test]
+    fn invalid_patch_preserves_preceding_fields() {
+        let store = SettingsStore::open(":memory:").unwrap();
+        assert!(store
+            .update(&SettingsPatch {
+                humanoid_variant: Some(HumanoidVariant::White),
+                pet_scale: Some(f32::NAN),
+                ..Default::default()
+            })
+            .is_err());
+        assert_eq!(store.load_settings().unwrap(), AppSettings::default());
+        assert!(
+            serde_json::from_str::<SettingsPatch>(r#"{"humanoid_variant":"invalid"}"#).is_err()
+        );
+    }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "xiaohei-pet",
+  "version": "0.2.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepare:crush": "node scripts/prepare-crush.mjs",
+    "build:desktop": "node scripts/prepare-crush.mjs && tauri build --config src-tauri/tauri.office.conf.json",
+    "optimize:models": "node scripts/optimize-models.mjs"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.4.0",
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-global-shortcut": "^2.2.0",
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6",
+    "@types/three": "^0.175.0",
+    "jsdom": "^26.1.0",
+    "sharp": "^0.34.5",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.3"
+  }
+}
