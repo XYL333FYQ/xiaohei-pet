@@ -382,7 +382,7 @@ fn verify_native_crush(scenario: Scenario) {
                 view: Mutex::new(OfficeView::default()),
             };
             let mut health = Err("Crush service did not start".to_string());
-            for _ in 0..65 {
+            for _ in 0..200 {
                 health = runtime
                     .transport
                     .json(Method::GET, "/v1/health", None)

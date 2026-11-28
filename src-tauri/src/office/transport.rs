@@ -19,6 +19,11 @@ pub(super) struct Transport {
     pub(super) pipe: String,
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn is_pipe_busy(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(231)
+}
+
 impl Transport {
     #[cfg(windows)]
     pub(super) async fn request(
@@ -29,9 +34,15 @@ impl Transport {
         stream: bool,
     ) -> Result<Incoming, String> {
         timeout(IPC_TIMEOUT, async {
-            let client = ClientOptions::new()
-                .open(&self.pipe)
-                .map_err(|e| format!("无法连接 Crush 本机服务：{e}"))?;
+            let client = loop {
+                match ClientOptions::new().open(&self.pipe) {
+                    Ok(client) => break client,
+                    Err(e) if is_pipe_busy(&e) => {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    Err(e) => return Err(format!("无法连接 Crush 本机服务：{e}")),
+                }
+            };
             let (mut send, connection) = http1::handshake(TokioIo::new(client))
                 .await
                 .map_err(|e| e.to_string())?;

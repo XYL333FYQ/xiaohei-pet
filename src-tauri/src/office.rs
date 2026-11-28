@@ -632,7 +632,7 @@ async fn connect_workspace(
         }),
     });
     let mut ready = false;
-    for _ in 0..100 {
+    for _ in 0..200 {
         if runtime
             .transport
             .json(Method::GET, "/v1/health", None)
@@ -652,7 +652,7 @@ async fn connect_workspace(
         sleep(Duration::from_millis(100)).await;
     }
     if !ready {
-        return Err("Crush 未能在 10 秒内启动".into());
+        return Err("Crush 未能在 20 秒内启动".into());
     }
     let version = runtime
         .transport

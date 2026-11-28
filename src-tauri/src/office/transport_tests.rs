@@ -56,3 +56,9 @@ fn rejects_untrusted_path_components() {
         assert!(identifier(input).is_err());
     }
 }
+
+#[test]
+fn detects_windows_pipe_busy_errors() {
+    assert!(is_pipe_busy(&std::io::Error::from_raw_os_error(231)));
+    assert!(!is_pipe_busy(&std::io::Error::from_raw_os_error(2)));
+}
