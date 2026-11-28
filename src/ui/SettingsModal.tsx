@@ -296,6 +296,17 @@ export class SettingsSyncCoordinator {
     this.enqueue('pet_scale');
   }
 
+  applyPersistedSnapshot(settings: AppSettings): void {
+    if (this.disposed) return;
+    const before = this.current;
+    clearTimeout(this.scaleTimer);
+    this.scaleTimer = undefined;
+    for (const key of ['humanoid_variant', 'pet_scale', 'fullscreen_mode'] as const) ++this.revisions[key];
+    this.current = { ...settings };
+    this.persisted = { ...settings };
+    this.options.onApplyRuntime({ ...settings }, changes(before, settings, false));
+  }
+
   applyExternalVariantChange(variant: HumanoidVariant): boolean {
     if (this.disposed) return false;
     ++this.revisions.humanoid_variant;
@@ -560,7 +571,7 @@ export class SettingsModal {
 
     const hintEl = document.createElement('div');
     hintEl.textContent =
-      '轻点挥手 · 右键设置 · 滚轮调音量' + (bossShortcut ? ' · ' + bossShortcut + ' 隐藏或恢复' : '');
+      '轻点打招呼 · 右键快捷菜单 · Shift 加滚轮调音量' + (bossShortcut ? ' · ' + bossShortcut + ' 隐藏或恢复' : '');
     hintEl.style.cssText = 'font-size:11px;line-height:1.45;color:#8e9ab0;';
 
     quickSection.append(hintEl);
@@ -704,6 +715,7 @@ export class SettingsModal {
     }
     this.opened = true;
     this.root.style.display = 'flex';
+    this.root.querySelector<HTMLButtonElement>('[data-action="close"]')?.focus({ preventScroll: true });
     this.onOpenChange?.(true);
     this.onHitboxChange?.();
   }

@@ -421,7 +421,13 @@ pub fn cmd_desktop_autonomy(
     enabled: bool,
 ) {
     if window.label() == "main" {
-        state.guard().autonomy_disabled = !enabled;
+        let mut runtime = state.guard();
+        runtime.autonomy_disabled = !enabled;
+        if !enabled {
+            if let Some(world) = runtime.world.as_mut() {
+                world.stop_exploring();
+            }
+        }
     }
 }
 

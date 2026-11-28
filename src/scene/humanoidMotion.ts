@@ -10,11 +10,12 @@ const RADIANS_PER_DEGREE = Math.PI / 180;
 /** Sample local rotations relative to the normalized T-pose. Return the hip height
  * adjustment as a fraction of standing height so both appearances use the same clips. */
 export function sampleHumanoidMotion(
-  anim: BaseAnimType, time: number, pose: ResolvedPose, rotate: Rotate, elapsed = time
+  anim: BaseAnimType, time: number, pose: ResolvedPose, rotate: Rotate, elapsed = time, progress?: number
 ): number {
   const breath = Math.sin(time * 1.9);
   const shift = Math.sin(time * 0.92);
-  const phase = time * 4.8;
+  // Native travel distance drives the gait through acceleration and braking.
+  const phase = anim === 'walk' && progress !== undefined ? progress * 2 * Math.PI / 80 : time * 4.8;
   const stride = Math.sin(phase);
   const walking = anim === 'walk';
   const sitting = anim === 'sit';
@@ -28,11 +29,12 @@ export function sampleHumanoidMotion(
     ? Math.min(1, Math.max(0, Math.min(elapsed / 0.16, (0.8 - elapsed) / 0.44)))
     : 0;
   const tuck = jumping ? Math.sin(Math.PI * Math.min(elapsed, 0.85) / 0.85) : 0;
-  const reachPhase = Math.sin(time * 7.8);
+  const climbTime = climbing && progress !== undefined ? progress * 0.018 : time;
+  const reachPhase = Math.sin(climbTime * 7.8);
   const extension = 0.5 - 0.5 * Math.cos(time * 1.7);
 
   rotate('hips', -0.18 * contact, walking ? 0.10 * stride : 0.025 * shift,
-    walking ? 0.038 * Math.cos(phase) : 0.025 * shift - 0.35 * contact);
+    walking ? 0.065 * Math.cos(phase) : 0.025 * shift - 0.35 * contact);
   rotate('spine',
     (asleep ? -0.15 : (stretching ? 0.13 : 0.02) + 0.018 * breath)
     - 0.38 * contact - 0.1 * tuck + (falling ? 0.1 : 0),
@@ -74,8 +76,9 @@ export function sampleHumanoidMotion(
       thigh = 0.12 + 0.10 * step;
       knee = -0.10 - 0.35 * swing;
     } else if (landing) {
-      thigh = 0.91 * contact;
-      knee = -1.32 * contact;
+      const catchStep = Math.sin(Math.min(elapsed / 0.80, 1) * Math.PI * 2) * mirror;
+      thigh = (0.91 + 0.33 * catchStep) * contact;
+      knee = (-1.32 - 0.24 * catchStep) * contact;
       ankle = 0.22 * contact;
     }
     rotate(`${side}UpperLeg`, thigh, 0, sitting ? -0.04 * mirror : 0);
@@ -83,7 +86,7 @@ export function sampleHumanoidMotion(
     rotate(`${side}Foot`, ankle, 0, 0);
 
     const gesture = side === 'left' ? pose.left_arm : pose.right_arm;
-    sampleArm(side, mirror, gesture, anim, time, step, breath, extension, contact, pose, rotate);
+    sampleArm(side, mirror, gesture, anim, climbing ? climbTime : time, step, breath, extension, contact, pose, rotate);
   }
 
   if (sitting) return -0.17;

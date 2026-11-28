@@ -1,7 +1,7 @@
 import type {
   ArmGesture,
   BaseAnimType,
-  DesktopEffect,
+  MotionResult,
   DesktopMovement,
   PetHeixiuInput,
   PetPoseInput,
@@ -11,7 +11,7 @@ import { clampPoseInput } from './boneController';
 const MAX_STEPS = 12;
 const MAX_PLAN_DURATION = 35;
 const MAX_SPEECH_CHARS = 320;
-const ANIMATIONS = new Set<BaseAnimType>(['idle', 'walk', 'sit', 'sleep', 'stretch']);
+const ANIMATIONS = new Set<BaseAnimType>(['idle', 'walk', 'sit', 'sleep', 'stretch', 'stumble']);
 const GESTURES = new Set<ArmGesture>(['relaxed', 'wave', 'reach', 'hand_on_hip', 'salute']);
 const MOVEMENTS = new Set<DesktopMovement>(['walk', 'jump', 'climb', 'portal', 'look']);
 const TARGET_ID = /^[A-Za-z0-9_.:-]{1,96}$/;
@@ -25,7 +25,7 @@ type MotionStep = { seconds: number } & (
   | { kind: 'pose'; pose: PetPoseInput }
   | { kind: 'play'; anim: BaseAnimType }
   | { kind: 'say'; text: string }
-  | { kind: 'effect'; effect: DesktopEffect }
+  | { kind: 'heixiu'; input: PetHeixiuInput }
   | { kind: ImageAttention; point: ScreenPoint }
   | { kind: DesktopMovement; targetId: string }
 );
@@ -36,6 +36,7 @@ export interface MotionPlan {
   initialPose?: PetPoseInput;
   heixiu?: PetHeixiuInput;
   steps: MotionStep[];
+  cues?: Cue[];
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -66,19 +67,6 @@ function parseAnimation(value: unknown): BaseAnimType | undefined {
   return ANIMATIONS.has(value as BaseAnimType) ? value as BaseAnimType : undefined;
 }
 
-function parseEffect(value: unknown): DesktopEffect | undefined {
-  const data = record(value);
-  if (!data) return;
-  if (data.kind === 'open' || data.kind === 'focus') {
-    const targetId = parseTargetId(data.target_id ?? data.targetId);
-    return targetId ? { kind: data.kind, targetId } : undefined;
-  }
-  if (data.kind === 'file_task') {
-    const text = cleanText(data.text, 500);
-    return text ? { kind: data.kind, text } : undefined;
-  }
-}
-
 function parseStep(value: unknown): MotionStep | undefined {
   const step = record(value);
   if (!step || typeof step.kind !== 'string') return;
@@ -105,9 +93,9 @@ function parseStep(value: unknown): MotionStep | undefined {
     const text = cleanText(step.text);
     return text ? { kind, text, seconds: seconds(step.seconds, speechDuration(text)) } : undefined;
   }
-  if (kind === 'effect') {
-    const effect = parseEffect(step.effect);
-    return effect ? { kind, effect, seconds: seconds(step.seconds, 0.25) } : undefined;
+  if (kind === 'heixiu' && typeof step.count === 'number' && Number.isFinite(step.count)) {
+    return { kind, input: { count: Math.max(0, Math.min(3, Math.round(step.count))),
+      sign_text: cleanText(step.sign_text, 100) }, seconds: seconds(step.seconds, 1) };
   }
   if (kind === 'look_at_image' || kind === 'point_at_image') {
     if (!screenCoordinate(step.screen_x) || !screenCoordinate(step.screen_y)) return;
@@ -145,133 +133,173 @@ export function parseMotionPlan(value: unknown): MotionPlan | undefined {
       steps.push(step);
     }
   }
-  if (!speech && !initialAnimation && !initialPose && !heixiu && steps.length === 0) return;
-  return { speech, initialAnimation, initialPose, heixiu, steps };
+  const wire = record(data.motion_plan);
+  const cues: Cue[] = [];
+  if (wire?.version === 2 && Array.isArray(wire.cues)) {
+    const known = new Set<string>();
+    for (const value of wire.cues.slice(0, MAX_STEPS)) {
+      const cue = record(value);
+      const id = parseTargetId(cue?.id);
+      if (!cue || !id || known.has(id) || (cue.after !== undefined && !known.has(String(cue.after)))) continue;
+      const start = cue.start_ms ?? 0;
+      const duration = cue.duration_ms ?? 800;
+      if (typeof start !== 'number' || !Number.isFinite(start) || start < 0 ||
+        typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0 ||
+        (start + duration) / 1000 > MAX_PLAN_DURATION) continue;
+      const step = parseStep({ ...cue, seconds: duration / 1000 });
+      if (!step) continue;
+      known.add(id);
+      cues.push({ id, step, start: start / 1000, after: cue.after as string | undefined });
+    }
+  }
+  if (!speech && !initialAnimation && !initialPose && !heixiu && !steps.length && !cues.length) return;
+  return { speech, initialAnimation, initialPose, heixiu, steps, cues: cues.length ? cues : undefined };
+}
+
+type Outcome = boolean | MotionResult;
+type Track = 'movement' | 'base' | 'pose' | 'gaze' | 'speech' | 'heixiu' | 'wait';
+
+interface Cue {
+  id: string;
+  start: number;
+  after?: string;
+  step: MotionStep;
+}
+
+function trackOf(step: MotionStep): Track {
+  if (step.kind === 'look' || 'point' in step) return 'gaze';
+  if ('targetId' in step) return 'movement';
+  if (step.kind === 'play') return 'base';
+  if (step.kind === 'say') return 'speech';
+  return step.kind;
 }
 
 export interface ChoreographyOptions {
   applyPose(pose: PetPoseInput): void;
   playAnimation(anim: BaseAnimType): void;
   speak(text: string, seconds: number): void;
-  move(kind: DesktopMovement, targetId: string, signal: AbortSignal): boolean | Promise<boolean>;
+  move(kind: DesktopMovement, targetId: string, signal: AbortSignal): Outcome | Promise<Outcome>;
   attendImage?(kind: ImageAttention, point: ScreenPoint, signal: AbortSignal): boolean | Promise<boolean>;
-  effect?(effect: DesktopEffect, signal: AbortSignal): boolean | Promise<boolean>;
   heixiu?(input: PetHeixiuInput): void;
+  release?(track: Track): void;
   reset(): void;
 }
 
-interface ActiveStep {
-  required: number;
-  elapsed: number;
-  pending: boolean;
+interface ActiveCue {
+  cue: Cue;
+  started: number;
   controller: AbortController;
+  outcome?: Outcome;
 }
 
-/** A single interruptible timeline, advanced by the existing scene frame loop. */
 export class Choreography {
-  private queue: MotionStep[] = [];
-  private active: ActiveStep | undefined;
+  private queue: Cue[] = [];
+  private active = new Map<Track, ActiveCue>();
+  private outcomes = new Map<string, boolean>();
   private planRunning = false;
   private elapsed = 0;
-  private speechRemaining = 0;
+  private speechEnd = 0;
+  private timedTracks = false;
 
   constructor(private readonly options: ChoreographyOptions) {}
 
-  get running(): boolean {
-    return this.planRunning;
-  }
+  get running(): boolean { return this.planRunning; }
 
   start(reply: unknown): boolean {
     const plan = parseMotionPlan(reply);
     if (!plan) return false;
     this.cancel();
     this.planRunning = true;
-    this.queue = plan.steps;
     this.elapsed = 0;
+    this.timedTracks = Boolean(plan.cues);
+    this.speechEnd = plan.speech ? speechDuration(plan.speech) : 0;
     if (plan.initialAnimation) this.options.playAnimation(plan.initialAnimation);
     if (plan.initialPose) this.options.applyPose(plan.initialPose);
     if (plan.heixiu) this.options.heixiu?.(plan.heixiu);
-    if (plan.speech) {
-      this.speechRemaining = speechDuration(plan.speech);
-      this.options.speak(plan.speech, this.speechRemaining);
-    }
-    if (!this.queue.length) {
-      this.queue.push({ kind: 'wait', seconds: Math.max(1.2, this.speechRemaining) });
-    }
-    this.next();
+    if (plan.speech) this.options.speak(plan.speech, this.speechEnd);
+    this.queue = plan.cues ?? plan.steps.map((step, index) => ({
+      id: String(index), start: 0, step, after: index ? String(index - 1) : undefined,
+    }));
+    if (!this.queue.length) this.queue.push({
+      id: 'idle', start: 0, step: { kind: 'wait', seconds: Math.max(1.2, this.speechEnd) },
+    });
+    this.advance();
     return true;
   }
 
-  step(deltaSeconds: number): void {
-    if (!this.planRunning || !Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return;
-    const delta = Math.min(deltaSeconds, 0.2);
-    this.elapsed += delta;
-    this.speechRemaining = Math.max(0, this.speechRemaining - delta);
-    if (this.elapsed >= MAX_PLAN_DURATION) {
-      this.cancel();
-      return;
+  step(delta: number): void {
+    if (!this.planRunning || !Number.isFinite(delta) || delta <= 0) return;
+    this.elapsed += Math.min(delta, 0.2);
+    if (this.elapsed >= MAX_PLAN_DURATION) { this.cancel(); return; }
+    this.advance();
+  }
+
+  /** Preserve the physical landing and discard earlier intent immediately. */
+  finishLanding(): void {
+    if (!this.active.has('movement')) { this.cancel(); return; }
+    this.queue = [];
+    this.speechEnd = 0;
+    for (const [track, cue] of this.active) {
+      if (track === 'movement') continue;
+      cue.controller.abort();
+      this.active.delete(track);
+      this.options.release?.(track);
     }
-    const current = this.active;
-    if (!current) {
-      if (this.speechRemaining <= 0) this.cancel();
-      return;
-    }
-    current.elapsed += delta;
-    if (current.pending && current.elapsed < Math.max(current.required + 5, 8)) return;
-    if (current.elapsed + Number.EPSILON >= current.required) this.next();
   }
 
   cancel(): void {
     if (!this.planRunning) return;
     this.planRunning = false;
-    if (this.active?.pending) this.active.controller.abort();
-    this.active = undefined;
+    for (const current of this.active.values()) current.controller.abort();
+    this.active.clear();
+    this.outcomes.clear();
     this.queue = [];
-    this.speechRemaining = 0;
     this.options.reset();
   }
 
-  private next(): void {
-    if (this.active?.pending) this.active.controller.abort();
-    const step = this.queue.shift();
-    if (!step) {
-      this.active = undefined;
-      if (this.speechRemaining <= 0) this.cancel();
-      return;
+  private advance(): void {
+    for (const [track, current] of this.active) {
+      const age = this.elapsed - current.started;
+      if (current.outcome === undefined && age >= 12) {
+        current.controller.abort();
+        current.outcome = 'cancelled';
+      }
+      if (current.outcome === undefined || age + 1e-6 < current.cue.step.seconds) continue;
+      const result = current.outcome;
+      this.outcomes.set(current.cue.id, result === true || result === 'arrived' || result === 'replanned');
+      this.active.delete(track);
+      if (this.timedTracks) this.options.release?.(track);
     }
-    const current: ActiveStep = {
-      required: step.seconds,
-      elapsed: 0,
-      pending: false,
-      controller: new AbortController(),
-    };
-    this.active = current;
-    const { signal } = current.controller;
-    if ('targetId' in step) {
-      this.awaitAction(current, () => this.options.move(step.kind, step.targetId, signal));
-    } else if ('point' in step) {
-      this.awaitAction(current, () => this.options.attendImage?.(step.kind, step.point, signal) ?? false);
-    } else if (step.kind === 'effect') {
-      this.awaitAction(current, () => this.options.effect?.(step.effect, signal) ?? false);
-    } else if (step.kind === 'pose') {
-      this.options.applyPose(step.pose);
-    } else if (step.kind === 'play') {
-      this.options.playAnimation(step.anim);
-    } else if (step.kind === 'say') {
-      this.speechRemaining = step.seconds;
-      this.options.speak(step.text, step.seconds);
-    }
+    this.queue = this.queue.filter(cue => {
+      if (cue.after && this.outcomes.get(cue.after) === false) {
+        this.outcomes.set(cue.id, false);
+        return false;
+      }
+      const track = trackOf(cue.step);
+      if (this.elapsed + 1e-6 < cue.start || (cue.after && !this.outcomes.has(cue.after)) || this.active.has(track)) return true;
+      const current: ActiveCue = { cue, started: this.elapsed, controller: new AbortController() };
+      this.active.set(track, current);
+      const result = this.run(cue.step, current.controller.signal);
+      if (result instanceof Promise) {
+        void result.then(value => { current.outcome = value; }, () => { current.outcome = false; });
+      } else current.outcome = result;
+      return false;
+    });
+    if (!this.queue.length && !this.active.size && this.elapsed >= this.speechEnd) this.cancel();
   }
 
-  private awaitAction(current: ActiveStep, run: () => boolean | Promise<boolean>): void {
-    current.pending = true;
+  private run(step: MotionStep, signal: AbortSignal): Outcome | Promise<Outcome> {
     try {
-      void Promise.resolve(run()).then(
-        () => { current.pending = false; },
-        () => { current.pending = false; },
-      );
-    } catch {
-      current.pending = false;
-    }
+      if ('targetId' in step) return this.options.move(step.kind, step.targetId, signal);
+      if ('point' in step) return this.options.attendImage?.(step.kind, step.point, signal) ?? false;
+      if (step.kind === 'pose') this.options.applyPose(step.pose);
+      if (step.kind === 'play') this.options.playAnimation(step.anim);
+      if (step.kind === 'say') {
+        this.speechEnd = this.elapsed + step.seconds;
+        this.options.speak(step.text, step.seconds);
+      }
+      if (step.kind === 'heixiu') this.options.heixiu?.(step.input);
+      return true;
+    } catch { return false; }
   }
 }

@@ -479,8 +479,16 @@ export class PetFSM {
     this.notifyActivity();
   }
 
+  setPerformanceBase(anim: BaseAnimType): void {
+    this.setBaseAnimSafe(anim);
+  }
+
   setExternalPoseActive(active: boolean): void {
     this.externalPoseActive = active;
+    if (active && this.state !== 'dragging') {
+      this.state = 'idle';
+      this.stateTimer = 0;
+    }
   }
 
   getPosition(): { x: number; y: number } {
@@ -943,6 +951,7 @@ export class PetPointerController {
 
   private pointerDown = false;
   private pointerMoved = false;
+  private rubbingHead = false;
   private pointerOnPet = false;
   private dragStarted = false;
   private activePointerId: number | null = null;
@@ -1045,6 +1054,9 @@ export class PetPointerController {
     this.dragStarted = false;
     this.pointerOnPet = this.isPointInPetHitbox(evt.clientX, evt.clientY);
     if (this.pointerOnPet) this.onPetPointerDown?.();
+    const bounds = this.getPetHitbox();
+    this.rubbingHead = this.pointerOnPet && evt.clientY < bounds.y + bounds.h * 0.42;
+    this.headRubDetector.reset();
     this.pointerStartX = evt.clientX;
     this.pointerStartY = evt.clientY;
     this.lastPointerX = evt.clientX;
@@ -1093,6 +1105,12 @@ export class PetPointerController {
         return;
       }
 
+      if (this.rubbingHead && !this.isOrbitMode?.()) {
+        if (this.headRubDetector.update(evt.clientX, evt.clientY, dx, this.getPetHitbox(), currentNow)) {
+          this.petFSM.onPetHead();
+        }
+        return;
+      }
       if (!this.isOrbitMode?.() && this.pointerOnPet) {
         if (!this.dragStarted && totalMove > 4) {
           if (this.onNativeDrag) {
@@ -1112,17 +1130,6 @@ export class PetPointerController {
     }
 
     this.petFSM.setCursorPosition(evt.clientX, evt.clientY);
-    if (
-      this.headRubDetector.update(
-        evt.clientX,
-        evt.clientY,
-        dx,
-        this.getPetHitbox(),
-        currentNow
-      )
-    ) {
-      this.petFSM.onPetHead();
-    }
   }
 
   private endInteraction(triggerClick: boolean, pointerId?: number): void {

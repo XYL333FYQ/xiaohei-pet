@@ -455,7 +455,9 @@ fn refresh_tray(app: &AppHandle) {
                 handle.try_state::<OfficeState>(),
                 handle.try_state::<TrayState>(),
             ) {
-                tray.update_office(office.tray_status());
+                let status = office.tray_status();
+                tray.update_office(status);
+                let _ = handle.emit_to("main", "evt_office_badge", status.code());
             }
         });
     }
@@ -1127,15 +1129,32 @@ pub async fn office_send(
     send(&app, &runtime, &text).await
 }
 
-pub async fn delegate_ambient_file_task(app: &AppHandle, text: String) -> Result<(), String> {
+pub fn direct_workspace(app: &AppHandle) -> Option<String> {
+    let state = app.state::<OfficeState>();
+    let runtime = state.current().ok()?;
+    let view = lock(&runtime.view);
+    if view.connected && view.ambient_allowed {
+        view.path.clone()
+    } else {
+        None
+    }
+}
+
+pub async fn delegate_direct_file_task(
+    app: &AppHandle,
+    workspace: &str,
+    text: &str,
+) -> Result<(), String> {
     let state = app.state::<OfficeState>();
     let _command = state.command.lock().await;
     let runtime = state.current()?;
-    if !lock(&runtime.view).ambient_allowed {
-        return Err("还没有为这个办公目录允许陪伴任务".into());
+    {
+        let view = lock(&runtime.view);
+        if !view.ambient_allowed || view.path.as_deref() != Some(workspace) {
+            return Err("工作区或授权已更改，请重新发送任务".into());
+        }
     }
-    let scoped = format!("请在当前工作区内处理以下桌面陪伴任务，作用范围仅限已选目录：\n{text}");
-    send(app, &runtime, &scoped).await
+    send(app, &runtime, text).await
 }
 
 #[tauri::command]

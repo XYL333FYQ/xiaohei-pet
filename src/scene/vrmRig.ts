@@ -346,6 +346,14 @@ function createVrmRigAdapter(
   const rightEyeRawRest = bones.rightEyeRaw?.quaternion.clone() ?? null;
 
   const restScenePos = vrm.scene.position.clone();
+  const contactPoint = new THREE.Vector3();
+  const localHeight = (node: THREE.Object3D) =>
+    root.worldToLocal(node.getWorldPosition(contactPoint)).y;
+  const feet = [bones.leftFoot, bones.rightFoot].filter((foot): foot is THREE.Object3D => foot !== null);
+  const ankleHeight = () => feet.reduce((height, foot) => Math.min(height, localHeight(foot)), Infinity);
+  const restAnkle = ankleHeight();
+  let travelProgress: number | undefined;
+  let perched = false;
 
 
   let currentAnim: BaseAnimType = 'idle';
@@ -425,8 +433,16 @@ function createVrmRigAdapter(
 
   const updateBasePose = (alpha: number): void => {
     motionAlpha = alpha;
-    const height = sampleHumanoidMotion(currentAnim, animTime, currentPose, rotateMotionBone, animElapsed);
-    const y = restScenePos.y + targetHeight * height;
+    const height = sampleHumanoidMotion(currentAnim, animTime, currentPose, rotateMotionBone, animElapsed, travelProgress);
+    let y = restScenePos.y + targetHeight * height;
+    if (perched && currentAnim === 'sit' && bones.hips) {
+      // Align the pelvis with the supporting ledge; the shins hang below it.
+      y = vrm.scene.position.y - localHeight(bones.hips) + 0.035 * targetHeight;
+    } else if (Number.isFinite(restAnkle) &&
+      (currentAnim === 'walk' || currentAnim === 'stumble' || currentAnim === 'sit' || currentAnim === 'idle')) {
+      // Keep the stance foot on the support as the other knee bends.
+      y = vrm.scene.position.y + restAnkle - ankleHeight();
+    }
     vrm.scene.position.y += (y - vrm.scene.position.y) * alpha;
   };
 
@@ -612,6 +628,10 @@ function createVrmRigAdapter(
       // Pair raw eye.R after vrm.update() has synchronized raw eye.L.
       syncEyeBones(false);
       root.updateWorldMatrix(true, true);
+    },
+    setMotionProgress(value, onLedge): void {
+      travelProgress = value;
+      perched = onLedge;
     },
     setBaseAnim(anim: BaseAnimType): void {
       if (disposed) {

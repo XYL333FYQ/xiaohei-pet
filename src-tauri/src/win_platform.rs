@@ -229,6 +229,12 @@ pub fn cmd_overlay_ready(
     let fullscreen = detect_foreground_fullscreen(window_hwnd_raw(&window));
     let mut policy = state.policy();
     policy.fullscreen = fullscreen;
+    if !policy.ready {
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn(async move {
+            crate::ui_windows::onboarding(&app);
+        });
+    }
     policy.ready = true;
     Ok(OverlaySnapshot {
         hidden: policy.boss_hidden,
@@ -247,6 +253,7 @@ fn set_boss_hidden(app: &tauri::AppHandle, toggle: bool) {
     if let Some(tray) = app.try_state::<crate::tray::TrayState>() {
         tray.set_boss_hidden(hidden);
     }
+    crate::presence::set_boss(app, hidden);
     let _ = app.emit("evt_boss_toggle", BossTogglePayload { hidden });
 }
 

@@ -14,6 +14,7 @@ pub struct DesktopContext {
     window_title: Option<String>,
     track: Option<String>,
     music_playing: bool,
+    music_position_seconds: Option<u32>,
     battery_percent: Option<u8>,
     charging: Option<bool>,
     idle_seconds: u32,
@@ -25,6 +26,7 @@ static CONTEXT: RwLock<DesktopContext> = RwLock::new(DesktopContext {
     window_title: None,
     track: None,
     music_playing: false,
+    music_position_seconds: None,
     battery_percent: None,
     charging: None,
     idle_seconds: 0,
@@ -54,7 +56,8 @@ pub fn start(app: tauri::AppHandle) {
         .spawn(move || {
             let mut prev = DesktopContext::default();
             while app.get_webview_window("main").is_some() {
-                if !SAMPLING.load(Ordering::Relaxed) {
+                crate::presence::tick(&app);
+                if !SAMPLING.load(Ordering::Relaxed) && !crate::presence::watching(&app) {
                     std::thread::sleep(Duration::from_secs(1));
                     continue;
                 }
@@ -77,7 +80,9 @@ pub fn cmd_read_clipboard() -> Result<String, String> {
 }
 
 #[cfg(windows)]
-pub(crate) use platform::capture_window;
+pub(crate) use platform::{
+    capture_window, current_external, executable_path, external_window, window_title,
+};
 
 #[cfg(windows)]
 mod platform {
@@ -112,10 +117,10 @@ mod platform {
         },
     };
 
-    static MEDIA: RwLock<(bool, Option<String>)> = RwLock::new((false, None));
+    static MEDIA: RwLock<(bool, Option<String>, Option<u32>)> = RwLock::new((false, None, None));
     static LAST_EXTERNAL: RwLock<Option<(isize, u32)>> = RwLock::new(None);
 
-    fn external_window(hwnd: HWND) -> Option<u32> {
+    pub(crate) fn external_window(hwnd: HWND) -> Option<u32> {
         if hwnd.is_invalid()
             || !unsafe { IsWindow(hwnd) }.as_bool()
             || !unsafe { IsWindowVisible(hwnd) }.as_bool()
@@ -140,7 +145,7 @@ mod platform {
         Some(pid)
     }
 
-    fn current_external() -> Option<(HWND, u32)> {
+    pub(crate) fn current_external() -> Option<(HWND, u32)> {
         let hwnd = unsafe { GetForegroundWindow() };
         if let Some(pid) = external_window(hwnd) {
             if let Ok(mut last) = LAST_EXTERNAL.write() {
@@ -165,13 +170,13 @@ mod platform {
         (external_window(hwnd) == Some(pid)).then_some(hwnd)
     }
 
-    fn window_title(hwnd: HWND) -> Option<String> {
+    pub(crate) fn window_title(hwnd: HWND) -> Option<String> {
         let mut chars = [0u16; 257];
         let count = unsafe { GetWindowTextW(hwnd, &mut chars) };
         (count > 0).then(|| String::from_utf16_lossy(&chars[..count as usize]))
     }
 
-    fn app_name(pid: u32) -> Option<String> {
+    pub(crate) fn executable_path(pid: u32) -> Option<String> {
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? };
         let mut chars = [0u16; 1024];
         let mut length = chars.len() as u32;
@@ -186,11 +191,15 @@ mod platform {
             result
         };
         result.ok()?;
-        let path = String::from_utf16_lossy(&chars[..length as usize]);
+        Some(String::from_utf16_lossy(&chars[..length as usize]))
+    }
+
+    pub(crate) fn app_name(pid: u32) -> Option<String> {
+        let path = executable_path(pid)?;
         Some(Path::new(&path).file_stem()?.to_string_lossy().into_owned())
     }
 
-    fn idle_seconds() -> u32 {
+    pub(crate) fn idle_seconds() -> u32 {
         let mut last = LASTINPUTINFO {
             cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
             ..Default::default()
@@ -208,12 +217,14 @@ mod platform {
         let has_battery = unsafe { GetSystemPowerStatus(&mut power) }.is_ok()
             && power.BatteryFlag != 255
             && power.BatteryFlag & 128 == 0;
-        let (music_playing, track) = MEDIA.read().map(|state| state.clone()).unwrap_or_default();
+        let (music_playing, track, music_position_seconds) =
+            MEDIA.read().map(|state| state.clone()).unwrap_or_default();
         DesktopContext {
             app_name: foreground.and_then(|(_, pid)| app_name(pid)),
             window_title: foreground.and_then(|(hwnd, _)| window_title(hwnd)),
             track,
             music_playing,
+            music_position_seconds,
             battery_percent: (has_battery && power.BatteryLifePercent <= 100)
                 .then_some(power.BatteryLifePercent),
             charging: has_battery.then_some(power.BatteryFlag & 8 != 0),
@@ -235,36 +246,42 @@ mod platform {
                             std::thread::sleep(Duration::from_secs(1));
                             continue;
                         }
-                        let (playing, title) =
-                            manager
-                                .GetCurrentSession()
-                                .ok()
-                                .map_or((false, None), |session| {
-                                    let playing = session
-                                        .GetPlaybackInfo()
-                                        .and_then(|info| info.PlaybackStatus())
-                                        .is_ok_and(|status| status == PlaybackStatus::Playing);
-                                    let title = if playing {
-                                        session
-                                            .TryGetMediaPropertiesAsync()
-                                            .and_then(|request| request.get())
-                                            .and_then(|props| props.Title())
-                                            .ok()
-                                            .map(|title| {
-                                                title
-                                                    .to_string_lossy()
-                                                    .chars()
-                                                    .take(240)
-                                                    .collect::<String>()
-                                            })
-                                            .filter(|text| !text.is_empty())
-                                    } else {
-                                        None
-                                    };
-                                    (playing, title)
-                                });
+                        let (playing, title, position) = manager.GetCurrentSession().ok().map_or(
+                            (false, None, None),
+                            |session| {
+                                let playing = session
+                                    .GetPlaybackInfo()
+                                    .and_then(|info| info.PlaybackStatus())
+                                    .is_ok_and(|status| status == PlaybackStatus::Playing);
+                                let title = if playing {
+                                    session
+                                        .TryGetMediaPropertiesAsync()
+                                        .and_then(|request| request.get())
+                                        .and_then(|props| props.Title())
+                                        .ok()
+                                        .map(|title| {
+                                            title
+                                                .to_string_lossy()
+                                                .chars()
+                                                .take(240)
+                                                .collect::<String>()
+                                        })
+                                        .filter(|text| !text.is_empty())
+                                } else {
+                                    None
+                                };
+                                let position = session
+                                    .GetTimelineProperties()
+                                    .and_then(|line| line.Position())
+                                    .ok()
+                                    .and_then(|time| {
+                                        u32::try_from(time.Duration / 10_000_000).ok()
+                                    });
+                                (playing, title, position)
+                            },
+                        );
                         if let Ok(mut item) = MEDIA.write() {
-                            *item = (playing, title);
+                            *item = (playing, title, position);
                         }
                         std::thread::sleep(Duration::from_secs(2));
                     },
@@ -321,3 +338,5 @@ mod platform {
         Err("此功能仅支持 Windows".into())
     }
 }
+
+pub(crate) use platform::idle_seconds as input_idle;

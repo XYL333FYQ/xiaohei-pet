@@ -17,6 +17,9 @@ const MENU_BOSS: &str = "tray_boss_toggle";
 const MENU_QUIT: &str = "tray_quit";
 
 pub struct TrayState {
+    menu: Menu<tauri::Wry>,
+    watch_item: MenuItem<tauri::Wry>,
+    focus_item: MenuItem<tauri::Wry>,
     black_item: CheckMenuItem<tauri::Wry>,
     white_item: CheckMenuItem<tauri::Wry>,
     boss_item: MenuItem<tauri::Wry>,
@@ -37,6 +40,15 @@ pub enum OfficeTrayStatus {
 }
 
 impl OfficeTrayStatus {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::Waiting => "waiting",
+            Self::Completed => "completed",
+            Self::Review => "failed",
+        }
+    }
     fn label(self) -> &'static str {
         match self {
             Self::Idle => "打开办公",
@@ -49,6 +61,24 @@ impl OfficeTrayStatus {
 }
 
 impl TrayState {
+    pub fn presence(
+        &self,
+        quiet: bool,
+        watch: crate::presence::Watch,
+        _mode: crate::presence::Focus,
+    ) {
+        use crate::presence::Watch;
+        let _ = self.watch_item.set_text(match watch {
+            Watch::Off => "陪看设置",
+            Watch::Active => "暂停陪看",
+            Watch::Paused => "恢复陪看",
+        });
+        let _ = self.focus_item.set_text(if quiet {
+            "退出专注"
+        } else {
+            "进入专注"
+        });
+    }
     pub fn sync_variant(&self, variant: HumanoidVariant) {
         self.saved_white
             .store(variant == HumanoidVariant::White, Ordering::Relaxed);
@@ -119,6 +149,8 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
     )?;
     let settings_item = MenuItem::with_id(app, MENU_SETTINGS, "打开设置", true, None::<&str>)?;
     let boss_item = MenuItem::with_id(app, MENU_BOSS, boss_label(false), true, None::<&str>)?;
+    let watch_item = MenuItem::with_id(app, "tray_watch", "陪看设置", true, None::<&str>)?;
+    let focus_item = MenuItem::with_id(app, "tray_focus", "进入专注", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "退出", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -129,6 +161,8 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
             &sep1,
             &chat_item,
             &office_item,
+            &focus_item,
+            &watch_item,
             &settings_item,
             &boss_item,
             &sep2,
@@ -154,6 +188,9 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
         builder = builder.icon(icon);
     }
     Ok(TrayState {
+        menu,
+        watch_item,
+        focus_item,
         black_item,
         white_item,
         boss_item,
@@ -187,9 +224,19 @@ fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
             });
             return;
         }
-        MENU_SETTINGS => {
-            win_platform::show_main_window(app);
-            let _ = app.emit("evt_open_settings", ());
+        "tray_focus" => {
+            let _ = crate::presence::toggle_focus(app);
+            return;
+        }
+        "tray_watch" if crate::presence::watch_started(app) => {
+            let _ = crate::presence::toggle_watch(app);
+            return;
+        }
+        MENU_SETTINGS | "tray_watch" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::ui_windows::open_preferences(&app);
+            });
             return;
         }
         MENU_QUIT => {
@@ -217,4 +264,20 @@ fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
     ) {
         eprintln!("[tray] failed to notify frontend of appearance change: {error}");
     }
+}
+
+#[tauri::command]
+pub async fn cmd_pet_menu(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, TrayState>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("无效的快捷菜单窗口".into());
+    }
+    window.popup_menu(&state.menu).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn cmd_office_badge(state: tauri::State<'_, TrayState>) -> &'static str {
+    state.office_status().code()
 }

@@ -1,84 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-
-#[derive(Clone, Debug, Serialize)]
-pub struct ShortcutStatus {
-    boss: Option<&'static str>,
-    clipboard: Option<&'static str>,
-    capture: Option<&'static str>,
-}
-
-fn first_available(
-    keys: [&'static str; 2],
-    mut register: impl FnMut(&'static str) -> bool,
-) -> Option<&'static str> {
-    keys.into_iter().find(|key| register(key))
-}
-
-pub fn register_shortcuts(app: &AppHandle) {
-    fn attach(
-        app: &AppHandle,
-        keys: [&'static str; 2],
-        action: fn(&AppHandle) -> Result<(), String>,
-    ) -> Option<&'static str> {
-        first_available(keys, |key| {
-            let result = app
-                .global_shortcut()
-                .on_shortcut(key, move |app, _, event| {
-                    if event.state != ShortcutState::Pressed {
-                        return;
-                    }
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(error) = action(&app) {
-                            eprintln!("[shortcut] {key}: {error}");
-                        }
-                    });
-                });
-            if let Err(error) = &result {
-                eprintln!("[shortcut] can't register {key}: {error}");
-            }
-            result.is_ok()
-        })
-    }
-    fn toggle(app: &AppHandle) -> Result<(), String> {
-        crate::win_platform::toggle_boss_key(app);
-        Ok(())
-    }
-    app.manage(ShortcutStatus {
-        boss: attach(app, ["Alt+H", "Ctrl+Alt+H"], toggle),
-        clipboard: attach(app, ["Alt+X", "Ctrl+Alt+X"], attach_clipboard),
-        capture: attach(app, ["Alt+A", "Ctrl+Alt+A"], open_capture),
-    });
-}
-
-#[tauri::command]
-pub fn cmd_shortcut_status(state: tauri::State<'_, ShortcutStatus>) -> ShortcutStatus {
-    state.inner().clone()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uses_spare_shortcut_when_primary_is_in_use() {
-        assert_eq!(
-            first_available(["Alt+A", "Ctrl+Alt+A"], |key| key.starts_with("Ctrl")),
-            Some("Ctrl+Alt+A")
-        );
-        assert_eq!(first_available(["Alt+A", "Ctrl+Alt+A"], |_| false), None);
-    }
-}
-
 #[derive(Default)]
 pub struct ChatInput(Mutex<Vec<Input>>);
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Input {
+    Settings,
+    Onboarding,
     Clipboard {
         text: String,
     },
@@ -101,7 +31,7 @@ pub fn open_chat(app: &AppHandle) -> Result<(), String> {
     let window = if let Some(window) = app.get_webview_window("chat") {
         window
     } else {
-        let window = WebviewWindowBuilder::new(
+        WebviewWindowBuilder::new(
             app,
             "chat",
             WebviewUrl::App("index.html?window=chat".into()),
@@ -111,14 +41,7 @@ pub fn open_chat(app: &AppHandle) -> Result<(), String> {
         .min_inner_size(400.0, 500.0)
         .visible(false)
         .build()
-        .map_err(|e| e.to_string())?;
-        let app = app.clone();
-        window.on_window_event(move |event| {
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
-                let _ = app.emit_to("main", "evt_companion_watch_stopped", ());
-            }
-        });
-        window
+        .map_err(|e| e.to_string())?
     };
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
@@ -264,4 +187,21 @@ pub fn cmd_take_chat_input(
     }
     let mut pending = state.0.lock().unwrap_or_else(|e| e.into_inner());
     Ok(std::mem::take(&mut *pending))
+}
+
+#[tauri::command]
+pub async fn cmd_open_preferences(app: AppHandle) -> Result<(), String> {
+    open_preferences(&app)
+}
+pub fn open_preferences(app: &AppHandle) -> Result<(), String> {
+    push_chat_input(app, Input::Settings)
+}
+pub fn onboarding(app: &AppHandle) {
+    let path = app.state::<crate::DataDirectory>().0.join("introduced-v2");
+    if path.is_file() {
+        return;
+    }
+    if push_chat_input(app, Input::Onboarding).is_ok() {
+        let _ = std::fs::write(path, b"2");
+    }
 }

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { readLocal, writeLocal } from './localPreferences';
 import './OfficeWindow.css';
 
 type Trust = 'plan' | 'ask' | 'full';
@@ -108,7 +109,11 @@ export function mountOfficeWindow(container: HTMLElement): void {
   const top = node('header', '', 'xoffice-header');
   const status = node('span', '未连接');
   status.setAttribute('role', 'status');
-  top.append(node('h1', '办公'), status);
+  const reviewLink = button('查看待确认项', () => {
+    review.scrollIntoView({ block: 'nearest' }); review.querySelector<HTMLElement>('button, input, textarea')?.focus();
+  });
+  reviewLink.hidden = true;
+  top.append(node('h1', '小黑办公'), status, reviewLink);
 
   const side = node('aside', '', 'xoffice-sidebar');
   const workspacePath = node('div', '未选择目录', 'xoffice-path');
@@ -143,7 +148,7 @@ export function mountOfficeWindow(container: HTMLElement): void {
     const allowed = ambient.checked;
     void run(async () => render(await invoke<OfficeView>('office_set_ambient', { allowed })));
   });
-  const ambientLabel = label('允许小黑在此目录发起陪伴任务', ambient);
+  const ambientLabel = label('允许小黑将我在聊天中交代的任务交到此目录', ambient);
   ambientLabel.className = 'xoffice-ambient';
 
   const modelSettings = node('details', '', 'xoffice-model');
@@ -164,7 +169,8 @@ export function mountOfficeWindow(container: HTMLElement): void {
   const save = node('button', '保存模型');
   save.type = 'submit';
   source.addEventListener('change', () => { separate.hidden = source.value === 'shared'; });
-  modelForm.append(label('配置来源', source), separate, keyStatus, save);
+  const sharedSettings = button('打开小黑设置', () => { void run(async () => {await invoke('cmd_open_preferences');}); });
+  modelForm.append(label('配置来源', source), separate, keyStatus, sharedSettings, save);
   modelSettings.append(node('summary', '办公模型'), modelForm);
   modelForm.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -203,7 +209,7 @@ export function mountOfficeWindow(container: HTMLElement): void {
     void run(async () => { await invoke('office_cancel'); });
   });
   const actions = node('div', '', 'xoffice-actions');
-  actions.append(stop, send);
+  actions.append(node('span', 'Ctrl+Enter 发送', 'xoffice-keyhint'), stop, send);
   composer.append(prompt, actions);
   main.append(history, review, errorBanner, composer);
   root.append(top, side, main);
@@ -238,7 +244,6 @@ export function mountOfficeWindow(container: HTMLElement): void {
   }
 
   async function connect(path: string): Promise<void> {
-    state.path = path;
     renderControls();
     const latest = await invoke<OfficeView>('office_connect', { path });
     render(latest);
@@ -273,6 +278,8 @@ export function mountOfficeWindow(container: HTMLElement): void {
     status.textContent = state.permissions.length || state.questions.length ? '等待确认'
       : state.busy ? '任务进行中' : pending ? '正在处理'
       : state.connected ? 'Crush 已连接' : '未连接';
+    reviewLink.hidden = !state.permissions.length && !state.questions.length;
+    reviewLink.textContent = '待处理 ' + (state.permissions.length + state.questions.length);
     errorBanner.textContent = problem ?? state.problem ?? '';
     errorBanner.hidden = !errorBanner.textContent;
   }
@@ -385,6 +392,12 @@ export function mountOfficeWindow(container: HTMLElement): void {
   }
 
   function render(next: OfficeView): void {
+    if (closed) return;
+    if (state.path === next.path && state.connected === next.connected && next.revision < state.revision) return;
+    if (state.path !== next.path || state.session !== next.session) {
+      storeOfficeDraft();
+      prompt.value = next.path && next.session ? readLocal(draftKey(next)) || '' : '';
+    }
     state = next;
     const signature = JSON.stringify([state.session, state.sessions.map((session) => [session.id, session.title])]);
     if (sessionSignature !== signature) {
@@ -414,11 +427,18 @@ export function mountOfficeWindow(container: HTMLElement): void {
     if (!text.trim()) return;
     void run(async () => {
       await invoke('office_send', { text });
-      if (prompt.value === text) prompt.value = '';
+      if (prompt.value === text) {prompt.value = ''; storeOfficeDraft();}
     });
   });
 
-  prompt.addEventListener('input', renderControls);
+  function draftKey(view: OfficeView) {
+    return 'xiaohei.office.draft.' + JSON.stringify([view.path, view.session]);
+  }
+  function storeOfficeDraft() {
+    if (!state.path || !state.session) return;
+    writeLocal(draftKey(state),prompt.value || null);
+  }
+  prompt.addEventListener('input', () => {storeOfficeDraft(); renderControls();});
   prompt.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing && !send.disabled) {
       event.preventDefault();

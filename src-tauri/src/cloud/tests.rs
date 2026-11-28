@@ -26,7 +26,7 @@ fn rejects_remote_attachment_and_unknown_image_format() {
 fn creates_and_resumes_history_and_deduplicates_memories() {
     let mut db = Connection::open_in_memory().unwrap();
     init_db(&db).unwrap();
-    let (id, user, assistant) = save_turn(
+    let (id, user, assistant, new_memories) = save_turn(
         &mut db,
         None,
         "叫我小雪",
@@ -35,6 +35,7 @@ fn creates_and_resumes_history_and_deduplicates_memories() {
         true,
     )
     .unwrap();
+    assert_eq!(new_memories.len(), 1);
     assert_eq!(user.role, "user");
     assert!(user.had_image);
     assert_eq!(assistant.text, "好，小雪！");
@@ -75,36 +76,27 @@ fn empty_output_or_overlarge_scene_is_handled() {
 }
 
 #[test]
-fn permits_only_ambient_desktop_effects_authorized_by_preferences() {
-    let reply = r#"{"action":{"steps":[
-        {"kind":"effect","effect":{"kind":"open","target_id":"window:3"}},
-        {"kind":"effect","effect":{"kind":"focus","target_id":"missing"}},
-        {"kind":"effect","effect":{"kind":"file_task","text":"整理项目文件"}}
-    ]}}"#;
-    for (mode, ambient, expected) in [
-        ("performance", true, 0),
-        ("open", false, 0),
-        ("open", true, 1),
-        ("files", true, 2),
-    ] {
-        let scene = json!({"allowed_effects":mode, "targets":[{"id":"window:3","kind":"window"}]});
-        let action = parse_reply(
-            reply,
-            ReplyContext {
-                scene: Some(&scene),
-                ambient,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .action
-        .unwrap();
-        assert_eq!(
-            action["steps"].as_array().unwrap().len(),
-            expected,
-            "{mode}, {ambient}"
-        );
-    }
+fn rejects_effects_in_all_model_plans_and_drops_dependents_of_invalid_cues() {
+    let reply = r#"{"action":{"steps":[{"kind":"effect","effect":{"kind":"open","target_id":"window:3"}}],"motion_plan":{"version":2,"cues":[
+        {"id":"unsafe","kind":"effect","start_ms":0,"duration_ms":1000},
+        {"id":"dependent","kind":"say","text":"did it","after":"unsafe","start_ms":1,"duration_ms":500},
+        {"id":"valid","kind":"play","anim":"sit","start_ms":0,"duration_ms":500},
+        {"id":"valid","kind":"play","anim":"sit","start_ms":0,"duration_ms":500},
+        {"id":"late","kind":"play","anim":"sit","start_ms":35000,"duration_ms":500}
+    ]}}}"#;
+    let scene = json!({"allowed_effects":"files", "targets":[{"id":"window:3","kind":"window"}]});
+    let reply = parse_reply(
+        reply,
+        ReplyContext {
+            scene: Some(&scene),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let action = reply.action.unwrap();
+    assert!(action["steps"].as_array().unwrap().is_empty());
+    assert_eq!(action["motion_plan"]["cues"].as_array().unwrap().len(), 1);
+    assert_eq!(action["motion_plan"]["cues"][0]["id"], "valid");
 }
 
 #[test]

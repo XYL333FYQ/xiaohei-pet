@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { DesktopMovement } from '../types/protocol';
+import type { DesktopMovement, MotionResult } from '../types/protocol';
 
 export interface DesktopRect {
   x: number;
@@ -30,16 +30,19 @@ export interface DesktopScene {
   support_id: string | null;
 }
 
-export type DesktopPhase = 'idle' | 'walk' | 'climb' | 'jump' | 'fall' | 'stumble' | 'drag' | 'portal';
+export type DesktopPhase = 'observe' | 'sit' | 'rise' | 'idle' | 'walk' | 'climb' | 'jump' | 'fall' | 'stumble' | 'drag' | 'portal';
 
 interface Result {
   id: number;
   ok: boolean;
+  outcome: MotionResult;
 }
 
 export interface DesktopMotion {
   phase: DesktopPhase;
   facing: number;
+  progress: number;
+  perched: boolean;
   active_id: number | null;
   result: Result | null;
 }
@@ -47,12 +50,12 @@ export interface DesktopMotion {
 export const getDesktopScene = () => invoke<DesktopScene | null>('cmd_desktop_scene');
 
 interface Waiter {
-  finish(ok: boolean): void;
+  finish(outcome: MotionResult): void;
 }
 
 /** Correlates accepted desktop actions with native motion completion. */
 export class DesktopMotionBridge {
-  private readonly results = new Map<number, boolean>();
+  private readonly results = new Map<number, MotionResult>();
   private readonly waiters = new Map<number, Waiter>();
   private unlisten?: UnlistenFn;
   private disposed = false;
@@ -60,13 +63,13 @@ export class DesktopMotionBridge {
   async start(onMotion: (motion: DesktopMotion) => void): Promise<void> {
     const unlisten = await listen<DesktopMotion>('evt_desktop_motion', ({ payload }) => {
       if (payload.result) {
-        const { id, ok } = payload.result;
-        this.results.set(id, ok);
+        const { id, outcome } = payload.result;
+        this.results.set(id, outcome);
         if (this.results.size > 24) {
           const oldest = this.results.keys().next().value;
           if (oldest !== undefined) this.results.delete(oldest);
         }
-        this.waiters.get(id)?.finish(ok);
+        this.waiters.get(id)?.finish(outcome);
       }
       onMotion(payload);
     });
@@ -74,22 +77,29 @@ export class DesktopMotionBridge {
     else this.unlisten = unlisten;
   }
 
-  async move(kind: Exclude<DesktopMovement, 'look'>, targetId: string, signal: AbortSignal, x?: number): Promise<boolean> {
-    if (this.disposed || signal.aborted) return false;
-    const id = await invoke<number>('cmd_desktop_action', { request: { kind, target_id: targetId, x } });
+  async move(kind: Exclude<DesktopMovement, 'look'>, targetId: string, signal: AbortSignal, x?: number): Promise<MotionResult> {
+    if (this.disposed || signal.aborted) return 'cancelled';
+    let id: number;
+    try {
+      id = await invoke<number>('cmd_desktop_action', { request: { kind, target_id: targetId, x } });
+    } catch {
+      if (signal.aborted) return 'cancelled';
+      const scene = await getDesktopScene();
+      return scene?.targets.some(target => target.id === targetId) ? 'blocked' : 'target_lost';
+    }
     const cancel = () => { void invoke('cmd_desktop_cancel', { id }).catch(() => undefined); };
-    if (this.disposed || signal.aborted) { cancel(); return false; }
+    if (this.disposed || signal.aborted) { cancel(); return 'cancelled'; }
     const existing = this.results.get(id);
     if (existing !== undefined) return existing;
 
     return new Promise(resolve => {
-      const finish = (ok: boolean) => {
+      const finish = (outcome: MotionResult) => {
         clearTimeout(timeout);
         signal.removeEventListener('abort', abort);
         this.waiters.delete(id);
-        resolve(ok);
+        resolve(outcome);
       };
-      const abort = () => { cancel(); finish(false); };
+      const abort = () => { cancel(); finish('cancelled'); };
       const timeout = window.setTimeout(abort, 9_000);
       this.waiters.set(id, { finish });
       signal.addEventListener('abort', abort, { once: true });
@@ -99,7 +109,7 @@ export class DesktopMotionBridge {
   dispose(): void {
     this.disposed = true;
     this.unlisten?.();
-    for (const waiter of this.waiters.values()) waiter.finish(false);
+    for (const waiter of this.waiters.values()) waiter.finish('cancelled');
     this.results.clear();
   }
 }

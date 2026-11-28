@@ -9,7 +9,7 @@ afterEach(() => vi.useRealTimers());
 describe('desktop companion', () => {
   it('loads event-only defaults and permits choosing the behavior locally', () => {
     expect(normalizeCompanionPreferences({ mode: 'nonsense', watching: true, capture: 'continuous' }))
-      .toEqual({ mode: 'events', watching: true, capture: 'continuous', effects: 'performance', signals: ['music', 'focus', 'power', 'idle'] });
+      .toEqual({ mode: 'events', watching: false, sharing: ['music','focus','power','idle'], capture: 'continuous', effects: 'performance', signals: ['music', 'focus', 'power', 'idle'] });
   });
 
   it('merges events, respects cooldown and ignores a result after hiding', async () => {
@@ -75,7 +75,8 @@ describe('desktop companion', () => {
     await vi.advanceTimersByTimeAsync(4000);
     expect(capture).not.toHaveBeenCalled();
     expect(onReply).toHaveBeenCalledWith({ base_anim: 'sit', speech: '看看' });
-    controller.configure(normalizeCompanionPreferences({ mode: 'manual', watching: true }));
+    controller.configure(normalizeCompanionPreferences({mode:'manual'}));
+    controller.setPresence({watch:'active',epoch:5,quiet:false});
     await vi.advanceTimersByTimeAsync(61_000);
     expect(capture).toHaveBeenCalledOnce();
     expect(request).toHaveBeenLastCalledWith(expect.objectContaining({

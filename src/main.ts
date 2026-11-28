@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { getDesktopScene } from './bridge/desktopBridge';
 import { PetDirector } from './scene/petDirector';
@@ -488,6 +489,8 @@ async function bootstrap(): Promise<void> {
     else if (silhouette && !dragViewport) {
       nextBoxes = modalHitbox ? [...petPixels, modalHitbox] : petPixels;
     }
+    const officeHitbox = hidden ? null : director?.officeHitbox();
+    if (officeHitbox) nextBoxes = [...nextBoxes, officeHitbox];
     lastHitboxReportMs = nowMs;
 
     if (
@@ -583,7 +586,7 @@ async function bootstrap(): Promise<void> {
       if (inTauri) {
         evt.preventDefault();
         if (isPointInCachedHitbox(evt.clientX, evt.clientY)) {
-          settingsModal?.open();
+          void invoke('cmd_pet_menu').catch(error => console.warn('Pet menu', error));
         }
         return;
       }
@@ -598,18 +601,25 @@ async function bootstrap(): Promise<void> {
   renderer.domElement.addEventListener(
     'wheel',
     (evt) => {
-      evt.preventDefault();
-      petFSM.notifyActivity();
       if (!inTauri && stage0OrbitMode) {
+        evt.preventDefault();
         orbit.distance = THREE.MathUtils.clamp(
           orbit.distance + evt.deltaY * 0.0018,
           0.6,
           6.0
         );
         applyCameraOrbit();
-      } else if (evt.deltaY !== 0 && isPointInCachedHitbox(evt.clientX, evt.clientY)) {
+      } else if (evt.shiftKey && evt.deltaY !== 0 && isPointInCachedHitbox(evt.clientX, evt.clientY)) {
+        evt.preventDefault();
+        petFSM.notifyActivity();
         const steps = evt.deltaY < 0 ? 1 : -1;
         void adjustSystemVolume(steps);
+      } else if (inTauri) {
+        evt.preventDefault();
+        void invoke('cmd_forward_wheel', {
+          deltaX: evt.deltaX, deltaY: evt.deltaY, deltaMode: evt.deltaMode,
+          ctrl: evt.ctrlKey, alt: evt.altKey,
+        }).catch(error => console.debug('Wheel routing', error));
       }
     },
     { passive: false, signal: ac.signal }
@@ -867,6 +877,7 @@ async function bootstrap(): Promise<void> {
   };
 
   let appearanceRevision = 0;
+  let preferenceRevision = 0;
   let fullscreenRevision = 0;
   let bossRevision = 0;
   const applyExternalVariant = (variant: HumanoidVariant): void => {
@@ -877,6 +888,12 @@ async function bootstrap(): Promise<void> {
     }
   };
   await Promise.all([
+    ...(inTauri ? [registerListener(listen<AppSettings>('evt_settings_applied', ({ payload }) => {
+      preferenceRevision++;
+      appearanceRevision++;
+      settingsSync.applyPersistedSnapshot(payload);
+      settingsModal?.updateSettings(payload);
+    }))] : []),
     registerListener(
       onCursorGlobal((evt) => {
         if (isEffectivelyHidden()) {
@@ -937,12 +954,17 @@ async function bootstrap(): Promise<void> {
 
   if (inTauri) {
     await director?.start();
-    const prior = { appearanceRevision, bossRevision, fullscreenRevision };
+    const prior = { appearanceRevision, bossRevision, fullscreenRevision, preferenceRevision };
     const snapshot = await overlayReady();
     if (disposed) return;
     if (bossRevision === prior.bossRevision) visibility.setBossHidden(snapshot.hidden);
     if (fullscreenRevision === prior.fullscreenRevision) visibility.setFullscreenActive(snapshot.is_fullscreen);
-    if (appearanceRevision === prior.appearanceRevision) applyExternalVariant(snapshot.settings.humanoid_variant);
+    if (preferenceRevision === prior.preferenceRevision) {
+      const latest = { ...snapshot.settings };
+      if (appearanceRevision !== prior.appearanceRevision) latest.humanoid_variant = currentSettings.humanoid_variant;
+      settingsSync.applyPersistedSnapshot(latest);
+      settingsModal?.updateSettings(latest);
+    }
   }
   syncVisibilityAndFullscreen();
   await formCoordinator.setVariant(currentSettings.humanoid_variant);

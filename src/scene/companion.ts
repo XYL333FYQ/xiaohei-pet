@@ -17,6 +17,7 @@ export interface CompanionPreferences {
   watching: boolean;
   effects: 'performance' | 'open' | 'files';
   signals: CompanionSignal[];
+  sharing?: CompanionSignal[];
 }
 
 export interface DesktopContext {
@@ -24,6 +25,7 @@ export interface DesktopContext {
   window_title?: string;
   track?: string;
   music_playing: boolean;
+  music_position_seconds?: number;
   battery_percent?: number;
   charging?: boolean;
   idle_seconds: number;
@@ -37,6 +39,8 @@ interface PlanContext {
   image?: string;
   image_rect?: DesktopRect;
   scene?: unknown;
+  watch_epoch?: number;
+  remember?: boolean;
 }
 
 interface AmbientReply {
@@ -58,7 +62,8 @@ export function normalizeCompanionPreferences(value: unknown): CompanionPreferen
   return {
     mode: data.mode === 'occasional' || data.mode === 'manual' ? data.mode : 'events',
     capture: data.capture === 'events' || data.capture === 'continuous' ? data.capture : 'explicit',
-    watching: data.watching === true,
+    watching: false,
+    sharing: Array.isArray(data.sharing) ? SIGNALS.filter(key=>data.sharing?.includes(key)) : [...SIGNALS],
     effects: data.effects === 'open' || data.effects === 'files' ? data.effects : 'performance',
     signals: Array.isArray(data.signals)
       ? SIGNALS.filter(signal => data.signals?.includes(signal))
@@ -83,7 +88,10 @@ export async function writeCompanionPreferences(preferences: CompanionPreference
 export class CompanionController {
   private preferences = readCompanionPreferences();
   private context: DesktopContext | undefined;
-  private readonly events = new Set<string>();
+  private readonly events = new Map<string,number>();
+  private readonly recent = new Map<string,number>();
+  private presence = { watch: 'off', epoch: 0, quiet: false };
+
   private timeout: number | undefined;
   private interval: number | undefined;
   private previousSent = Number.NEGATIVE_INFINITY;
@@ -108,39 +116,47 @@ export class CompanionController {
       await Promise.all([
         listen<DesktopContext>('evt_desktop_context', ({ payload }) => this.observe(payload)).then(own),
         listen<CompanionPreferences>('evt_companion_preferences', ({ payload }) => this.configure(payload)).then(own),
-        listen('evt_companion_watch_stopped', () => {
-          if (this.preferences.watching) this.configure({ ...this.preferences, watching: false });
-        }).then(own),
+        listen<typeof this.presence>('evt_presence_changed', ({payload}) => this.setPresence(payload)).then(own),
       ]);
-      const initial = await invoke<DesktopContext>('cmd_desktop_context');
+      const [initial,status] = await Promise.all([invoke<DesktopContext>('cmd_desktop_context'),invoke<typeof this.presence>('cmd_presence_status')]);
+      if (status && !this.disposed && status.epoch >= this.presence.epoch) this.setPresence(status);
       if (this.disposed) return;
       if (!this.context) this.observe(initial);
-      this.interval = window.setInterval(() => this.checkTimers(), 15_000);
+      this.interval = window.setInterval(() => this.checkTimers(), 5_000);
     } catch (error) {
       this.options.onError?.(error);
     }
   }
 
   configure(preferences: CompanionPreferences): void {
-    const wasWatching = this.preferences.watching;
     this.preferences = normalizeCompanionPreferences(preferences);
     this.invalidate();
-    if (!wasWatching && this.preferences.watching) {
+  }
+
+  setPresence(value: typeof this.presence): void {
+    if (value.epoch < this.presence.epoch) return;
+    const prior = this.presence;
+    this.presence = value;
+    if (prior.epoch === value.epoch && prior.quiet === value.quiet && prior.watch === value.watch) return;
+    this.invalidate();
+    if (value.watch === 'active' && !value.quiet) {
       this.nextWatchReaction = Date.now() + WATCH_REACTION_MS;
-      this.enqueue('watch_started');
+      this.enqueue('watch');
     }
   }
+
+  interruptAmbient(): void { this.invalidate(); }
 
   observe(context: DesktopContext): void {
     if (this.disposed) return;
     const previous = this.context;
     this.context = context;
-    if (!previous || !this.allowed()) return;
+    if (!previous || !this.allowed() || !this.options.isVisible() || this.preferences.mode === 'manual') return;
     const signals = this.preferences.signals;
     if (signals.includes('music') && context.music_playing &&
       (!previous.music_playing || previous.track !== context.track)) this.enqueue('music');
     if (signals.includes('focus') && context.window_title &&
-      (previous.app_name !== context.app_name || previous.window_title !== context.window_title)) this.enqueue('focus');
+      (previous.app_name !== context.app_name || !previous.window_title)) this.enqueue('focus');
     const batteryBand = (value?: number): boolean => value !== undefined && value <= 20;
     if (signals.includes('power') && (
       (context.charging !== undefined && previous.charging !== context.charging) ||
@@ -164,8 +180,8 @@ export class CompanionController {
   }
 
   private allowed(): boolean {
-    return !this.disposed && this.options.isVisible() &&
-      (this.preferences.mode !== 'manual' || this.preferences.watching);
+    return !this.disposed && !this.presence.quiet &&
+      ((this.preferences.mode !== 'manual' && this.options.isVisible()) || this.presence.watch === 'active');
   }
 
   private invalidate(): void {
@@ -178,10 +194,10 @@ export class CompanionController {
   private checkTimers(): void {
     if (!this.allowed()) return;
     const now = Date.now();
-    if ((this.preferences.watching || this.preferences.capture === 'continuous') && now >= this.nextWatchReaction) {
+    if (this.presence.watch === 'active' && now >= this.nextWatchReaction) {
       this.nextWatchReaction = now + WATCH_REACTION_MS;
       this.enqueue('watch');
-    } else if (this.preferences.mode === 'occasional' && now >= this.nextQuietReaction) {
+    } else if (this.options.isVisible() && this.preferences.mode === 'occasional' && now >= this.nextQuietReaction) {
       this.nextQuietReaction = now + IDLE_REACTION_MS;
       this.enqueue('occasional');
     }
@@ -189,7 +205,15 @@ export class CompanionController {
 
   private enqueue(event: string): void {
     if (!this.allowed()) return;
-    this.events.add(event);
+    const now=Date.now();
+    if (event !== 'watch') {
+      const c=this.context;
+      const signature=JSON.stringify([event,event==='music'?c?.track:event==='focus'?c?.app_name:event==='power'?[c?.charging,(c?.battery_percent??100)<=20]:null]);
+      for (const [key,at] of this.recent) if(now-at>300_000) this.recent.delete(key);
+      if(this.recent.has(signature)) return;
+      this.recent.set(signature,now);
+    }
+    this.events.set(event,now);
     this.schedule();
   }
 
@@ -204,41 +228,45 @@ export class CompanionController {
 
   private async flush(): Promise<void> {
     if (!this.allowed() || this.waiting || this.events.size === 0) return;
-    const event = [...this.events].join(', ');
+    const keys=[...this.events].filter(([,at])=>Date.now()-at<75_000).map(([key])=>key);
+    const event=keys.join(', ');
     this.events.clear();
+    if (!event) return;
     const version = this.version;
     this.waiting = true;
-    this.previousSent = Date.now();
+
     const snapshot = this.context;
-    const { watching, capture, effects } = this.preferences;
+    const {epoch,watch}=this.presence;
+    const sharing=this.preferences.sharing ?? SIGNALS;
     try {
-      const includeScreen = watching || capture === 'continuous' ||
-        (capture === 'events' && event !== 'occasional');
-      const captureImage = this.options.capture ??
-        (() => invoke<DesktopCapture>('cmd_capture_desktop', { target: { kind: 'active_window' } }));
-      const [rawScene, screenshot] = await Promise.all([
+      const wantsFrame=keys.includes('watch') && watch==='active';
+      const takeFrame=this.options.capture ?? (()=>invoke<DesktopCapture | undefined>('cmd_watch_frame',{epoch}));
+      const [rawScene,screenshot]=await Promise.all([
         this.options.getScene(),
-        includeScreen ? captureImage().catch(() => undefined) : undefined,
+        wantsFrame ? takeFrame().catch(()=>undefined) : undefined,
       ]);
-      if (version !== this.version || !this.allowed()) return;
-      const scene = rawScene && typeof rawScene === 'object'
-        ? { ...rawScene, allowed_effects: effects }
-        : { allowed_effects: effects };
-      const context: PlanContext = {
-        event, scene,
-        ...(screenshot ? {
-          image: screenshot.image,
-          image_rect: { x: screenshot.x, y: screenshot.y, width: screenshot.width, height: screenshot.height },
-        } : {}),
-        app_name: snapshot?.app_name,
-        window_title: snapshot?.window_title,
-        track: snapshot?.music_playing ? snapshot.track : undefined,
+      if(version!==this.version || !this.allowed() || (!screenshot && keys.every(k=>k==='watch'))) return;
+      const scene=rawScene && typeof rawScene==='object' ? {...rawScene} : undefined;
+      if(scene && 'targets' in scene && Array.isArray(scene.targets) && !sharing.includes('focus')){
+        scene.targets=scene.targets.map(({id,kind,left,right,y})=>({id,kind,left,right,y}));
+      }
+      const context:PlanContext={
+        event,scene, remember: allowRemember(),
+        ...(sharing.includes('focus')?{app_name:snapshot?.app_name,window_title:snapshot?.window_title}:{}),
+        ...(sharing.includes('music')?{music_playing:snapshot?.music_playing,track:snapshot?.track,music_position_seconds:snapshot?.music_position_seconds}:{}),
+        ...(sharing.includes('power')?{battery_percent:snapshot?.battery_percent,charging:snapshot?.charging}:{}),
+        ...(sharing.includes('idle')?{idle_seconds:snapshot?.idle_seconds}:{}),
+        ...(screenshot?{image:screenshot.image,watch_epoch:epoch,image_rect:{x:screenshot.x,y:screenshot.y,width:screenshot.width,height:screenshot.height}}:{}),
       };
+      this.previousSent=Date.now();
       const request = this.options.request ??
         (payload => invoke<AmbientReply>('cmd_ambient_plan', { context: payload }));
       const result = await request(context);
       if (version !== this.version || !this.allowed()) return;
-      if (result.action || result.speech) {
+      if (screenshot && result.speech && !this.options.request) {
+        void invoke('cmd_watch_comment',{epoch,comment:result.speech}).catch(()=>undefined);
+      }
+      if (this.options.isVisible() && (result.action || result.speech)) {
         this.options.onReply({
           ...result.action,
           speech: result.action?.speech ?? result.speech,
@@ -251,4 +279,9 @@ export class CompanionController {
       this.schedule();
     }
   }
+}
+
+function allowRemember(): boolean {
+  try {return window.localStorage.getItem('xiaohei.remember-preferences') !== 'false';}
+  catch {return false;}
 }

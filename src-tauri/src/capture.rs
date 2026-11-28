@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CaptureTarget {
     ActiveWindow,
+    #[serde(skip)]
+    WatchWindow {
+        raw: isize,
+        pid: u32,
+    },
     Region {
         x: i32,
         y: i32,
@@ -31,6 +36,8 @@ pub struct MonitorRect {
 
 #[derive(Serialize)]
 pub struct Screenshot {
+    #[serde(skip)]
+    pub(crate) thumbnail: Vec<u8>,
     #[serde(flatten)]
     rect: Rect,
     image: String,
@@ -55,6 +62,14 @@ pub fn cmd_desktop_monitors(app: tauri::AppHandle) -> Result<Vec<MonitorRect>, S
 
 #[tauri::command]
 pub async fn cmd_capture_desktop(target: CaptureTarget) -> Result<Screenshot, String> {
+    bounded_capture(target).await
+}
+
+pub async fn capture_watch(raw: isize, pid: u32) -> Result<Screenshot, String> {
+    bounded_capture(CaptureTarget::WatchWindow { raw, pid }).await
+}
+
+async fn bounded_capture(target: CaptureTarget) -> Result<Screenshot, String> {
     // PrintWindow can block on an unrelated application. Bound both pending capture
     // work and the time the caller waits, keeping rendering and chat responsive.
     static CAPTURE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -280,7 +295,12 @@ mod platform {
         })
     }
 
-    fn from_window(screen: &Screen, hwnd: HWND, region: Rect) -> Result<RgbImage, String> {
+    fn from_window(
+        screen: &Screen,
+        hwnd: HWND,
+        region: Rect,
+        screen_fallback: bool,
+    ) -> Result<RgbImage, String> {
         if u64::from(region.width) * u64::from(region.height) <= MAX_PRINT_PIXELS
             && !unsafe { IsHungAppWindow(hwnd) }.as_bool()
         {
@@ -304,7 +324,7 @@ mod platform {
             }
         }
         // If focus has since moved to another app, a screen crop could disclose its contents.
-        if unsafe { GetForegroundWindow() } != hwnd {
+        if !screen_fallback || unsafe { GetForegroundWindow() } != hwnd {
             return Err("该窗口无法单独截图，请切回窗口后用框选截图".into());
         }
         from_screen(screen, clip_region(region, desktop())?)
@@ -312,7 +332,16 @@ mod platform {
 
     pub fn capture(target: CaptureTarget) -> Result<Screenshot, String> {
         let screen = Screen::open()?;
+        let watching = matches!(target, CaptureTarget::WatchWindow { .. });
         let (rect, pixels) = match target {
+            CaptureTarget::WatchWindow { raw, pid } => {
+                let hwnd = HWND(raw as *mut _);
+                if crate::sensors::external_window(hwnd) != Some(pid) {
+                    return Err("所选窗口已关闭".into());
+                }
+                let rect = window_rect(hwnd)?;
+                (rect, from_window(&screen, hwnd, rect, false)?)
+            }
             CaptureTarget::Region {
                 x,
                 y,
@@ -334,7 +363,7 @@ mod platform {
                 let hwnd = crate::sensors::capture_window()
                     .ok_or_else(|| "请先打开要陪看的窗口".to_string())?;
                 let rect = window_rect(hwnd)?;
-                (rect, from_window(&screen, hwnd, rect)?)
+                (rect, from_window(&screen, hwnd, rect, true)?)
             }
         };
         let mut jpeg = Vec::new();
@@ -350,7 +379,22 @@ mod platform {
         if image.len() > crate::cloud::MAX_IMAGE_BYTES {
             return Err("截图太大，请缩小选区".into());
         }
-        Ok(Screenshot { rect, image })
+        let thumbnail = if watching {
+            image::imageops::grayscale(&image::imageops::resize(
+                &pixels,
+                32,
+                18,
+                FilterType::Triangle,
+            ))
+            .into_raw()
+        } else {
+            vec![]
+        };
+        Ok(Screenshot {
+            rect,
+            image,
+            thumbnail,
+        })
     }
 }
 

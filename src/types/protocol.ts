@@ -66,6 +66,7 @@ export interface PetActionPayload {
   pose?: PetPoseInput;
   heixiu?: PetHeixiuInput;
   steps?: PetActionStep[];
+  motion_plan?: MotionPlanV2;
 }
 
 export type ResolvedPose = Required<Omit<PetPoseInput, ArmJoint>> &
@@ -77,7 +78,16 @@ export type DesktopEffect =
   | { kind: 'open' | 'focus'; targetId: string }
   | { kind: 'file_task'; text: string };
 
-type ModelAnimation = Exclude<BaseAnimType, 'jump' | 'climb' | 'fall' | 'stumble'>;
+type ModelAnimation = Exclude<BaseAnimType, 'jump' | 'climb' | 'fall'>;
+export type MotionResult = 'arrived' | 'replanned' | 'blocked' | 'target_lost' | 'cancelled';
+export interface MotionPlanV2 {
+  version: 2;
+  cues: Array<{ id: string; start_ms: number; duration_ms: number; after?: string } & (
+    Exclude<PetActionStep, {kind: 'effect'}> |
+    { kind: 'heixiu'; count: number; sign_text?: string } |
+    { kind: 'look_at_image' | 'point_at_image'; screen_x: number; screen_y: number }
+  )>;
+}
 
 /** Wire format for cloud plans. Physical motion always uses a live scene target. */
 export type PetActionStep = { seconds?: number } & (
@@ -132,6 +142,7 @@ export interface PetRigAdapter {
   readonly root: THREE.Group;
   update(dt: number): void;
   setBaseAnim(anim: BaseAnimType): void;
+  setMotionProgress?(progress: number, perched: boolean): void;
   applyPose(pose: ResolvedPose): void;
   setGazeTarget(ndcX: number, ndcY: number): void;
   setSpeechActive(speaking: boolean): void;

@@ -82,6 +82,9 @@ impl Surface {
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Idle,
+    Observe,
+    Sit,
+    Rise,
     Walk,
     Jump,
     Climb,
@@ -101,9 +104,20 @@ pub enum Action {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Arrived,
+    Replanned,
+    Blocked,
+    TargetLost,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ActionResult {
     pub id: u32,
     pub ok: bool,
+    pub outcome: Outcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -111,10 +125,13 @@ pub struct MotionEvent {
     pub phase: Phase,
     pub facing: i8,
     pub active_id: Option<u32>,
+    pub progress: u16,
+    pub perched: bool,
     pub result: Option<ActionResult>,
 }
 
 struct Support {
+    kind: SurfaceKind,
     id: String,
     left: i32,
 }
@@ -124,6 +141,8 @@ struct Route {
     action: Action,
     target_id: String,
     target_offset: f64,
+    geometry: (i32, i32),
+    replanned: bool,
     ambient: bool,
     from_x: f64,
     from_y: f64,
@@ -143,7 +162,10 @@ pub struct World {
     support: Option<Support>,
     result: Option<ActionResult>,
     serial: u32,
-    patrols: u32,
+    seed: u32,
+    next_visit: f64,
+    look_then_sit: bool,
+    gait_distance: f64,
 }
 
 impl World {
@@ -159,12 +181,16 @@ impl World {
             idle: 0.0,
             route: None,
             support: Some(Support {
+                kind: floor.kind,
                 id: floor.id.clone(),
                 left: floor.origin_left,
             }),
             result: None,
             serial: 0,
-            patrols: 0,
+            seed: 17 ^ x.to_bits() as u32 ^ x.abs() as u32,
+            next_visit: 8.5,
+            look_then_sit: false,
+            gait_distance: 0.0,
         }
     }
 
@@ -176,21 +202,48 @@ impl World {
         MotionEvent {
             phase: self.phase,
             facing: self.facing,
+            perched: self
+                .support
+                .as_ref()
+                .is_some_and(|s| s.kind == SurfaceKind::Window),
+            progress: match self.phase {
+                Phase::Walk => (self.gait_distance % 16000.0).round() as u16,
+                Phase::Climb => self.route.as_ref().map_or(0, |route| {
+                    (route.elapsed / route.duration * 100.0).clamp(0.0, 100.0) as u16
+                }),
+                _ => 0,
+            },
             active_id: self.route.as_ref().map(|r| r.id),
             result: self.result,
         }
     }
 
-    fn finish(&mut self, ok: bool) {
+    fn finish(&mut self, outcome: Outcome) {
         if let Some(route) = self.route.take() {
-            self.result = Some(ActionResult { id: route.id, ok });
+            let outcome = if outcome == Outcome::Arrived && route.replanned {
+                Outcome::Replanned
+            } else {
+                outcome
+            };
+            self.result = Some(ActionResult {
+                id: route.id,
+                ok: matches!(outcome, Outcome::Arrived | Outcome::Replanned),
+                outcome,
+            });
+            if route.ambient
+                && matches!(outcome, Outcome::Arrived | Outcome::Replanned)
+                && self.phase == Phase::Idle
+            {
+                self.phase = Phase::Observe;
+                self.timer = 1.3 + self.random() * 2.2;
+            }
         }
         self.idle = 0.0;
     }
 
     pub fn cancel(&mut self, id: u32) {
         if self.route.as_ref().is_some_and(|route| route.id == id) {
-            self.finish(false);
+            self.finish(Outcome::Cancelled);
             self.phase = if self.support.is_some() {
                 Phase::Idle
             } else {
@@ -230,7 +283,16 @@ impl World {
             Action::Portal => 0.48,
             _ => return Err("这个动作够不到目标"),
         };
-        self.finish(false);
+        if matches!(action, Action::Walk)
+            && (self.support_id() != Some(target.id.as_str())
+                || !target.spans.iter().any(|&(left, right)| {
+                    self.x.min(target_x) >= f64::from(left)
+                        && self.x.max(target_x) < f64::from(right)
+                }))
+        {
+            return Err("目标与当前落脚点不相连");
+        }
+        self.finish(Outcome::Cancelled);
         self.serial = self.serial.wrapping_add(1).max(1);
         if distance > 8.0 * scale {
             self.facing = if dx.is_sign_positive() { 1 } else { -1 };
@@ -240,6 +302,8 @@ impl World {
             action,
             target_id: target.id.clone(),
             target_offset: target_x - f64::from(target.origin_left),
+            geometry: (target.origin_left, target.y),
+            replanned: false,
             ambient: false,
             from_x: self.x,
             from_y: self.y,
@@ -263,7 +327,7 @@ impl World {
     }
 
     pub fn drag_to(&mut self, x: f64, y: f64) {
-        self.finish(false);
+        self.finish(Outcome::Cancelled);
         self.support = None;
         self.vy = 0.0;
         self.x = x;
@@ -283,6 +347,7 @@ impl World {
         }
         self.y = f64::from(surface.y);
         self.support = Some(Support {
+            kind: surface.kind,
             id: surface.id.clone(),
             left: surface.origin_left,
         });
@@ -324,7 +389,7 @@ impl World {
                 support.left = surface.origin_left;
             } else {
                 self.support = None;
-                self.finish(false);
+                self.finish(Outcome::TargetLost);
                 self.phase = Phase::Fall;
             }
         }
@@ -334,14 +399,27 @@ impl World {
                 s.closest(f64::from(s.origin_left) + route.target_offset)
                     .map(|x| (s, x))
             }) {
+                let geometry = (target.origin_left, target.y);
+                if geometry != route.geometry {
+                    route.replanned = true;
+                    route.geometry = geometry;
+                }
                 route.elapsed += dt;
                 let dx = aim_x - self.x;
                 match route.action {
                     Action::Walk => {
-                        self.x += dx.clamp(-160.0 * scale * dt, 160.0 * scale * dt);
-                        if dx.abs() <= 160.0 * scale * dt {
+                        // Accelerate on departure and ease into the last footfall.
+                        let speed = (route.elapsed * 700.0)
+                            .min(180.0)
+                            .min((2.0 * 600.0 * dx.abs() / scale).sqrt())
+                            .max(18.0);
+                        let step = dx.clamp(-speed * scale * dt, speed * scale * dt);
+                        self.x += step;
+                        self.gait_distance += step.abs() / scale;
+                        if (aim_x - self.x).abs() <= 0.5 * scale {
+                            self.x = aim_x;
                             self.land(target, false);
-                            self.finish(true);
+                            self.finish(Outcome::Arrived);
                         }
                     }
                     Action::Climb => {
@@ -358,25 +436,25 @@ impl World {
                         self.y = from + (to - from) * ease;
                         if t >= 1.0 {
                             self.land(target, false);
-                            self.finish(true);
+                            self.finish(Outcome::Arrived);
                         }
                     }
                     Action::Portal if route.elapsed >= route.duration => {
                         self.x = aim_x;
                         self.land(target, false);
-                        self.finish(true);
+                        self.finish(Outcome::Arrived);
                     }
                     Action::Jump => {
                         self.x += dx.clamp(-540.0 * scale * dt, 540.0 * scale * dt);
                         if route.elapsed >= route.duration {
-                            self.finish(false);
+                            self.finish(Outcome::Blocked);
                             self.phase = Phase::Fall;
                         }
                     }
                     Action::Portal => {}
                 }
             } else {
-                self.finish(false);
+                self.finish(Outcome::TargetLost);
                 self.phase = if self.support.is_some() {
                     Phase::Idle
                 } else {
@@ -394,9 +472,13 @@ impl World {
                     .route
                     .as_ref()
                     .is_some_and(|route| route.target_id == surface.id);
-                let hard = self.phase == Phase::Fall && self.vy > 620.0 * scale;
+                let hard = self.vy > 770.0 * scale;
                 self.land(surface, hard);
-                self.finish(ok);
+                self.finish(if ok {
+                    Outcome::Arrived
+                } else {
+                    Outcome::Blocked
+                });
             } else {
                 self.y = next_y;
                 let bottom = surfaces
@@ -417,7 +499,7 @@ impl World {
                         {
                             self.x = floor.closest(self.x).unwrap_or(self.x);
                             self.land(floor, true);
-                            self.finish(false);
+                            self.finish(Outcome::Blocked);
                         }
                     }
                 }
@@ -433,58 +515,114 @@ impl World {
 
     pub fn settle_near_pointer(&mut self) {
         if self.phase == Phase::Walk && self.route.as_ref().is_some_and(|route| route.ambient) {
-            self.finish(false);
+            self.finish(Outcome::Cancelled);
             self.phase = Phase::Idle;
         }
         self.idle = 0.0;
     }
 
+    fn random(&mut self) -> f64 {
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(self.seed) / f64::from(u32::MAX)
+    }
+
+    pub fn stop_exploring(&mut self) {
+        self.settle_near_pointer();
+        if matches!(self.phase, Phase::Sit | Phase::Observe | Phase::Rise) {
+            self.phase = Phase::Idle;
+        }
+    }
+
     pub fn patrol(&mut self, surfaces: &[Surface], dt: f64, scale: f64) {
+        if matches!(self.phase, Phase::Observe | Phase::Sit | Phase::Rise) {
+            self.timer -= dt;
+            if self.timer > 0.0 {
+                return;
+            }
+            self.phase = match self.phase {
+                Phase::Observe if self.look_then_sit => {
+                    self.timer = 5.0 + self.random() * 15.0;
+                    Phase::Sit
+                }
+                Phase::Sit => {
+                    self.timer = 0.65;
+                    Phase::Rise
+                }
+                _ => Phase::Idle,
+            };
+            return;
+        }
         if self.phase != Phase::Idle {
             self.idle = 0.0;
             return;
         }
         self.idle += dt;
-        if self.idle < 12.0 {
+        if self.idle < self.next_visit {
             return;
         }
         self.idle = 0.0;
-        self.patrols = self.patrols.wrapping_add(1);
-        if self.patrols.is_multiple_of(3) {
-            let candidate = surfaces
-                .iter()
-                .filter(|surface| {
-                    let rise = self.y - f64::from(surface.y);
-                    surface.kind == SurfaceKind::Window
-                        && rise > 55.0 * scale
-                        && rise < 740.0 * scale
-                })
-                .filter_map(|surface| {
-                    surface
-                        .closest(self.x)
-                        .map(|x| (surface, (x - self.x).abs()))
-                })
-                .filter(|(_, distance)| *distance <= 400.0 * scale)
-                .min_by(|(_, a), (_, b)| a.total_cmp(b));
-            if let Some((surface, _)) = candidate {
-                if self.action(Action::Climb, surface, None, scale).is_ok() {
-                    return;
-                }
-            }
-        }
-        if let Some(support) = surfaces.iter().find(|s| self.support_id() == Some(&s.id)) {
-            let direction = if self.patrols.is_multiple_of(2) {
-                1.0
+        self.next_visit = 4.0 + self.random() * 9.0;
+        let Some(support) = surfaces.iter().find(|s| self.support_id() == Some(&s.id)) else {
+            return;
+        };
+        let choice = self.random();
+        self.look_then_sit = choice > 0.23;
+        let mut candidates = Vec::new();
+        for target in surfaces
+            .iter()
+            .filter(|s| s.id != support.id && s.kind != SurfaceKind::Icon)
+        {
+            let rise = (self.y - f64::from(target.y)) / scale;
+            let aim = if rise < -30.0 && support.kind == SurfaceKind::Window {
+                [support.left - 58, support.right + 58]
+                    .into_iter()
+                    .map(f64::from)
+                    .filter(|x| target.contains(*x))
+                    .min_by(|a, b| (self.x - *a).abs().total_cmp(&(self.x - *b).abs()))
             } else {
-                -1.0
+                Some(self.x)
             };
-            let x = self.x + direction * 120.0 * scale;
-            if self.action(Action::Walk, support, Some(x), scale).is_ok() {
+            let Some(x) = aim.and_then(|x| target.closest(x)) else {
+                continue;
+            };
+            let reach = (x - self.x).abs() / scale;
+            let action = if rise > 55.0 && rise < 720.0 && reach < 400.0 {
+                Action::Climb
+            } else if rise < -30.0 && reach < 320.0 {
+                Action::Jump
+            } else {
+                continue;
+            };
+            candidates.push((action, target, x));
+        }
+        let planned = if choice > 0.40 && !candidates.is_empty() {
+            let idx = (self.random() * candidates.len() as f64) as usize;
+            candidates.get(idx.min(candidates.len() - 1)).copied()
+        } else if choice > 0.12 {
+            let direction = if self.random() > 0.5 { 1.0 } else { -1.0 };
+            let distance = (65.0 + self.random() * 250.0) * scale;
+            let x = support
+                .closest(self.x + direction * distance)
+                .unwrap_or(self.x);
+            let x = if (x - self.x).abs() < 25.0 * scale {
+                self.x - direction * distance
+            } else {
+                x
+            };
+            Some((Action::Walk, support, x))
+        } else {
+            None
+        };
+        if let Some((action, target, x)) = planned {
+            if self.action(action, target, Some(x), scale).is_ok() {
                 if let Some(route) = self.route.as_mut() {
                     route.ambient = true;
                 }
+                return;
             }
         }
+        self.phase = Phase::Observe;
+        self.timer = 1.25;
     }
 }
 
@@ -546,7 +684,36 @@ mod tests {
         let result = world.event().result.unwrap();
         assert_eq!(result.id, id);
         assert!(!result.ok);
+        assert_eq!(result.outcome, Outcome::TargetLost);
         assert!(!old.contains(old.right as f64));
+    }
+
+    #[test]
+    fn jumps_clear_of_the_ledge_and_recovers_on_the_floor() {
+        let scene = [floor(), ledge(280, 480)];
+        let mut world = World::new(285.0, &scene[0]);
+        world.action(Action::Climb, &scene[1], None, 1.0).unwrap();
+        advance(&mut world, &scene, 140);
+        world
+            .action(Action::Jump, &scene[0], Some(200.0), 1.0)
+            .unwrap();
+        advance(&mut world, &scene, 85);
+        assert_eq!(world.support_id(), Some("floor-1"));
+        assert_eq!(world.event().result.unwrap().outcome, Outcome::Arrived);
+        assert_eq!(world.phase, Phase::Stumble);
+        advance(&mut world, &scene, 55);
+        assert_eq!(world.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn route_follows_a_moved_window_and_reports_replanning() {
+        let mut world = World::new(280.0, &floor());
+        world
+            .action(Action::Climb, &ledge(300, 450), None, 1.0)
+            .unwrap();
+        advance(&mut world, &[floor(), ledge(320, 465)], 120);
+        assert_eq!(world.y, 465.0);
+        assert_eq!(world.event().result.unwrap().outcome, Outcome::Replanned);
     }
 
     #[test]

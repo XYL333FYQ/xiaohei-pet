@@ -419,8 +419,17 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
       target.dispatchEvent(evt);
     };
 
+    const stroke = vi.spyOn(fsm, 'onPetHead');
+    for (const x of [640, 655, 638, 654]) emitPointer(window, 'pointermove', { clientX: x, clientY: 526 });
+    expect(stroke).not.toHaveBeenCalled();
+    emitPointer(canvas, 'pointerdown', { pointerId: 5, clientX: 640, clientY: 526 });
+    for (const x of [655, 638, 654]) emitPointer(window, 'pointermove', { pointerId: 5, clientX: x, clientY: 526 });
+    emitPointer(window, 'pointerup', { pointerId: 5, clientX: 654, clientY: 526 });
+    expect(stroke).toHaveBeenCalledOnce();
+    expect(dragEvents).toEqual([]);
+
     // 1. pointerdown -> drag move > 4px -> pointercancel cleans up without triggering click
-    emitPointer(canvas, 'pointerdown', { pointerId: 7, clientX: 640, clientY: 560 });
+    emitPointer(canvas, 'pointerdown', { pointerId: 7, clientX: 640, clientY: 580 });
     expect(setPointerCapture).toHaveBeenCalledWith(7);
     expect(dragEvents).toEqual([]);
 
@@ -435,7 +444,7 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     expect(clickSpy).not.toHaveBeenCalled();
 
     // 2. pointerdown -> drag move > 4px -> window.blur cleans up without triggering click
-    emitPointer(canvas, 'pointerdown', { pointerId: 9, clientX: 640, clientY: 560 });
+    emitPointer(canvas, 'pointerdown', { pointerId: 9, clientX: 640, clientY: 580 });
     emitPointer(window, 'pointermove', { pointerId: 9, clientX: 700, clientY: 460 });
     expect(fsm.getState()).toBe('dragging');
 
