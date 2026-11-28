@@ -3,6 +3,16 @@ import type * as THREE from 'three';
 export type BaseAnimType =
   | 'idle' | 'walk' | 'sit' | 'sleep' | 'stretch'
   | 'jump' | 'climb' | 'fall' | 'stumble';
+export type SeatSupport = 'floor' | 'window' | null;
+
+export interface RigMotion {
+  progress: number;
+  seatSupport: SeatSupport;
+  airSpeed: number;
+  impact: number;
+  facing: number;
+}
+
 export type ArmGesture = 'relaxed' | 'wave' | 'reach' | 'hand_on_hip' | 'salute';
 
 export type EyeStyleType =
@@ -142,7 +152,7 @@ export interface PetRigAdapter {
   readonly root: THREE.Group;
   update(dt: number): void;
   setBaseAnim(anim: BaseAnimType): void;
-  setMotionProgress?(progress: number, perched: boolean): void;
+  setDesktopMotion?(frame: RigMotion): void;
   applyPose(pose: ResolvedPose): void;
   setGazeTarget(ndcX: number, ndcY: number): void;
   setSpeechActive(speaking: boolean): void;

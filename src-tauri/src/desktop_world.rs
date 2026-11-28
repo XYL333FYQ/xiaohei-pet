@@ -126,7 +126,9 @@ pub struct MotionEvent {
     pub facing: i8,
     pub active_id: Option<u32>,
     pub progress: u16,
-    pub perched: bool,
+    pub seat_support: Option<SurfaceKind>,
+    pub air_speed: i8,
+    pub impact: u8,
     pub result: Option<ActionResult>,
 }
 
@@ -156,6 +158,9 @@ pub struct World {
     pub phase: Phase,
     facing: i8,
     vy: f64,
+    impact: u8,
+    visual_scale: f64,
+    seat_support: Option<SurfaceKind>,
     timer: f64,
     idle: f64,
     route: Option<Route>,
@@ -177,6 +182,9 @@ impl World {
             phase: Phase::Idle,
             facing: 1,
             vy: 0.0,
+            impact: 0,
+            visual_scale: 1.0,
+            seat_support: Some(SurfaceKind::Floor),
             timer: 0.0,
             idle: 0.0,
             route: None,
@@ -202,10 +210,26 @@ impl World {
         MotionEvent {
             phase: self.phase,
             facing: self.facing,
-            perched: self
-                .support
-                .as_ref()
-                .is_some_and(|s| s.kind == SurfaceKind::Window),
+            seat_support: if matches!(
+                self.phase,
+                Phase::Idle | Phase::Observe | Phase::Sit | Phase::Rise
+            ) {
+                self.seat_support
+            } else {
+                None
+            },
+            air_speed: if matches!(self.phase, Phase::Fall | Phase::Jump) {
+                (self.vy / (23.0 * self.visual_scale))
+                    .round()
+                    .clamp(-100.0, 100.0) as i8
+            } else {
+                0
+            },
+            impact: if self.phase == Phase::Stumble {
+                self.impact
+            } else {
+                0
+            },
             progress: match self.phase {
                 Phase::Walk => (self.gait_distance % 16000.0).round() as u16,
                 Phase::Climb => self.route.as_ref().map_or(0, |route| {
@@ -341,7 +365,7 @@ impl World {
         }
     }
 
-    fn land(&mut self, surface: &Surface, hard: bool) {
+    fn land(&mut self, surface: &Surface, impact: u8) {
         if surface.kind == SurfaceKind::Floor {
             self.x = surface.closest(self.x).unwrap_or(self.x);
         }
@@ -352,8 +376,17 @@ impl World {
             left: surface.origin_left,
         });
         self.vy = 0.0;
-        self.phase = if hard { Phase::Stumble } else { Phase::Idle };
-        self.timer = if hard { 0.8 } else { 0.0 };
+        self.impact = impact;
+        self.phase = if impact > 0 {
+            Phase::Stumble
+        } else {
+            Phase::Idle
+        };
+        self.timer = if impact > 0 {
+            0.35 + 0.68 * f64::from(impact) / 100.0
+        } else {
+            0.0
+        };
     }
 
     fn find_landing(&self, surfaces: &[Surface], next_y: f64) -> Option<usize> {
@@ -375,6 +408,7 @@ impl World {
         if self.phase == Phase::Drag || surfaces.is_empty() {
             return;
         }
+        self.visual_scale = scale;
         let dt = dt.clamp(0.0, 0.05);
         if let Some(support) = self.support.as_mut() {
             let retained = surfaces
@@ -418,7 +452,7 @@ impl World {
                         self.gait_distance += step.abs() / scale;
                         if (aim_x - self.x).abs() <= 0.5 * scale {
                             self.x = aim_x;
-                            self.land(target, false);
+                            self.land(target, 0);
                             self.finish(Outcome::Arrived);
                         }
                     }
@@ -435,13 +469,13 @@ impl World {
                         self.x = route.from_x + (grab_x - route.from_x) * (t / 0.65).min(1.0);
                         self.y = from + (to - from) * ease;
                         if t >= 1.0 {
-                            self.land(target, false);
+                            self.land(target, 0);
                             self.finish(Outcome::Arrived);
                         }
                     }
                     Action::Portal if route.elapsed >= route.duration => {
                         self.x = aim_x;
-                        self.land(target, false);
+                        self.land(target, 0);
                         self.finish(Outcome::Arrived);
                     }
                     Action::Jump => {
@@ -472,8 +506,8 @@ impl World {
                     .route
                     .as_ref()
                     .is_some_and(|route| route.target_id == surface.id);
-                let hard = self.vy > 770.0 * scale;
-                self.land(surface, hard);
+                let impact = (self.vy / (19.0 * scale)).clamp(12.0, 100.0) as u8;
+                self.land(surface, impact);
                 self.finish(if ok {
                     Outcome::Arrived
                 } else {
@@ -498,7 +532,7 @@ impl World {
                             })
                         {
                             self.x = floor.closest(self.x).unwrap_or(self.x);
-                            self.land(floor, true);
+                            self.land(floor, 90);
                             self.finish(Outcome::Blocked);
                         }
                     }
@@ -511,6 +545,21 @@ impl World {
                 self.phase = Phase::Idle;
             }
         }
+        self.seat_support = self.support.as_ref().and_then(|support| {
+            let surface = surfaces.iter().find(|surface| surface.id == support.id)?;
+            let radius = 25.0 * scale;
+            match support.kind {
+                SurfaceKind::Floor => Some(SurfaceKind::Floor),
+                SurfaceKind::Window
+                    if surface.spans.iter().any(|&(left, right)| {
+                        self.x - radius >= f64::from(left) && self.x + radius < f64::from(right)
+                    }) =>
+                {
+                    Some(SurfaceKind::Window)
+                }
+                _ => None,
+            }
+        });
     }
 
     pub fn settle_near_pointer(&mut self) {
@@ -540,7 +589,7 @@ impl World {
                 return;
             }
             self.phase = match self.phase {
-                Phase::Observe if self.look_then_sit => {
+                Phase::Observe if self.look_then_sit && self.seat_support.is_some() => {
                     self.timer = 5.0 + self.random() * 15.0;
                     Phase::Sit
                 }
@@ -592,6 +641,22 @@ impl World {
                 Action::Jump
             } else {
                 continue;
+            };
+            let x = if matches!(action, Action::Climb) {
+                // Leave room on both sides of the hips when a climb leads to a rest.
+                let margin = 28.0 * scale;
+                target
+                    .spans
+                    .iter()
+                    .filter_map(|&(left, right)| {
+                        let lo = f64::from(left) + margin;
+                        let hi = f64::from(right) - margin;
+                        (lo <= hi).then(|| x.clamp(lo, hi))
+                    })
+                    .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
+                    .unwrap_or(x)
+            } else {
+                x
             };
             candidates.push((action, target, x));
         }
@@ -660,6 +725,7 @@ mod tests {
         assert_eq!(world.phase, Phase::Fall);
         advance(&mut world, &[floor()], 50);
         assert_eq!(world.phase, Phase::Stumble);
+        assert!(world.event().impact > 60);
         advance(&mut world, &[floor()], 90);
         assert_eq!(world.phase, Phase::Idle);
     }
@@ -714,6 +780,29 @@ mod tests {
         advance(&mut world, &[floor(), ledge(320, 465)], 120);
         assert_eq!(world.y, 465.0);
         assert_eq!(world.event().result.unwrap().outcome, Outcome::Replanned);
+    }
+
+    #[test]
+    fn only_wide_supported_surfaces_provide_a_seat() {
+        let floor = floor();
+        let mut world = World::new(330.0, &floor);
+        assert_eq!(world.event().seat_support, Some(SurfaceKind::Floor));
+        let narrow = Surface::window("narrow".into(), 300, 338, 480, "Narrow".into());
+        world.action(Action::Portal, &narrow, None, 1.0).unwrap();
+        let scene = [floor.clone(), narrow];
+        advance(&mut world, &scene, 45);
+        assert_eq!(world.support_id(), Some("narrow"));
+        assert_eq!(world.event().seat_support, None);
+        let ledge = ledge(300, 450);
+        world
+            .action(Action::Portal, &ledge, Some(400.0), 1.0)
+            .unwrap();
+        advance(&mut world, &[floor.clone(), scene[1].clone(), ledge], 45);
+        assert_eq!(world.event().seat_support, Some(SurfaceKind::Window));
+        world.step(&[floor], 1.0 / 60.0, 1.0);
+        assert_eq!(world.phase, Phase::Fall);
+        assert_eq!(world.event().seat_support, None);
+        assert!(world.event().air_speed > 0);
     }
 
     #[test]

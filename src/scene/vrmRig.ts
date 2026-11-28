@@ -14,14 +14,16 @@ import type {
   HumanoidVariant,
   PetRigAdapter,
   ResolvedPose,
+  RigMotion,
 } from '../types/protocol';
 import { disposeObject3DTree, normalizeAndGroundObject } from './rigAdapter';
 
 import { clampPoseInput } from './boneController';
-import { sampleHumanoidMotion } from './humanoidMotion';
+import { easeMotion, sampleHumanoidMotion } from './humanoidMotion';
 
 export interface LoadVrmRigOptions {
   targetHeight?: number;
+  chairBuffer?: ArrayBuffer;
 }
 
 const DEFAULT_VRM_TARGET_HEIGHT = 0.99;
@@ -253,7 +255,8 @@ function getVrmEarPresetEuler(
 function createVrmRigAdapter(
   vrm: VRM,
   variant: HumanoidVariant,
-  targetHeight: number
+  targetHeight: number,
+  chair?: THREE.Group
 ): PetRigAdapter {
   const root = new THREE.Group();
   root.name = `xiaohei-vrm-${variant}`;
@@ -352,8 +355,49 @@ function createVrmRigAdapter(
   const feet = [bones.leftFoot, bones.rightFoot].filter((foot): foot is THREE.Object3D => foot !== null);
   const ankleHeight = () => feet.reduce((height, foot) => Math.min(height, localHeight(foot)), Infinity);
   const restAnkle = ankleHeight();
-  let travelProgress: number | undefined;
-  let perched = false;
+  const chairMaterials = new Set<THREE.Material>();
+  let seatSurface = 0;
+  const pelvisPadding = 0.031 * targetHeight;
+  if (chair) {
+    chair.name = 'xiaohei-chair';
+    chair.scale.setScalar(targetHeight);
+    chair.visible = false;
+    chair.traverse(object => {
+      if (object.userData.seatSurface === true) {
+        seatSurface = new THREE.Box3().setFromObject(object).max.y;
+      }
+      const mesh = object as THREE.Mesh;
+      if (mesh.isMesh) {
+        for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+          chairMaterials.add(material);
+        }
+      }
+    });
+    root.add(chair);
+  }
+  // Only depth is drawn here. The actual Windows window supplies all color
+  // underneath the overlay, while limbs over its front face remain visible.
+  const ledgeMask = new THREE.Mesh(
+    new THREE.PlaneGeometry(targetHeight * 1.8, targetHeight * 3),
+    new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true, side: THREE.DoubleSide }),
+  );
+  ledgeMask.name = 'window-seat-occlusion';
+  ledgeMask.position.y = -targetHeight * 1.5;
+  ledgeMask.renderOrder = -100;
+  ledgeMask.visible = false;
+  root.add(ledgeMask);
+  const tailRoot = bones.tail[0];
+  const tailRestPosition = tailRoot?.position.clone();
+  const tailContact = new THREE.Vector3();
+  let tailTuck = 0;
+  let motion: RigMotion = { seatSupport: chair ? 'floor' : 'window', progress: 0, airSpeed: 0, impact: 0, facing: 1 };
+  let seated = 0;
+  let chairOpacity = 0;
+  let walkPosition = 0;
+  let lastTarget = 0;
+  let walkTarget = 0;
+  let nativeMotion = false;
+  let airborneOffset = 0;
 
 
   let currentAnim: BaseAnimType = 'idle';
@@ -431,19 +475,58 @@ function createVrmRigAdapter(
     }
   };
 
-  const updateBasePose = (alpha: number): void => {
+  const updateBasePose = (alpha: number, dt = 0): void => {
     motionAlpha = alpha;
-    const height = sampleHumanoidMotion(currentAnim, animTime, currentPose, rotateMotionBone, animElapsed, travelProgress);
-    let y = restScenePos.y + targetHeight * height;
-    if (perched && currentAnim === 'sit' && bones.hips) {
-      // Align the pelvis with the supporting ledge; the shins hang below it.
-      y = vrm.scene.position.y - localHeight(bones.hips) + 0.035 * targetHeight;
-    } else if (Number.isFinite(restAnkle) &&
-      (currentAnim === 'walk' || currentAnim === 'stumble' || currentAnim === 'sit' || currentAnim === 'idle')) {
-      // Keep the stance foot on the support as the other knee bends.
-      y = vrm.scene.position.y + restAnkle - ankleHeight();
+    const supported = motion.seatSupport === 'window' || (motion.seatSupport === 'floor' && seatSurface > 0);
+    const sitting = currentAnim === 'sit' && supported;
+    const leaving = currentAnim === 'sit' || currentAnim === 'idle';
+    seated = supported && leaving
+      ? THREE.MathUtils.clamp(seated + (sitting ? dt / 0.55 : -dt / 0.58), 0, 1)
+      : 0;
+    const seatBlend = easeMotion(seated);
+    // The chair turns with the body during the approach to the seat.
+    root.rotation.y = seatBlend * (motion.seatSupport === 'floor' ? -0.30 : -0.17) * motion.facing;
+    // A ledge is a horizontal screen edge, so its front stays aligned as the torso turns.
+    ledgeMask.visible = seatBlend > 0.01 && motion.seatSupport === 'window';
+    ledgeMask.rotation.y = -root.rotation.y;
+    tailTuck = ledgeMask.visible ? easeMotion(seatBlend / 0.72) : 0;
+    const anim = currentAnim === 'sit' && !supported ? 'idle' : currentAnim;
+    const progress = anim === 'walk' && nativeMotion ? walkPosition : anim === 'climb' ? motion.progress : undefined;
+    const height = sampleHumanoidMotion(anim, animTime, currentPose, rotateMotionBone, animElapsed,
+      progress, motion, seatBlend);
+    applyHumanoidPoseOffsets();
+
+    const from = vrm.scene.position.y;
+    const floorHeight = restScenePos.y + targetHeight * height;
+    const ankle = ankleHeight();
+    const footAnchor = Number.isFinite(ankle) && Number.isFinite(restAnkle) ? from + restAnkle - ankle : floorHeight;
+    if (seatBlend > 0 && bones.hips) {
+      const seatY = motion.seatSupport === 'floor' ? seatSurface : 0;
+      const pelvis = from + seatY + pelvisPadding - localHeight(bones.hips);
+      const contact = easeMotion((seatBlend - 0.12) / 0.78);
+      // Start by bearing weight through the feet, then transfer onto the seat.
+      vrm.scene.position.y = THREE.MathUtils.lerp(footAnchor, pelvis, contact);
+    } else if (anim === 'walk' || anim === 'stumble' || anim === 'idle') {
+      // Normalized joint trajectories and the support solve share the same frame.
+      vrm.scene.position.y = footAnchor;
+    } else if (anim === 'fall' || anim === 'jump') {
+      vrm.scene.position.y = floorHeight + airborneOffset * (1 - easeMotion(animElapsed / 0.34));
+    } else {
+      vrm.scene.position.y = THREE.MathUtils.lerp(from, floorHeight, alpha);
     }
-    vrm.scene.position.y += (y - vrm.scene.position.y) * alpha;
+
+    if (chair) {
+      const opacity = motion.seatSupport === 'floor' && leaving ? easeMotion(seated * 3.4) : 0;
+      chair.visible = opacity > 0.001;
+      if (opacity !== chairOpacity) {
+        chairOpacity = opacity;
+        for (const material of chairMaterials) {
+          material.opacity = opacity;
+          material.transparent = opacity < 0.999;
+          material.depthWrite = !material.transparent;
+        }
+      }
+    }
   };
 
   const applyHumanoidPoseOffsets = (): void => {
@@ -482,6 +565,17 @@ function createVrmRigAdapter(
       0,
       earREuler.z * 0.3
     );
+
+    if (tailRoot?.parent && tailRestPosition) {
+      tailRoot.position.copy(tailRestPosition);
+      tailRoot.updateMatrix();
+      if (tailTuck > 0) {
+        root.worldToLocal(tailRoot.getWorldPosition(tailContact));
+        tailContact.y -= tailTuck * targetHeight * 0.058;
+        tailRoot.position.copy(tailRoot.parent.worldToLocal(root.localToWorld(tailContact)));
+        tailRoot.updateMatrix();
+      }
+    }
 
     const tailAmp = currentPose.tail_speed <= 0.01 ? 0.03 : 0.18;
     for (let i = 0; i < bones.tail.length; i++) {
@@ -579,7 +673,6 @@ function createVrmRigAdapter(
 
   // Initialize into relaxed idle posture immediately so no T-pose frame renders.
   updateBasePose(1);
-  applyHumanoidPoseOffsets();
   applyExpressions(0);
   vrm.update(0);
   applyExtraBoneOffsets();
@@ -599,8 +692,9 @@ function createVrmRigAdapter(
       blinkTimer += safeDt;
       tailPhase += safeDt * (1.1 + currentPose.tail_speed * 2.5);
 
-      updateBasePose(1 - Math.exp(-14 * safeDt));
-      applyHumanoidPoseOffsets();
+      walkPosition = THREE.MathUtils.damp(walkPosition, walkTarget, 24, safeDt);
+      const response = currentAnim === 'sit' ? 23 : currentAnim === 'stumble' ? 19 : 13;
+      updateBasePose(1 - Math.exp(-response * safeDt), safeDt);
       // Reset un-sprung extra bones to rest before vrm.update() so spring solvers and pose offsets never accumulate.
       for (const bone of extraBones) {
         if (!sprungExtraBones.has(bone)) {
@@ -629,15 +723,25 @@ function createVrmRigAdapter(
       syncEyeBones(false);
       root.updateWorldMatrix(true, true);
     },
-    setMotionProgress(value, onLedge): void {
-      travelProgress = value;
-      perched = onLedge;
+    setDesktopMotion(frame): void {
+      nativeMotion = true;
+      const delta = ((frame.progress - lastTarget + 24_000) % 16_000) - 8_000;
+      if (currentAnim === 'walk') {
+        walkTarget += Math.max(0, Math.min(delta, 140));
+      } else {
+        walkPosition = walkTarget = frame.progress;
+      }
+      lastTarget = frame.progress;
+      motion = frame;
     },
     setBaseAnim(anim: BaseAnimType): void {
       if (disposed) {
         return;
       }
-      if (currentAnim !== anim) animElapsed = 0;
+      if (currentAnim !== anim) {
+        if (anim === 'fall' || anim === 'jump') airborneOffset = vrm.scene.position.y - restScenePos.y;
+        animElapsed = 0;
+      }
       currentAnim = anim;
     },
     applyPose(pose: ResolvedPose): void {
@@ -672,7 +776,9 @@ function createVrmRigAdapter(
     },
     getWorldBounds(): THREE.Box3 {
       root.updateWorldMatrix(true, true);
-      return new THREE.Box3().setFromObject(root);
+      const bounds = new THREE.Box3().setFromObject(vrm.scene);
+      if (chair?.visible) bounds.expandByObject(chair);
+      return bounds;
     },
     dispose(): void {
       if (disposed) {
@@ -715,5 +821,8 @@ export async function loadVrmRig(
       : DEFAULT_VRM_TARGET_HEIGHT;
 
   const vrm = await parseVrmBuffer(buffer);
-  return createVrmRigAdapter(vrm, variant, targetHeight);
+  const chair = options?.chairBuffer
+    ? (await new GLTFLoader().parseAsync(options.chairBuffer, '').catch(() => undefined))?.scene
+    : undefined;
+  return createVrmRigAdapter(vrm, variant, targetHeight, chair);
 }

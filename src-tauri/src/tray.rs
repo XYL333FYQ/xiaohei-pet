@@ -151,6 +151,7 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
     let boss_item = MenuItem::with_id(app, MENU_BOSS, boss_label(false), true, None::<&str>)?;
     let watch_item = MenuItem::with_id(app, "tray_watch", "陪看设置", true, None::<&str>)?;
     let focus_item = MenuItem::with_id(app, "tray_focus", "进入专注", true, None::<&str>)?;
+    let rest_item = MenuItem::with_id(app, "tray_rest", "坐下休息 / 起身", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "退出", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -161,6 +162,7 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
             &sep1,
             &chat_item,
             &office_item,
+            &rest_item,
             &focus_item,
             &watch_item,
             &settings_item,
@@ -222,6 +224,10 @@ fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
                     eprintln!("[tray] {error}");
                 }
             });
+            return;
+        }
+        "tray_rest" => {
+            let _ = app.emit_to("main", "evt_pet_toggle_seat", ());
             return;
         }
         "tray_focus" => {

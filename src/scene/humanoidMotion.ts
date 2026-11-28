@@ -1,4 +1,5 @@
-import type { ArmGesture, BaseAnimType, ResolvedPose } from '../types/protocol';
+import { balance as balanceCurve, compression } from './landingCurves';
+import type { ArmGesture, BaseAnimType, ResolvedPose, RigMotion } from '../types/protocol';
 
 type Side = 'left' | 'right';
 type Limb = 'Shoulder' | 'UpperArm' | 'LowerArm' | 'Hand' | 'UpperLeg' | 'LowerLeg' | 'Foot';
@@ -7,10 +8,22 @@ type Rotate = (bone: MotionBone, pitch: number, yaw: number, roll: number) => vo
 const SIDES = ['left', 'right'] as const;
 const RADIANS_PER_DEGREE = Math.PI / 180;
 
+const unit = (n: number) => Math.max(0, Math.min(n, 1));
+export const easeMotion = (n: number) => {
+  const x = unit(n);
+  return x * x * (3 - 2 * x);
+};
+const mix = (from: number, to: number, weight: number) => from + (to - from) * weight;
+function sampleCurve(curve: readonly number[], time: number): number {
+  const position = unit(time) * (curve.length - 1);
+  const left = Math.floor(position);
+  return mix(curve[left], curve[Math.min(left + 1, curve.length - 1)], position - left);
+}
+
 /** Sample local rotations relative to the normalized T-pose. Return the hip height
  * adjustment as a fraction of standing height so both appearances use the same clips. */
 export function sampleHumanoidMotion(
-  anim: BaseAnimType, time: number, pose: ResolvedPose, rotate: Rotate, elapsed = time, progress?: number
+  anim: BaseAnimType, time: number, pose: ResolvedPose, rotate: Rotate, elapsed = time, progress?: number, motion?: RigMotion, seatBlend = anim === 'sit' ? 1 : 0
 ): number {
   const breath = Math.sin(time * 1.9);
   const shift = Math.sin(time * 0.92);
@@ -18,31 +31,40 @@ export function sampleHumanoidMotion(
   const phase = anim === 'walk' && progress !== undefined ? progress * 2 * Math.PI / 80 : time * 4.8;
   const stride = Math.sin(phase);
   const walking = anim === 'walk';
-  const sitting = anim === 'sit';
+  const sitting = seatBlend > 0;
+  const chair = motion?.seatSupport === 'floor';
   const asleep = anim === 'sleep';
   const stretching = anim === 'stretch';
   const jumping = anim === 'jump';
   const climbing = anim === 'climb';
   const falling = anim === 'fall';
   const landing = anim === 'stumble';
-  const contact = landing
-    ? Math.min(1, Math.max(0, Math.min(elapsed / 0.16, (0.8 - elapsed) / 0.44)))
-    : 0;
-  const tuck = jumping ? Math.sin(Math.PI * Math.min(elapsed, 0.85) / 0.85) : 0;
+  const severity = landing ? (motion?.impact || 0.62) : 0;
+  const recovery = unit(elapsed / (0.35 + 0.68 * severity));
+  const contact = landing ? sampleCurve(compression, recovery) * (0.38 + 0.62 * severity) : 0;
+  const balance = landing ? sampleCurve(balanceCurve, recovery) * severity : 0;
+  const sideLoad = (motion?.facing ?? 1) * balance;
+  const descent = unit(motion?.airSpeed ?? elapsed * 2.0);
+  const wind = easeMotion(elapsed / 0.19);
+  const brace = falling || jumping ? easeMotion((descent - 0.18) / 0.57) : 0;
+  const tuck = jumping ? Math.sin(Math.PI * unit(elapsed / 0.71)) * (1 - 0.58 * brace) : 0;
+  const sitLean = Math.sin(Math.PI * seatBlend);
   const climbTime = climbing && progress !== undefined ? progress * 0.018 : time;
   const reachPhase = Math.sin(climbTime * 7.8);
   const extension = 0.5 - 0.5 * Math.cos(time * 1.7);
 
-  rotate('hips', -0.18 * contact, walking ? 0.10 * stride : 0.025 * shift,
-    walking ? 0.065 * Math.cos(phase) : 0.025 * shift - 0.35 * contact);
+  rotate('hips', -0.14 * contact - 0.10 * sitLean,
+    walking ? 0.10 * stride : 0.025 * shift + 0.09 * sideLoad,
+    walking ? 0.065 * Math.cos(phase) : 0.023 * shift + 0.16 * sideLoad);
   rotate('spine',
     (asleep ? -0.15 : (stretching ? 0.13 : 0.02) + 0.018 * breath)
-    - 0.38 * contact - 0.1 * tuck + (falling ? 0.1 : 0),
-    0, -0.014 * shift - 0.18 * contact);
-  rotate('chest', asleep ? -0.14 : 0.027 * breath - 0.2 * contact,
-    walking ? -0.16 * stride : 0.017 * shift, stretching ? 0.07 * shift : 0);
-  rotate('neck', asleep ? -0.20 : -0.014 * breath, 0, 0);
-  rotate('head', asleep ? -0.24 : stretching ? 0.12 : 0, asleep ? 0.09 : 0, asleep ? 0.12 : 0);
+    - 0.32 * contact - 0.16 * balance - 0.10 * tuck - 0.22 * brace - 0.27 * sitLean,
+    -0.09 * sideLoad, -0.014 * shift - 0.12 * sideLoad);
+  rotate('chest', asleep ? -0.14 : 0.027 * breath - 0.17 * contact + 0.03 * wind * Number(falling),
+    walking ? -0.16 * stride : 0.017 * shift - 0.07 * sideLoad, stretching ? 0.07 * shift : 0);
+  rotate('neck', asleep ? -0.20 : -0.014 * breath + 0.10 * contact + 0.10 * sitLean, 0, 0);
+  rotate('head', asleep ? -0.24 : stretching ? 0.12 : -0.21 * brace + 0.13 * contact,
+    asleep ? 0.09 : 0, asleep ? 0.12 : -0.09 * sideLoad);
 
   for (const side of SIDES) {
     const mirror = side === 'left' ? 1 : -1;
@@ -55,11 +77,6 @@ export function sampleHumanoidMotion(
       thigh = 0.05 + 0.45 * step;
       knee = -0.06 - 0.72 * swing;
       ankle = 0.15 * step + 0.25 * swing;
-    } else if (sitting) {
-      const swingPhase = time * 2.6 + (side === 'left' ? 0 : Math.PI * 0.78);
-      thigh = 1.38 + 0.045 * Math.sin(swingPhase - 0.45);
-      knee = -1.38 + 0.27 * Math.sin(swingPhase);
-      ankle = 0.09 * Math.sin(swingPhase + 0.35);
     } else if (asleep) {
       thigh = 0.68;
       knee = -0.97;
@@ -73,23 +90,32 @@ export function sampleHumanoidMotion(
       knee = -0.46 - 0.66 * reach;
       ankle = 0.28 * reach;
     } else if (falling) {
-      thigh = 0.12 + 0.10 * step;
-      knee = -0.10 - 0.35 * swing;
+      const offset = Math.sin(elapsed * 6.2 + mirror * 0.65) * wind;
+      thigh = 0.02 + 0.24 * wind + 0.18 * brace + 0.16 * offset * (1 - brace);
+      knee = -0.04 - 0.36 * wind - 0.32 * brace - 0.13 * offset;
+      ankle = -0.10 * wind + 0.20 * brace;
     } else if (landing) {
-      const catchStep = Math.sin(Math.min(elapsed / 0.80, 1) * Math.PI * 2) * mirror;
-      thigh = (0.91 + 0.33 * catchStep) * contact;
-      knee = (-1.32 - 0.24 * catchStep) * contact;
-      ankle = 0.22 * contact;
+      const catchStep = Math.sin(recovery * Math.PI * 2) * mirror;
+      thigh = 0.045 + (0.72 + 0.31 * catchStep) * contact + 0.15 * balance * mirror;
+      knee = -0.075 - (1.08 - 0.24 * catchStep) * contact;
+      ankle = 0.17 * contact - 0.11 * catchStep * balance;
     }
-    rotate(`${side}UpperLeg`, thigh, 0, sitting ? -0.04 * mirror : 0);
+    if (sitting) {
+      const swingPhase = time * 2.4 + (side === 'left' ? 0 : Math.PI * 0.78);
+      const swingAmount = chair ? 0.035 : 0.17;
+      thigh = mix(thigh, 1.48 + 0.035 * Math.sin(swingPhase - 0.45), seatBlend);
+      knee = mix(knee, -1.53 + swingAmount * Math.sin(swingPhase), seatBlend);
+      ankle = mix(ankle, swingAmount * 0.30 * Math.sin(swingPhase + 0.35), seatBlend);
+    }
+    rotate(`${side}UpperLeg`, thigh, 0, -0.04 * mirror * seatBlend);
     rotate(`${side}LowerLeg`, knee, 0, 0);
     rotate(`${side}Foot`, ankle, 0, 0);
 
     const gesture = side === 'left' ? pose.left_arm : pose.right_arm;
-    sampleArm(side, mirror, gesture, anim, climbing ? climbTime : time, step, breath, extension, contact, pose, rotate);
+    sampleArm(side, mirror, gesture, anim, climbing ? climbTime : time, step, breath, extension, contact, pose, rotate, seatBlend, wind, brace, balance);
   }
 
-  if (sitting) return -0.17;
+  if (sitting) return -0.21 * seatBlend;
   if (asleep) return -0.065;
   if (walking) return -0.012 + 0.008 * Math.cos(phase * 2);
   if (landing) return -0.28 * contact;
@@ -99,7 +125,7 @@ export function sampleHumanoidMotion(
 function sampleArm(
   side: Side, mirror: number, gesture: ArmGesture, anim: BaseAnimType,
   time: number, step: number, breath: number, extension: number, contact: number,
-  pose: ResolvedPose, rotate: Rotate
+  pose: ResolvedPose, rotate: Rotate, seatBlend: number, wind: number, brace: number, balance: number
 ): void {
   let shoulderLift = 0.015 * breath;
   let shoulderYaw = 0;
@@ -149,16 +175,19 @@ function sampleArm(
     elbowRoll = -0.29;
     wristRoll = -0.28;
   } else if (anim === 'jump' || anim === 'fall') {
-    shoulderLift = -0.12;
-    upperRoll = anim === 'jump' ? -0.24 : -0.49 + 0.21 * step;
-    upperYaw = -0.13;
-    elbowFlex = -0.51;
-    elbowRoll = -0.27;
+    shoulderLift = -0.17 * wind;
+    upperPitch = 0.19 * wind - 0.46 * brace;
+    upperRoll = mix(1.20, 0.30 + 0.20 * step * (1 - brace), wind) + 0.35 * brace;
+    upperYaw = -0.12 * wind - 0.46 * brace;
+    elbowFlex = -0.23 - 0.27 * wind - 0.30 * brace;
+    elbowRoll = -0.35 * wind;
+    wristRoll = 0.11 * brace;
   } else if (anim === 'stumble') {
-    upperPitch -= 0.45 * contact;
-    upperYaw -= 0.51 * contact;
-    upperRoll -= 0.86 * contact;
-    elbowFlex -= 0.19 * contact;
+    upperPitch -= 0.44 * contact - 0.18 * balance * mirror;
+    upperYaw -= 0.53 * contact;
+    upperRoll -= 0.79 * contact + 0.39 * balance * mirror;
+    elbowFlex -= 0.34 * contact;
+    wristRoll += 0.12 * balance;
   } else if (anim === 'stretch') {
     shoulderLift = -0.14;
     upperRoll = -0.80 - 0.44 * extension;
@@ -171,12 +200,19 @@ function sampleArm(
     upperPitch = -0.45 * step;
     elbowFlex = -0.39 + 0.16 * step;
     wristRoll = 0.055 * step;
-  } else if (anim === 'sit' || anim === 'sleep') {
-    upperPitch = anim === 'sit' ? 0.48 : 0.56;
+  } else if (anim === 'sleep') {
+    upperPitch = 0.56;
     upperYaw = -0.23;
     upperRoll = 1.14;
-    elbowFlex = anim === 'sit' ? -0.51 : -0.85;
+    elbowFlex = -0.85;
     wristRoll = -0.08;
+  }
+  if (gesture === 'relaxed' && seatBlend > 0) {
+    upperPitch = mix(upperPitch, 0.43 + 0.06 * breath, seatBlend);
+    upperYaw = mix(upperYaw, -0.22, seatBlend);
+    upperRoll = mix(upperRoll, 1.06, seatBlend);
+    elbowFlex = mix(elbowFlex, -0.48, seatBlend);
+    wristRoll = mix(wristRoll, -0.10, seatBlend);
   }
   // These are local offsets from the picked pose. The rig slerps to the final
   // joint rotation, including when a later step returns to neutral.

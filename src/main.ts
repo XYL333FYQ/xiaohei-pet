@@ -664,8 +664,7 @@ async function bootstrap(): Promise<void> {
     const pos = petFSM.getPosition();
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
-    const fallOffset = Math.sin(director?.tilt ?? 0) * 68;
-    const ndcX = ((pos.x + fallOffset) / w) * 2 - 1;
+    const ndcX = (pos.x / w) * 2 - 1;
     const ndcY = -(pos.y / h) * 2 + 1;
 
     if (inTauri) {
@@ -800,6 +799,7 @@ async function bootstrap(): Promise<void> {
     if (wantCornerMini && !cornerMiniActive) {
       cornerMiniActive = true;
       preCornerPosition = petFSM.getPosition();
+      director?.setCorner(true);
       petFSM.setCornerMini(true);
       petFSM.setPosition(
         Math.max(60, window.innerWidth - 96),
@@ -807,6 +807,7 @@ async function bootstrap(): Promise<void> {
       );
     } else if (!wantCornerMini && cornerMiniActive) {
       cornerMiniActive = false;
+      director?.setCorner(false);
       petFSM.setCornerMini(false);
       petFSM.setPosition(
         Math.min(preCornerPosition?.x ?? window.innerWidth * 0.5, window.innerWidth),

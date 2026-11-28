@@ -64,7 +64,7 @@ function createPose(overrides: Partial<ResolvedPose> = {}): ResolvedPose {
   };
 }
 
-function readRealVrm(filename: 'xiaohei-black.vrm' | 'xiaohei-white.vrm'): ArrayBuffer {
+function readRealVrm(filename: 'xiaohei-black.vrm' | 'xiaohei-white.vrm' | 'xiaohei-chair.glb'): ArrayBuffer {
   const nodeProcess = (
     globalThis as unknown as {
       process: {
@@ -883,6 +883,111 @@ describe('loadVrmRig', () => {
       expect(wb.quaternion.angleTo(identity)).toBeGreaterThan(0.001);
 
       adapter.dispose();
+    }
+  });
+
+  it('seats both real VRMs onto the actual chair or window and cancels an unsupported sit', async () => {
+    stubImageLoaderForHeadlessJsdom();
+    const frame = { progress: 0, airSpeed: 0, impact: 0, facing: 1 };
+    for (const variant of ['black', 'white'] as const) {
+      const rig = await loadVrmRig(readRealVrm(`xiaohei-${variant}.vrm`), variant, {
+        chairBuffer: readRealVrm('xiaohei-chair.glb'),
+      });
+      const chair = rig.root.getObjectByName('xiaohei-chair')!;
+      const hips = rig.root.getObjectByName('hips')!;
+      const thigh = rig.root.getObjectByName('upper_legL')!;
+      const y = () => hips.getWorldPosition(new THREE.Vector3()).y;
+      const frames = (count: number) => { for (let i=0; i<count; i++) rig.update(1 / 60); };
+      rig.setDesktopMotion!({ ...frame, seatSupport: null });
+      rig.setBaseAnim('sit');
+      frames(60);
+      expect(chair.visible).toBe(false);
+      const standing = y();
+      expect(thigh.quaternion.angleTo(new THREE.Quaternion())).toBeLessThan(0.18);
+
+      rig.setDesktopMotion!({ ...frame, seatSupport: 'floor' });
+      rig.update(1 / 60);
+      expect(Math.abs(y() - standing)).toBeLessThan(0.015);
+      frames(54);
+      expect(chair.visible).toBe(true);
+      const cushion = chair.children.find(part => part.name.includes('cushion'))!;
+      const seatY = new THREE.Box3().setFromObject(cushion).max.y;
+      const local = (name: string) => rig.root.worldToLocal(
+        rig.root.getObjectByName(name)!.getWorldPosition(new THREE.Vector3())
+      );
+      const chairFront = chair.children.reduce((z, part) => {
+        if (!(part instanceof THREE.Mesh)) return z;
+        part.geometry.computeBoundingBox();
+        return Math.max(z, part.position.z + (part.geometry?.boundingBox?.max.z ?? -Infinity));
+      }, -Infinity) * chair.scale.z;
+      expect(local('hips').z).toBeLessThan(chairFront - 0.040);
+      function weightedMeshVertices(bones: Set<string>): THREE.Vector3[] {
+        rig.root.updateMatrixWorld(true);
+        const positions: THREE.Vector3[] = [];
+        const indices = new THREE.Vector4();
+        const weights = new THREE.Vector4();
+        rig.root.traverse(mesh => {
+          if (!(mesh instanceof THREE.SkinnedMesh)) return;
+          const { skinIndex, skinWeight } = mesh.geometry.attributes;
+          if (!skinIndex || !skinWeight) return;
+          for (let i = 0; i < skinIndex.count; i++) {
+            indices.fromBufferAttribute(skinIndex, i);
+            weights.fromBufferAttribute(skinWeight, i);
+            let weight = 0;
+            for (let j = 0; j < 4; j++) {
+              const bone = mesh.skeleton.bones[indices.getComponent(j)];
+              if (bone && bones.has(bone.name)) weight += weights.getComponent(j);
+            }
+            if (weight < 0.8) continue;
+            positions.push(rig.root.worldToLocal(mesh.localToWorld(mesh.getVertexPosition(i, new THREE.Vector3()))));
+          }
+        });
+        return positions;
+      }
+      const feet = weightedMeshVertices(new Set(['footL', 'footR'])).filter(point => point.y < seatY - 0.02);
+      expect(feet.length).toBeGreaterThan(50);
+      expect(Math.min(...feet.map(point => point.z))).toBeGreaterThan(chairFront);
+      for (const suffix of ['L', 'R']) {
+        expect(local('lower_leg' + suffix).z).toBeGreaterThan(chairFront + 0.05);
+        expect(local('foot' + suffix).z).toBeGreaterThan(chairFront + 0.025);
+      }
+      expect(y() - seatY).toBeCloseTo(0.031, 2);
+      expect(new THREE.Box3().setFromObject(chair).min.y).toBeCloseTo(0, 5);
+      expect(thigh.quaternion.angleTo(new THREE.Quaternion())).toBeGreaterThan(1.25);
+
+      rig.setDesktopMotion!({ ...frame, seatSupport: 'window' });
+      frames(54);
+      expect(chair.visible).toBe(false);
+      const screen = rig.root.getObjectByName('window-seat-occlusion')! as THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+      expect(screen.visible).toBe(true);
+      expect(screen.material.colorWrite).toBe(false);
+      expect(screen.material.depthWrite).toBe(true);
+      expect(local('hips').z).toBeLessThan(-0.03);
+      expect(local('footL').z).toBeGreaterThan(0.02);
+      const tailNames = new Set(['wb', 'wb001', 'wb002', 'wb003', 'wb004', 'wb005']);
+      for (const name of tailNames) {
+        const point = local(name);
+        expect(point.y).toBeLessThan(-0.02);
+        expect(point.z).toBeLessThan(-0.04);
+      }
+      const tail = weightedMeshVertices(tailNames);
+      expect(tail.length).toBeGreaterThan(50);
+      expect(Math.max(...tail.map(point => point.y))).toBeLessThan(0);
+      expect(Math.max(...tail.map(point => point.z))).toBeLessThan(0);
+      expect(y()).toBeCloseTo(0.031, 2);
+
+      const atEdge = y();
+      rig.setDesktopMotion!({ ...frame, seatSupport: null, airSpeed: 0.2 });
+      rig.setBaseAnim('fall');
+      rig.update(1 / 60);
+      expect(Math.abs(y() - atEdge)).toBeLessThan(0.025);
+      expect(chair.visible).toBe(false);
+      expect(screen.visible).toBe(false);
+      rig.setDesktopMotion!({ ...frame, seatSupport: null, impact: 0.85 });
+      rig.setBaseAnim('stumble');
+      frames(62);
+      expect(y()).toBeCloseTo(standing, 1);
+      rig.dispose();
     }
   });
 

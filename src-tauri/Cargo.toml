@@ -1,6 +1,6 @@
 [package]
 name = "xiaohei-pet"
-version = "0.2.0"
+version = "0.2.1"
 description = "Project Xiaohei desktop pet"
 authors = ["Project Xiaohei"]
 edition = "2021"

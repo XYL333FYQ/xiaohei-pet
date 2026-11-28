@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { DesktopMovement, MotionResult } from '../types/protocol';
+import type { DesktopMovement, MotionResult, SeatSupport } from '../types/protocol';
 
 export interface DesktopRect {
   x: number;
@@ -42,7 +42,9 @@ export interface DesktopMotion {
   phase: DesktopPhase;
   facing: number;
   progress: number;
-  perched: boolean;
+  seat_support: SeatSupport;
+  air_speed: number;
+  impact: number;
   active_id: number | null;
   result: Result | null;
 }

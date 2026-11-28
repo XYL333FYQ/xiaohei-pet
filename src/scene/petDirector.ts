@@ -9,7 +9,7 @@ import type { BoneController } from './boneController';
 import type { FormCoordinator } from './formCoordinator';
 import type { HeixiuEffect } from './heixiuEffect';
 import type { PetFSM } from './petFSM';
-import type { BaseAnimType, PetPoseInput, HitboxRect } from '../types/protocol';
+import type { BaseAnimType, PetPoseInput, HitboxRect, RigMotion } from '../types/protocol';
 
 const ANIMATION: Partial<Record<DesktopPhase, BaseAnimType>> = {
   sit: 'sit', rise: 'idle', observe: 'idle', walk: 'walk', jump: 'jump', climb: 'climb', fall: 'fall', stumble: 'stumble', drag: 'fall',
@@ -46,6 +46,9 @@ export class PetDirector {
   private readonly officeBadge = document.createElement('button');
   private officeStatus = '';
   private quiet = false;
+  private resting = false;
+  private corner = false;
+  private motion: RigMotion = { progress: 0, seatSupport: null, airSpeed: 0, impact: 0, facing: 1 };
   private directTurn?: string;
   private pending?: { action: unknown; direct: boolean };
   private source: 'direct' | 'ambient' | undefined;
@@ -129,7 +132,7 @@ export class PetDirector {
           options.model.getAdapter()?.setGazeTarget(0, 0);
         }
         if (track === 'pose' || track === 'gaze') this.applyPose();
-        if (track === 'base') pet.setPerformanceBase(this.quiet ? 'sit' : 'idle');
+        if (track === 'base') pet.setPerformanceBase(this.restPose());
         if (track === 'heixiu') { heixiu.setCount(0); heixiu.setSignText(undefined); }
       },
       heixiu: input => {
@@ -143,7 +146,7 @@ export class PetDirector {
         this.bodyPose = {};
         this.gazePose = {};
         this.source = undefined;
-        pet.setPerformanceBase(this.quiet ? 'sit' : 'idle');
+        pet.setPerformanceBase(this.restPose());
         bones.setTargetPose(undefined);
         options.model.getAdapter()?.setGazeTarget(0, 0);
         heixiu.setCount(0);
@@ -159,7 +162,7 @@ export class PetDirector {
   }
 
   private autonomy(enabled: boolean): void {
-    void invoke('cmd_desktop_autonomy', { enabled: enabled && !this.quiet }).catch(() => undefined);
+    void invoke('cmd_desktop_autonomy', { enabled: enabled && !this.quiet && !this.resting }).catch(() => undefined);
   }
 
   async start(): Promise<void> {
@@ -169,10 +172,18 @@ export class PetDirector {
     await Promise.all([
       this.desktop.start(motion => {
         this.facing = motion.facing;
-        this.options.model.getAdapter()?.setMotionProgress?.(motion.progress, motion.perched);
+        const previous = this.motion.seatSupport;
+        this.motion = {
+          progress: motion.progress, seatSupport: motion.seat_support,
+          airSpeed: motion.air_speed / 100, impact: motion.impact / 100, facing: motion.facing,
+        };
+        this.syncContact();
+        if (previous !== this.motion.seatSupport && !this.choreography.running && (this.quiet || this.resting)) {
+          this.options.pet.setPerformanceBase(this.restPose());
+        }
         if (this.phase === motion.phase) return;
         this.phase = motion.phase;
-        this.options.pet.setDesktopAnimation(ANIMATION[motion.phase]);
+        if (!this.corner) this.options.pet.setDesktopAnimation(ANIMATION[motion.phase]);
         if (motion.phase === 'drag') this.interrupt();
         if (motion.phase === 'observe' && !this.quiet && !this.choreography.running) {
           this.options.bones.setTargetPose({ head_yaw: this.facing * 23, nod: 6, ears: 'alert' });
@@ -201,6 +212,13 @@ export class PetDirector {
           this.holdUntil = 0;
           this.play({ ...payload.action, speech: payload.action?.speech ?? payload.speech }, true);
         }).then(attach),
+      listen('evt_pet_toggle_seat', () => {
+        this.resting = !this.resting;
+        this.interrupt(false);
+        this.options.pet.setPerformanceBase(this.restPose());
+        this.options.pet.notifyActivity();
+        this.autonomy(true);
+      }).then(attach),
       listen<boolean>('evt_focus_changed', ({ payload }) => this.setQuiet(payload)).then(attach),
       listen<string>('evt_office_badge', ({ payload }) => {
         this.officeStatus = payload;
@@ -231,8 +249,8 @@ export class PetDirector {
     if (quiet) {
       this.companion.interruptAmbient();
       if (this.source === 'ambient') this.choreography.cancel();
-      if (!this.choreography.running) this.options.pet.setPerformanceBase('sit');
-    } else if (!this.choreography.running) this.options.pet.setPerformanceBase('idle');
+      if (!this.choreography.running) this.options.pet.setPerformanceBase(this.restPose());
+    } else if (!this.choreography.running) this.options.pet.setPerformanceBase(this.restPose());
     this.autonomy(!this.choreography.running);
     this.updateOfficeBadge();
   }
@@ -290,7 +308,24 @@ export class PetDirector {
     this.options.model.getAdapter()?.setSpeechActive(false);
   }
 
+  private restPose(): BaseAnimType {
+    return (this.quiet || this.resting) && this.motion.seatSupport ? 'sit' : 'idle';
+  }
+
+  private syncContact(): void {
+    this.options.model.getAdapter()?.setDesktopMotion?.(this.corner
+      ? { progress: 0, seatSupport: 'floor', airSpeed: 0, impact: 0, facing: 1 }
+      : this.motion);
+  }
+
+  setCorner(active: boolean): void {
+    this.corner = active;
+    this.syncContact();
+    this.options.pet.setDesktopAnimation(active ? undefined : ANIMATION[this.phase]);
+  }
+
   syncMountedRig(): void {
+    this.syncContact();
     if (this.speechUntil) this.options.model.getAdapter()?.setSpeechActive(true);
   }
 
@@ -303,7 +338,12 @@ export class PetDirector {
     }
   }
 
-  interrupt(): void {
+  interrupt(leaveSeat = true): void {
+    if (leaveSeat && this.resting) {
+      this.resting = false;
+      if (!this.choreography.running) this.options.pet.setPerformanceBase(this.restPose());
+      this.autonomy(true);
+    }
     this.companion.interruptAmbient();
     this.directTurn = undefined;
     this.pending = undefined;
@@ -321,7 +361,7 @@ export class PetDirector {
     this.choreography.step(dt);
     if (this.speechUntil && now >= this.speechUntil) this.stopSpeech();
     const moving = this.phase === 'walk' || this.phase === 'climb';
-    const tip = this.phase === 'stumble' ? -this.facing * 0.18 : this.phase === 'drag' ? 0.16 : 0;
+    const tip = this.phase === 'drag' ? 0.12 : 0;
     this.yaw = MathUtils.damp(this.yaw, moving ? this.facing * 0.58 : 0, 10, dt);
     this.tilt = MathUtils.damp(this.tilt, tip, 12, dt);
   }

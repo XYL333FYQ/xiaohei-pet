@@ -4,6 +4,14 @@ import type { HeixiuEffect } from './heixiuEffect';
 import { disposeObject3DTree } from './rigAdapter';
 import { loadVrmRig } from './vrmRig';
 
+let chairBytes: Promise<ArrayBuffer | undefined> | undefined;
+function fetchChair(): Promise<ArrayBuffer | undefined> {
+  chairBytes ??= fetch('/models/xiaohei-chair.glb')
+    .then(response => response.ok ? response.arrayBuffer() : undefined)
+    .catch(() => undefined);
+  return chairBytes;
+}
+
 const MODEL_URLS: Record<HumanoidVariant, string> = {
   black: '/models/xiaohei-black.vrm',
   white: '/models/xiaohei-white.vrm',
@@ -115,7 +123,9 @@ export class FormCoordinator {
       let adapter: PetRigAdapter | undefined;
       if (buffer) {
         try {
-          adapter = await (this.deps.loadAdapter?.(variant, buffer) ?? loadVrmRig(buffer, variant));
+          adapter = this.deps.loadAdapter
+            ? await this.deps.loadAdapter(variant, buffer)
+            : await loadVrmRig(buffer, variant, { chairBuffer: await fetchChair() });
         } catch (error) {
           if (!signal.aborted) console.warn(`Could not decode ${variant} VRM`, error);
         } finally {
