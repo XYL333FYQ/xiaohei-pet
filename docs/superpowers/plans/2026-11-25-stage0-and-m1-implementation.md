@@ -1,3 +1,6 @@
+> [!WARNING]
+> **本文档已归档（旧版“猫+人双形态”施工计划）**，请以 [docs/xiaohei_frontend_v2_spec.md](../../xiaohei_frontend_v2_spec.md) 为唯一权威基准。
+
 # Project Xiaohei Stage 0 & Stage 1 (M1) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

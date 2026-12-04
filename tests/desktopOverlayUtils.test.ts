@@ -3,19 +3,17 @@ import {
   getSettings,
   onBossToggle,
   onVariantChanged,
-  onOpenSettings,
   saveSettings,
   setVariant,
 } from '../src/bridge/tauriBridge';
 import {
   DesktopVisibilityController,
-  SettingsModal,
   SettingsSyncCoordinator,
   areHitboxesEqual,
   buildHitboxes,
   computeEffectiveHidden,
   computeEffectivePetScale,
-} from '../src/ui/SettingsModal';
+} from '../src/ui/desktopOverlayUtils';
 import type { AppSettings, HitboxRect } from '../src/types/protocol';
 
 const BASE_SETTINGS: AppSettings = {
@@ -104,168 +102,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('SettingsModal lifecycle, controls, and hitbox reporting', () => {
-  it('reports null hitbox when closed, non-zero HitboxRect when open, and null again when closed', () => {
-    const onSettingsChange = vi.fn();
-    const onOpenChange = vi.fn();
-    const onHitboxChange = vi.fn();
-
-    const modal = new SettingsModal({
-      container: document.body,
-      initialSettings: BASE_SETTINGS,
-      onSettingsChange,
-      onOpenChange,
-      onHitboxChange,
-    });
-
-    const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement | null;
-    expect(dialog).not.toBeNull();
-    vi.spyOn(dialog!, 'getBoundingClientRect').mockImplementation(() => {
-      if (dialog!.style.display === 'none') {
-        return {
-          x: 0,
-          y: 0,
-          left: 0,
-          top: 0,
-          right: 0,
-          bottom: 0,
-          width: 0,
-          height: 0,
-          toJSON: () => ({}),
-        } as DOMRect;
-      }
-      return {
-        x: 910,
-        y: 220,
-        left: 910,
-        top: 220,
-        right: 1230,
-        bottom: 640,
-        width: 320,
-        height: 420,
-        toJSON: () => ({}),
-      } as DOMRect;
-    });
-
-    expect(modal.isOpen()).toBe(false);
-    expect(modal.getHitboxRect()).toBeNull();
-
-    modal.open();
-    expect(modal.isOpen()).toBe(true);
-    expect(modal.getHitboxRect()).toEqual({
-      id: 'settings-modal',
-      x: 910,
-      y: 220,
-      w: 320,
-      h: 420,
-    });
-    expect(onOpenChange).toHaveBeenCalledWith(true);
-    expect(onHitboxChange).toHaveBeenCalledTimes(1);
-
-    const closeBtn = dialog!.querySelector(
-      '[data-action="close"]'
-    ) as HTMLButtonElement | null;
-    expect(closeBtn).not.toBeNull();
-    closeBtn!.click();
-
-    expect(modal.isOpen()).toBe(false);
-    expect(modal.getHitboxRect()).toBeNull();
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(onHitboxChange).toHaveBeenCalledTimes(2);
-
-    // Escape closes when open
-    modal.open();
-    expect(modal.isOpen()).toBe(true);
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    expect(modal.isOpen()).toBe(false);
-    expect(modal.getHitboxRect()).toBeNull();
-
-    modal.dispose();
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-  });
-
-  it('updates appearance, fullscreen policy and scale, and dispatches a selected motion', () => {
-    const changes: AppSettings[] = [];
-    const onPlayAnimation = vi.fn();
-
-    const modal = new SettingsModal({
-      container: document.body,
-      initialSettings: BASE_SETTINGS,
-      onSettingsChange: (next) => {
-        changes.push({ ...next });
-      },
-      onPlayAnimation,
-    });
-    modal.open();
-
-    const clickOption = (setting: string, value: string) => {
-      const btn = document.body.querySelector(
-        `[data-setting="${setting}"][data-value="${value}"]`
-      ) as HTMLButtonElement | null;
-      expect(btn).not.toBeNull();
-      btn!.click();
-      return btn!;
-    };
-
-    const whiteBtn = clickOption('humanoid_variant', 'white');
-    expect(whiteBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(modal.getSettings().humanoid_variant).toBe('white');
-
-    const cornerMiniBtn = clickOption('fullscreen_mode', 'corner_mini');
-    expect(cornerMiniBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(modal.getSettings().fullscreen_mode).toBe('corner_mini');
-
-    const slider = document.body.querySelector(
-      'input[type="range"][data-setting="pet_scale"]'
-    ) as HTMLInputElement | null;
-    expect(slider).not.toBeNull();
-    expect(slider!.min).toBe('0.6');
-    expect(slider!.max).toBe('1.6');
-    expect(slider!.step).toBe('0.05');
-
-    slider!.value = '1.35';
-    slider!.dispatchEvent(new Event('input', { bubbles: true }));
-    expect(modal.getSettings().pet_scale).toBeCloseTo(1.35, 5);
-    const scaleReadout = document.body.querySelector(
-      '[data-testid="pet-scale-value"]'
-    );
-    expect(scaleReadout?.textContent).toContain('1.35');
-
-    // Alt+H boss-key hint is shown
-    expect(document.body.textContent).toContain('Alt+H');
-
-    // External updateSettings syncs controls without emitting onSettingsChange
-    const countBeforeExternal = changes.length;
-    modal.updateSettings({
-      humanoid_variant: 'black',
-      fullscreen_mode: 'keep',
-      pet_scale: 0.85,
-    });
-    expect(changes.length).toBe(countBeforeExternal);
-    expect(
-      document.body
-        .querySelector('[data-setting="humanoid_variant"][data-value="black"]')
-        ?.getAttribute('aria-pressed')
-    ).toBe('true');
-    expect(slider!.value).toBe('0.85');
-
-    // Right-click inside modal suppresses WebView2 default contextmenu
-    const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
-    const ctxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-    dialog.dispatchEvent(ctxEvt);
-    expect(ctxEvt.defaultPrevented).toBe(true);
-
-    const childCtxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-    whiteBtn.dispatchEvent(childCtxEvt);
-    expect(childCtxEvt.defaultPrevented).toBe(true);
-
-    (dialog.querySelector('[data-animation="stretch"]') as HTMLButtonElement).click();
-    expect(onPlayAnimation).toHaveBeenCalledWith('stretch');
-    expect(modal.isOpen()).toBe(false);
-    modal.dispose();
-  });
-});
-
 describe('buildHitboxes, computeEffectiveHidden, and computeEffectivePetScale', () => {
   it('combines pet and modal hitboxes cleanly and omits null or zero-sized rects', () => {
     const pet: HitboxRect = { id: 'pet', x: 500, y: 400, w: 120, h: 160 };
@@ -349,9 +185,8 @@ describe('tauriBridge', () => {
     vi.stubGlobal('__TAURI_INTERNALS__', tauri);
     vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: tauri.unregisterListener });
     const variant = vi.fn();
-    const settings = vi.fn();
     const boss = vi.fn();
-    const unlisten = await Promise.all([onVariantChanged(variant), onOpenSettings(settings), onBossToggle(boss)]);
+    const unlisten = await Promise.all([onVariantChanged(variant), onBossToggle(boss)]);
     try {
       expect((await getSettings()).humanoid_variant).toBe('white');
       expect((await saveSettings({ pet_scale: 1.3 })).humanoid_variant).toBe('white');
@@ -359,10 +194,8 @@ describe('tauriBridge', () => {
       await setVariant('black');
       expect(tauri.getPersisted()).toEqual({ ...BASE_SETTINGS, pet_scale: 1.3 });
       tauri.emit('evt_variant_changed', { humanoid_variant: 'white' });
-      tauri.emit('evt_open_settings', undefined);
       tauri.emit('evt_boss_toggle', { hidden: true });
       expect(variant).toHaveBeenCalledWith({ humanoid_variant: 'white' });
-      expect(settings).toHaveBeenCalledOnce();
       expect(boss).toHaveBeenCalledWith({ hidden: true });
     } finally {
       unlisten.forEach(stop => stop());
@@ -372,7 +205,7 @@ describe('tauriBridge', () => {
 });
 
 describe('DesktopVisibilityController', () => {
-  it('keeps documentHidden, bossHidden, and fullscreen-hide independent across onOpenSettings and onBossToggle', () => {
+  it('keeps documentHidden, bossHidden, and fullscreen-hide independent across handleBossToggle', () => {
     const vis = new DesktopVisibilityController({
       documentHidden: false,
       bossHidden: true,
@@ -380,9 +213,6 @@ describe('DesktopVisibilityController', () => {
       fullscreenMode: 'hide',
     });
 
-    // While fullscreen-hide blocks opening settings, bossHidden must remain untouched
-    expect(vis.handleOpenSettings(true)).toBe(false);
-    expect(vis.getState().bossHidden).toBe(true);
     expect(vis.isHidden()).toBe(true);
 
     // Unhiding boss key while document is hidden must NOT clear documentHidden
@@ -396,14 +226,7 @@ describe('DesktopVisibilityController', () => {
     // Only visibilitychange (setDocumentHidden(false)) lifts documentHidden
     vis.setDocumentHidden(false);
     expect(vis.isHidden()).toBe(false);
-
-    // When not fullscreen-hidden, handleOpenSettings allows opening and clears stale bossHidden
-    vis.setBossHidden(true);
-    expect(vis.handleOpenSettings(true)).toBe(true);
-    expect(vis.getState().bossHidden).toBe(false);
-    expect(vis.isHidden()).toBe(false);
   });
-
 });
 
 describe('SettingsSyncCoordinator', () => {

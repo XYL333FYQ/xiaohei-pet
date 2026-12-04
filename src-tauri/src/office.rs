@@ -1,8 +1,15 @@
+pub mod local_tools;
+mod process;
 #[cfg(all(test, windows))]
 mod sidecar_tests;
 mod transport;
 
-use crate::cloud::{load_credential, save_credential, shared_deepseek_credentials, CloudState};
+use process::{binary, check_binary_status, has_workspace_config, next_log_path, read_log_tail, BinaryStatus, ProcessJob};
+
+use crate::cloud::{
+    delete_credential, load_credential, save_credential, shared_deepseek_credentials,
+    shared_profile_info, CloudState,
+};
 use crate::tray::{OfficeTrayStatus, TrayState};
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, Method};
@@ -16,7 +23,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tokio::{
@@ -138,9 +145,22 @@ pub struct ProviderView {
     has_key: bool,
 }
 
+fn shared_office_base_url(chat_base_url: &str) -> String {
+    let trimmed = chat_base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("https://api.deepseek.com") {
+        ProviderProfile::default().base_url
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn provider_view(office: &OfficeState, cloud: &CloudState) -> ProviderView {
-    let profile = lock(&office.profile).clone();
+    let mut profile = lock(&office.profile).clone();
     let has_key = if profile.shared {
+        if let Ok((model, base_url)) = shared_profile_info(cloud) {
+            profile.model = model;
+            profile.base_url = shared_office_base_url(&base_url);
+        }
         shared_deepseek_credentials(cloud).is_ok()
     } else {
         load_credential(OFFICE_CREDENTIAL).ok().flatten().is_some()
@@ -233,6 +253,8 @@ pub struct OfficeView {
     completed: bool,
     problem: Option<String>,
     revision: u64,
+    #[serde(default)]
+    workspace_config_warning: bool,
 }
 
 impl OfficeView {
@@ -280,6 +302,7 @@ impl OfficeView {
 struct OfficeRuntime {
     transport: Transport,
     child: Mutex<Child>,
+    job: Mutex<Option<ProcessJob>>,
     closed: AtomicBool,
     path: String,
     data_dir: PathBuf,
@@ -287,12 +310,14 @@ struct OfficeRuntime {
     workspace: Mutex<String>,
     run: Mutex<Option<String>>,
     view: Mutex<OfficeView>,
+    last_message_broadcast: Mutex<Option<Instant>>,
 }
 
 impl OfficeRuntime {
     fn stop(&self) {
         self.closed.store(true, Ordering::Release);
         let _ = lock(&self.child).start_kill();
+        let _ = lock(&self.job).take();
     }
 
     fn working(&self) -> bool {
@@ -398,14 +423,33 @@ impl OfficeRuntime {
     }
 
     async fn restore(&self) -> Result<(), String> {
-        let sessions = self.read_sessions().await?;
+        let mut sessions = self.read_sessions().await?;
         let last = lock(&self.view)
             .session
             .clone()
             .or_else(|| read_json(&self.data_dir.join("xiaohei-session.json")));
-        let selected = last
+        let mut selected = last
             .filter(|id| sessions.iter().any(|s| &s.id == id))
             .or_else(|| sessions.first().map(|s| s.id.clone()));
+        if selected.is_none() {
+            // 新接入空工作目录时自动创建首个默认会话，降低用户上手门槛
+            if let Ok(created) = self
+                .transport
+                .json(
+                    Method::POST,
+                    &self.route("/sessions"),
+                    Some(json!({ "title": "新任务" })),
+                )
+                .await
+            {
+                if let Some(created_id) = created["id"].as_str().map(str::to_owned) {
+                    if let Ok(fresh) = self.read_sessions().await {
+                        sessions = fresh;
+                    }
+                    selected = Some(created_id);
+                }
+            }
+        }
         {
             let mut view = lock(&self.view);
             view.busy = sessions
@@ -419,6 +463,7 @@ impl OfficeRuntime {
             view.sessions = sessions;
         }
         self.show_session(selected).await?;
+        let _ = self.remember_session();
         lock(&self.view).connected = true;
         Ok(())
     }
@@ -476,8 +521,9 @@ fn broadcast(app: &AppHandle, runtime: &OfficeRuntime) {
 fn native_config(state: &OfficeState, cloud: &CloudState) -> Result<(PathBuf, String), String> {
     let mut profile = lock(&state.profile).clone();
     let (key, model) = if profile.shared {
-        profile.base_url = ProviderProfile::default().base_url;
-        shared_deepseek_credentials(cloud)?
+        let (key, model, chat_base) = shared_deepseek_credentials(cloud)?;
+        profile.base_url = shared_office_base_url(&chat_base);
+        (key, model)
     } else {
         validate_provider(&profile)?;
         let key = load_credential(OFFICE_CREDENTIAL)?.ok_or("请先在办公模型设置里填写 API Key")?;
@@ -489,26 +535,6 @@ fn native_config(state: &OfficeState, cloud: &CloudState) -> Result<(PathBuf, St
         &provider_configuration(&profile, &model),
     )?;
     Ok((config, key))
-}
-
-fn binary(app: &AppHandle) -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let executable_dir = exe.parent().ok_or("无法定位小黑安装目录")?;
-    let bundled = executable_dir.join("crush.exe");
-    let resources = app
-        .path()
-        .resource_dir()
-        .ok()
-        .map(|path| path.join("crush.exe"));
-    let development =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries/crush-x86_64-pc-windows-msvc.exe");
-    [Some(bundled), resources, Some(development)]
-        .into_iter()
-        .flatten()
-        .find(|path| path.is_file())
-        .ok_or_else(|| {
-            "找不到安装包自带的 Crush。开发环境请先运行 pnpm.cmd run prepare:crush。".into()
-        })
 }
 
 fn canonical_folder(input: &str) -> Result<String, String> {
@@ -601,24 +627,30 @@ async fn connect_workspace(
     let (config, key) = native_config(state, cloud)?;
     let data_dir = workspace_data(&state.dir, &path)?;
     let ambient_allowed = read_json(&data_dir.join("xiaohei-ambient.json")).unwrap_or(false);
-    if let Some(runtime) = lock(&state.active).take() {
+    let old_runtime = lock(&state.active).take();
+    if let Some(runtime) = old_runtime {
         runtime.stop();
+        sleep(Duration::from_millis(80)).await;
     }
     refresh_tray(app);
+    let config_warning = has_workspace_config(&path);
     let pipe_name = format!("xiaohei-crush-{}", Uuid::new_v4());
+    let log_path = next_log_path(&state.dir);
     let child = launch_crush(
         &executable,
         &state.dir,
         &config,
-        &state.dir.join("crush-process.log"),
+        &log_path,
         &pipe_name,
         &key,
     )?;
+    let job = ProcessJob::attach(&child);
     let runtime = Arc::new(OfficeRuntime {
         transport: Transport {
             pipe: format!(r"\\.\pipe\{pipe_name}"),
         },
         child: Mutex::new(child),
+        job: Mutex::new(job),
         closed: AtomicBool::new(false),
         path: path.clone(),
         data_dir,
@@ -628,8 +660,10 @@ async fn connect_workspace(
         view: Mutex::new(OfficeView {
             path: Some(path.clone()),
             ambient_allowed,
+            workspace_config_warning: config_warning,
             ..Default::default()
         }),
+        last_message_broadcast: Mutex::new(None),
     });
     let mut ready = false;
     for _ in 0..200 {
@@ -647,7 +681,12 @@ async fn connect_workspace(
             .map_err(|e| e.to_string())?
             .is_some()
         {
-            return Err("Crush 启动后退出，请检查办公模型设置。".into());
+            let tail = read_log_tail(&log_path, 4);
+            return Err(if tail.is_empty() {
+                "Crush 启动后退出，请检查办公模型设置。".into()
+            } else {
+                format!("Crush 启动后退出：{tail}")
+            });
         }
         sleep(Duration::from_millis(100)).await;
     }
@@ -775,7 +814,8 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
         .as_str()
         .zip(view.session.as_deref())
         .is_some_and(|(a, b)| a == b);
-    let status = match event["type"].as_str() {
+    let event_type = event["type"].as_str();
+    let status = match event_type {
         Some("message") if is_current => {
             if let Some(message) = display_message(payload) {
                 if let Some(current) = view.messages.iter_mut().find(|m| m.id == message.id) {
@@ -833,6 +873,13 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
     };
     drop(view);
     if let Some(status) = status {
+        if event_type == Some("message") {
+            let mut last = lock(&runtime.last_message_broadcast);
+            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(60)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
         broadcast(app, runtime);
         if !status.is_empty() {
             notify_companion(app, status);
@@ -849,7 +896,10 @@ fn office_only(window: &WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn office_open(app: AppHandle) -> Result<(), String> {
+pub async fn office_open(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if !matches!(window.label(), "main" | "chat" | "office") {
+        return Err("当前窗口无权打开办公窗口".into());
+    }
     open_office(&app)
 }
 
@@ -941,6 +991,84 @@ fn pick_folder(_owner: isize) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+pub fn office_check_binary_status(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<BinaryStatus, String> {
+    office_only(&window)?;
+    Ok(check_binary_status(&app))
+}
+
+#[tauri::command]
+pub async fn office_test_provider(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+    cloud: State<'_, CloudState>,
+    shared: Option<bool>,
+    base_url: Option<String>,
+    model: Option<String>,
+    key: Option<String>,
+) -> Result<String, String> {
+    office_only(&window)?;
+    let use_shared = shared.unwrap_or_else(|| lock(&state.profile).shared);
+    let (endpoint_base, secret) = if use_shared {
+        let (k, _m, chat_base) = shared_deepseek_credentials(&cloud)?;
+        (shared_office_base_url(&chat_base), k)
+    } else {
+        let current = lock(&state.profile).clone();
+        let prof = ProviderProfile {
+            shared: false,
+            base_url: base_url
+                .as_deref()
+                .map(|s| s.trim_end_matches('/').to_owned())
+                .unwrap_or(current.base_url),
+            model: model
+                .as_deref()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or(current.model),
+        };
+        validate_provider(&prof)?;
+        let secret = match key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(k) => k.to_owned(),
+            None => load_credential(OFFICE_CREDENTIAL)?
+                .ok_or_else(|| "请先在办公模型设置里填写 API Key".to_string())?,
+        };
+        (prof.base_url, secret)
+    };
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "无法初始化连接测试客户端".to_string())?;
+    let url = format!("{}/models", endpoint_base.trim_end_matches('/'));
+    let response = client
+        .get(url)
+        .bearer_auth(secret)
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                "连接办公模型服务超时".to_string()
+            } else {
+                "无法连接办公模型服务".to_string()
+            }
+        })?;
+    let status = response.status();
+    if status.is_success() {
+        Ok("办公模型连接成功".into())
+    } else {
+        let code = status.as_u16();
+        Err(match code {
+            401 | 403 => "API Key 无效或缺少权限".into(),
+            402 => "模型账户余额不足".into(),
+            429 => "请求过于频繁，请稍后再试".into(),
+            _ => format!("办公模型接口返回错误（HTTP {code}）"),
+        })
+    }
+}
+
+#[tauri::command]
 pub fn office_status(
     window: WebviewWindow,
     state: State<'_, OfficeState>,
@@ -981,11 +1109,14 @@ pub async fn office_save_provider(
     };
     validate_provider(&profile)?;
     if !shared {
-        if let Some(key) = key.filter(|key| !key.trim().is_empty()) {
-            if key.len() > 2048 {
+        if let Some(raw_key) = key.as_deref().map(str::trim) {
+            if raw_key.is_empty() {
+                delete_credential(OFFICE_CREDENTIAL)?;
+            } else if raw_key.len() > 2048 {
                 return Err("API Key 太长".into());
+            } else {
+                save_credential(OFFICE_CREDENTIAL, raw_key)?;
             }
-            save_credential(OFFICE_CREDENTIAL, key.trim())?;
         }
     }
     write_json(&state.dir.join("provider.json"), &profile)?;
@@ -1073,7 +1204,7 @@ async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<()
     if text.trim().is_empty() || text.len() > 80_000 {
         return Err("请填写任务内容，单条消息上限为 80 KB".into());
     }
-    let session = {
+    let maybe_session = {
         let view = lock(&runtime.view);
         if !view.connected
             || view.busy
@@ -1082,7 +1213,32 @@ async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<()
         {
             return Err("Crush 正忙或正在重新连接".into());
         }
-        view.session.clone().ok_or("请先选择一个办公会话")?
+        view.session.clone()
+    };
+    let session = match maybe_session {
+        Some(existing) => existing,
+        None => {
+            // 若当前已连接但尚无选中会话，透明创建默认“新任务”会话后再发送
+            let created = runtime
+                .transport
+                .json(
+                    Method::POST,
+                    &runtime.route("/sessions"),
+                    Some(json!({ "title": "新任务" })),
+                )
+                .await?;
+            let id = created["id"]
+                .as_str()
+                .ok_or("Crush 没有返回会话标识")?
+                .to_owned();
+            if let Ok(sessions) = runtime.read_sessions().await {
+                lock(&runtime.view).sessions = sessions;
+            }
+            runtime.show_session(Some(id.clone())).await?;
+            let _ = runtime.remember_session();
+            refresh_tray(app);
+            id
+        }
     };
     let run = Uuid::new_v4().to_string();
     *lock(&runtime.run) = Some(run.clone());

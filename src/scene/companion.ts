@@ -60,7 +60,7 @@ interface CompanionOptions {
 export function normalizeCompanionPreferences(value: unknown): CompanionPreferences {
   const data = value && typeof value === 'object' ? value as Partial<CompanionPreferences> : {};
   return {
-    mode: data.mode === 'occasional' || data.mode === 'manual' ? data.mode : 'events',
+    mode: data.mode === 'events' || data.mode === 'occasional' ? data.mode : 'manual',
     capture: data.capture === 'events' || data.capture === 'continuous' ? data.capture : 'explicit',
     watching: false,
     sharing: Array.isArray(data.sharing) ? SIGNALS.filter(key=>data.sharing?.includes(key)) : [...SIGNALS],

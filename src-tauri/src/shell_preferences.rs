@@ -13,7 +13,10 @@ fn startup_command() -> Result<Vec<u16>, String> {
         .collect())
 }
 #[tauri::command]
-pub fn cmd_get_autostart() -> Result<bool, String> {
+pub fn cmd_get_autostart(window: WebviewWindow) -> Result<bool, String> {
+    if window.label() != "chat" {
+        return Err("请在设置中查看开机启动状态".into());
+    }
     let expected = startup_command()?;
     let mut buffer = vec![0u16; 32768];
     let mut bytes = (buffer.len() * 2) as u32;
@@ -59,5 +62,47 @@ pub fn cmd_set_autostart(window: WebviewWindow, enabled: bool) -> Result<bool, S
     if result != ERROR_FILE_NOT_FOUND || enabled {
         result.ok().map_err(|e| e.to_string())?;
     }
-    cmd_get_autostart()
+    cmd_get_autostart(window)
+}
+
+#[tauri::command]
+pub fn cmd_open_external_url(window: WebviewWindow, url: String) -> Result<(), String> {
+    if !matches!(window.label(), "chat" | "office") {
+        return Err("当前窗口无权打开外部链接".into());
+    }
+    let trimmed = url.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "链接格式无效".to_string())?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err("仅支持打开 http/https 链接".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let wide: Vec<u16> = std::ffi::OsStr::new(parsed.as_str())
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let ret = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (ret.0 as isize) <= 32 {
+            return Err("无法用系统浏览器打开该链接".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("外部链接打开当前仅支持 Windows".into())
+    }
 }

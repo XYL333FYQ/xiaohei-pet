@@ -15,9 +15,28 @@ const MENU_OFFICE: &str = "tray_office";
 const MENU_SETTINGS: &str = "tray_open_settings";
 const MENU_BOSS: &str = "tray_boss_toggle";
 const MENU_QUIT: &str = "tray_quit";
+const MENU_WATCH: &str = "tray_watch";
+const MENU_FOCUS: &str = "tray_focus";
+const MENU_REST: &str = "tray_rest";
+
+pub fn is_allowed_pet_menu_action(action: &str) -> bool {
+    matches!(
+        action,
+        MENU_BLACK
+            | MENU_WHITE
+            | MENU_CHAT
+            | MENU_OFFICE
+            | MENU_SETTINGS
+            | MENU_BOSS
+            | MENU_WATCH
+            | MENU_FOCUS
+            | MENU_REST
+            | MENU_QUIT
+    )
+}
 
 pub struct TrayState {
-    menu: Menu<tauri::Wry>,
+    _menu: Menu<tauri::Wry>,
     watch_item: MenuItem<tauri::Wry>,
     focus_item: MenuItem<tauri::Wry>,
     black_item: CheckMenuItem<tauri::Wry>,
@@ -149,9 +168,9 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
     )?;
     let settings_item = MenuItem::with_id(app, MENU_SETTINGS, "打开设置", true, None::<&str>)?;
     let boss_item = MenuItem::with_id(app, MENU_BOSS, boss_label(false), true, None::<&str>)?;
-    let watch_item = MenuItem::with_id(app, "tray_watch", "陪看设置", true, None::<&str>)?;
-    let focus_item = MenuItem::with_id(app, "tray_focus", "进入专注", true, None::<&str>)?;
-    let rest_item = MenuItem::with_id(app, "tray_rest", "坐下休息 / 起身", true, None::<&str>)?;
+    let watch_item = MenuItem::with_id(app, MENU_WATCH, "陪看设置", true, None::<&str>)?;
+    let focus_item = MenuItem::with_id(app, MENU_FOCUS, "进入专注", true, None::<&str>)?;
+    let rest_item = MenuItem::with_id(app, MENU_REST, "坐下休息 / 起身", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "退出", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -190,7 +209,7 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
         builder = builder.icon(icon);
     }
     Ok(TrayState {
-        menu,
+        _menu: menu,
         watch_item,
         focus_item,
         black_item,
@@ -226,22 +245,29 @@ fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
             });
             return;
         }
-        "tray_rest" => {
+        MENU_REST => {
             let _ = app.emit_to("main", "evt_pet_toggle_seat", ());
             return;
         }
-        "tray_focus" => {
+        MENU_FOCUS => {
             let _ = crate::presence::toggle_focus(app);
             return;
         }
-        "tray_watch" if crate::presence::watch_started(app) => {
+        MENU_WATCH if crate::presence::watch_started(app) => {
             let _ = crate::presence::toggle_watch(app);
             return;
         }
-        MENU_SETTINGS | "tray_watch" => {
+        MENU_SETTINGS => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = crate::ui_windows::open_preferences(&app);
+            });
+            return;
+        }
+        MENU_WATCH => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::ui_windows::open_watch(&app);
             });
             return;
         }
@@ -273,17 +299,54 @@ fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
 }
 
 #[tauri::command]
-pub async fn cmd_pet_menu(
+pub fn cmd_pet_menu_action(
     window: tauri::WebviewWindow,
-    state: tauri::State<'_, TrayState>,
+    app: tauri::AppHandle,
+    action: String,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("无效的快捷菜单窗口".into());
     }
-    window.popup_menu(&state.menu).map_err(|e| e.to_string())
+    if !is_allowed_pet_menu_action(&action) {
+        return Err("未知的快捷菜单操作".into());
+    }
+    handle_menu(&app, &action);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn cmd_office_badge(state: tauri::State<'_, TrayState>) -> &'static str {
-    state.office_status().code()
+pub fn cmd_office_badge(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, TrayState>,
+) -> Result<&'static str, String> {
+    if window.label() != "main" {
+        return Err("当前窗口无权读取办公状态角标".into());
+    }
+    Ok(state.office_status().code())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pet_menu_action_whitelist_blocks_arbitrary_ids() {
+        for allowed in [
+            "tray_chat",
+            "tray_office",
+            "tray_black",
+            "tray_white",
+            "tray_rest",
+            "tray_focus",
+            "tray_watch",
+            "tray_open_settings",
+            "tray_boss_toggle",
+            "tray_quit",
+        ] {
+            assert!(is_allowed_pet_menu_action(allowed), "应放行 {allowed}");
+        }
+        for rejected in ["", "shell", "../quit", "unknown", "tray_shell"] {
+            assert!(!is_allowed_pet_menu_action(rejected), "应拒绝 {rejected}");
+        }
+    }
 }

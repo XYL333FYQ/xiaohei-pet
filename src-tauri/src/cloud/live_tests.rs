@@ -33,9 +33,10 @@ fn real_provider_streams_fast_thinking_and_a_synthetic_image() {
                 json!({"role":"system","content": SYSTEM}),
                 user_message(input, image),
             ];
+            let endpoint = completions_endpoint(DEFAULT_BASE_URL);
             let response = request_completion(
                 &client,
-                ENDPOINT,
+                &endpoint,
                 &key,
                 &streaming_payload(DEFAULT_MODEL, messages, deep),
             )

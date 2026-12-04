@@ -8,7 +8,7 @@ pub struct ChatInput(Mutex<Vec<Input>>);
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Input {
     Settings,
-    Onboarding,
+    Watch,
     Clipboard {
         text: String,
     },
@@ -22,7 +22,10 @@ pub enum Input {
 }
 
 #[tauri::command]
-pub async fn cmd_open_chat(app: AppHandle) -> Result<(), String> {
+pub fn cmd_open_chat(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if !matches!(window.label(), "main" | "chat" | "office") {
+        return Err("当前窗口无权打开聊天窗口".into());
+    }
     open_chat(&app)
 }
 
@@ -60,12 +63,15 @@ fn push_chat_input(app: &AppHandle, input: Input) -> Result<(), String> {
 }
 
 pub fn attach_clipboard(app: &AppHandle) -> Result<(), String> {
-    let text = crate::sensors::cmd_read_clipboard()?;
+    let text = crate::sensors::clipboard_text_internal()?;
     push_chat_input(app, Input::Clipboard { text })
 }
 
 #[tauri::command]
-pub async fn cmd_open_capture(app: AppHandle) -> Result<(), String> {
+pub fn cmd_open_capture(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if !matches!(window.label(), "main" | "chat") {
+        return Err("当前窗口无权发起框选截图".into());
+    }
     open_capture(&app)
 }
 
@@ -159,7 +165,8 @@ pub async fn cmd_finish_capture(
     }
     window.destroy().map_err(|e| e.to_string())?;
     if let Some(data) = attachment {
-        if !data.image.starts_with("data:image/jpeg;base64,") || data.image.len() > 8 * 1024 * 1024
+        if !data.image.starts_with("data:image/jpeg;base64,")
+            || data.image.len() > crate::cloud::MAX_IMAGE_BYTES
         {
             return Err("截图格式或大小无效".into());
         }
@@ -190,18 +197,43 @@ pub fn cmd_take_chat_input(
 }
 
 #[tauri::command]
-pub async fn cmd_open_preferences(app: AppHandle) -> Result<(), String> {
+pub fn cmd_open_preferences(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if !matches!(window.label(), "main" | "chat" | "office") {
+        return Err("当前窗口无权打开设置".into());
+    }
     open_preferences(&app)
 }
 pub fn open_preferences(app: &AppHandle) -> Result<(), String> {
     push_chat_input(app, Input::Settings)
+}
+pub fn open_watch(app: &AppHandle) -> Result<(), String> {
+    push_chat_input(app, Input::Watch)
 }
 pub fn onboarding(app: &AppHandle) {
     let path = app.state::<crate::DataDirectory>().0.join("introduced-v2");
     if path.is_file() {
         return;
     }
-    if push_chat_input(app, Input::Onboarding).is_ok() {
+    // 取消首次启动弹出聊天大窗，改为向桌宠主窗发送轻量欢迎气泡事件
+    if app
+        .emit_to(
+            "main",
+            "evt_pet_welcome",
+            "你好呀，我是小黑！双击我或按 Alt+C 就能聊天，右键还有更多功能。",
+        )
+        .is_ok()
+    {
         let _ = std::fs::write(path, b"2");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_input_serializes_with_watch_kind() {
+        let value = serde_json::to_value(Input::Watch).unwrap();
+        assert_eq!(value, serde_json::json!({ "kind": "watch" }));
     }
 }

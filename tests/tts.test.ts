@@ -1,0 +1,104 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  TTS_STORAGE_KEY,
+  isTtsEnabled,
+  sanitizeSpeechText,
+  setTtsEnabled,
+  speakWithLipSync,
+  stopSpeechSynthesis,
+} from '../src/scene/tts';
+
+class FakeUtterance {
+  text: string;
+  lang = '';
+  rate = 1;
+  pitch = 1;
+  voice: unknown = null;
+  onboundary: (() => void) | null = null;
+  onend: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
+describe('optional local TTS (tts.ts)', () => {
+  const storage = new Map<string, string>();
+  let spoken: FakeUtterance[] = [];
+  let cancelMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    storage.clear();
+    spoken = [];
+    cancelMock = vi.fn();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k),
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        getVoices: () => [{ name: 'Microsoft Xiaoxiao Online', lang: 'zh-CN' }],
+        speak: vi.fn((u: FakeUtterance) => {
+          spoken.push(u);
+        }),
+        cancel: cancelMock,
+      },
+    });
+  });
+
+  afterEach(() => {
+    stopSpeechSynthesis();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    delete (window as unknown as Record<string, unknown>).speechSynthesis;
+  });
+
+  it('stays disabled by default and releases external speech weight without speaking', () => {
+    expect(isTtsEnabled()).toBe(false);
+    const weights: Array<number | undefined> = [];
+    const stop = speakWithLipSync('你好呀', (w) => weights.push(w));
+    expect(spoken).toHaveLength(0);
+    expect(weights).toEqual([undefined]);
+    stop();
+  });
+
+  it('sanitizes markdown symbols and drives bounded lip weights [0, 0.85] until completion or cancel', () => {
+    setTtsEnabled(true);
+    expect(storage.get(TTS_STORAGE_KEY)).toBe('true');
+    expect(isTtsEnabled()).toBe(true);
+    expect(sanitizeSpeechText('**你好** `小黑` \n > 测试')).toBe('你好 小黑 测试');
+
+    const weights: Array<number | undefined> = [];
+    const stop = speakWithLipSync('**早安**，今天也要加油！', (w) => weights.push(w));
+
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0].text).toBe('早安 ，今天也要加油！');
+    expect(spoken[0].lang).toBe('zh-CN');
+
+    spoken[0].onboundary?.();
+    vi.advanceTimersByTime(170);
+
+    const activeWeights = weights.filter((w): w is number => typeof w === 'number');
+    expect(activeWeights.length).toBeGreaterThanOrEqual(2);
+    for (const w of activeWeights) {
+      expect(w).toBeGreaterThanOrEqual(0);
+      expect(w).toBeLessThanOrEqual(0.85);
+    }
+
+    spoken[0].onend?.();
+    expect(weights.at(-1)).toBeUndefined();
+
+    // 开启后再次播放并通过返回的 cancel 手动取消
+    const weights2: Array<number | undefined> = [];
+    const stop2 = speakWithLipSync('第二段', (w) => weights2.push(w));
+    vi.advanceTimersByTime(60);
+    stop2();
+    expect(cancelMock).toHaveBeenCalled();
+    expect(weights2.at(-1)).toBeUndefined();
+    stop();
+  });
+});

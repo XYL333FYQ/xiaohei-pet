@@ -11,6 +11,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   humanoid_variant: 'black',
   fullscreen_mode: 'hide',
   pet_scale: 1,
+  roam_range: 'normal',
+  roam_frequency: 'medium',
+  window_interaction: true,
 };
 
 let browserSettings = { ...DEFAULT_APP_SETTINGS };
@@ -63,6 +66,5 @@ export const onSystemState = (handler: (event: SystemStateEvent) => void) =>
   onEvent('evt_system_state', handler);
 export const onVariantChanged = (handler: (event: VariantChangedEvent) => void) =>
   onEvent('evt_variant_changed', handler);
-export const onOpenSettings = (handler: () => void) => onEvent('evt_open_settings', handler);
 export const onBossToggle = (handler: (event: BossToggleEvent) => void) =>
   onEvent('evt_boss_toggle', handler);

@@ -1,0 +1,1438 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import {
+  AlertCircle,
+  ArrowUp,
+  Briefcase,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  FolderOpen,
+  HelpCircle,
+  MessageSquarePlus,
+  RefreshCw,
+  ShieldAlert,
+  Square,
+  Terminal,
+} from 'lucide-react';
+import { AppleSwitch, SegmentedControl, StatusDot } from './components/ApplePrimitives';
+import { MarkdownView } from './components/MarkdownView';
+import { readLocal, writeLocal } from './localPreferences';
+import { QuickToolsPanel, type BinaryStatus } from './office/QuickToolsPanel';
+import './styles/apple-ui.css';
+
+/** 办公窗口就绪且当前会话为空时展示的快捷任务模板（仅填充输入框，不自动发送）。 */
+export const OFFICE_QUICK_TEMPLATES = [
+  {
+    label: '整理杂乱文件',
+    prompt: '请先列出当前工作目录的文件结构，并给出合理的分类整理方案；在我确认后再执行移动或重命名。',
+  },
+  {
+    label: '总结目录文档要点',
+    prompt: '请扫描当前目录里的主要文档和笔记文件，提炼核心要点并整理成一份清晰摘要。',
+  },
+  {
+    label: '起草文档草稿',
+    prompt: '请帮我在当前目录起草一份结构清晰的 Markdown 文档，主题是：',
+  },
+  {
+    label: '排查目录大文件',
+    prompt: '请统计当前目录内体积最大的前 15 个文件或子目录，并标注可能可以清理的临时文件或缓存。',
+  },
+] as const;
+
+type Trust = 'plan' | 'ask' | 'full';
+type ApprovalAction = 'allow' | 'allow_session' | 'deny';
+
+interface Session {
+  id: string;
+  title: string;
+}
+
+interface OfficeMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'tool';
+  text: string;
+  tools: string[];
+}
+
+interface PermissionRequest {
+  id: string;
+  tool_name: string;
+  description?: string;
+  action?: string;
+  path?: string;
+  params?: unknown;
+  danger?: string;
+}
+
+interface QuestionChoice {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+interface QuestionItem {
+  id: string;
+  type: string;
+  question: string;
+  description?: string;
+  choices?: QuestionChoice[];
+}
+
+interface QuestionRequest {
+  id: string;
+  questions: QuestionItem[];
+  confirm_title?: string;
+  confirm_description?: string;
+}
+
+interface Answer {
+  request_id: string;
+  selected_ids?: string[];
+  fill_in_text?: string;
+  yes?: boolean;
+}
+
+export interface OfficeView {
+  path: string | null;
+  connected: boolean;
+  sessions: Session[];
+  session: string | null;
+  messages: OfficeMessage[];
+  permissions: PermissionRequest[];
+  questions: QuestionRequest[];
+  trust: Trust;
+  ambientAllowed: boolean;
+  busy: boolean;
+  problem: string | null;
+  revision: number;
+  workspaceConfigWarning?: boolean;
+}
+
+export interface ProviderView {
+  shared: boolean;
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+}
+
+const INITIAL_VIEW: OfficeView = {
+  path: null,
+  connected: false,
+  sessions: [],
+  session: null,
+  messages: [],
+  permissions: [],
+  questions: [],
+  trust: 'ask',
+  ambientAllowed: false,
+  busy: false,
+  problem: null,
+  revision: 0,
+  workspaceConfigWarning: false,
+};
+
+const TRUST_DESCRIPTIONS: Record<Trust, string> = {
+  plan: '只分析与规划方案，不修改任何工作区文件。',
+  ask: '读取或修改关键文件、执行命令前先弹出卡片询问你。',
+  full: '⚠️ 高风险：跳过文件修改与部分命令审批自动执行，请仅在可信隔离目录开启。',
+};
+
+function draftKey(path: string | null, session: string | null): string {
+  return 'xiaohei.office.draft.' + JSON.stringify([path, session]);
+}
+
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isVerboseProcessOutput(msg: OfficeMessage): boolean {
+  if (msg.role === 'tool') return true;
+  if (msg.role !== 'assistant' || !msg.text) return false;
+  const trimmed = msg.text.trim();
+  if (trimmed.startsWith('<file>') || trimmed.includes('\n<file>')) return true;
+  const numberedLines = trimmed.match(/^\s*\d+\|/gm);
+  return Boolean(numberedLines && numberedLines.length >= 6);
+}
+
+/* ------------------ 可折叠过程与工具输出卡片 ------------------ */
+
+const CollapsibleToolOutput: React.FC<{ msg: OfficeMessage }> = ({ msg }) => {
+  const [expanded, setExpanded] = useState(false);
+  const raw = msg.text || '';
+  const lines = raw.split(/\r?\n/);
+  const preview =
+    lines.find((line) => line.trim() && line.trim() !== '<file>' && !/^\s*\d+\|---$/.test(line))?.trim() ||
+    (msg.tools.length ? msg.tools.join(' · ') : '过程执行记录');
+  const titleLabel =
+    msg.role === 'tool'
+      ? `工具输出${msg.tools.length ? ` · ${msg.tools.join(', ')}` : ''}`
+      : '过程参考与文件读取内容';
+
+  return (
+    <div
+      data-ui="collapsible-tool-output"
+      className="w-full min-w-0 max-w-full overflow-hidden rounded-[12px] border"
+      style={{
+        borderColor: 'var(--border-subtle)',
+        background: 'var(--bg-subtle)',
+      }}
+    >
+      <button
+        type="button"
+        data-action="toggle-tool-output"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left transition-colors hover:opacity-90"
+      >
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+        )}
+        <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium">
+            <span className="truncate">{titleLabel}</span>
+            <span className="shrink-0 tabular-nums text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+              {expanded ? '收起' : `展开（${lines.length} 行）`}
+            </span>
+          </div>
+          {!expanded && (
+            <p className="mt-0.5 truncate text-[11px] font-mono" style={{ color: 'var(--text-secondary)' }}>
+              {preview}
+            </p>
+          )}
+        </div>
+      </button>
+      {expanded && (
+        <div
+          className="apple-scroll max-h-72 overflow-y-auto border-t px-3 py-2.5 text-[12px]"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+        >
+          {raw ? (
+            msg.role === 'tool' ? (
+              <pre className="m-0 max-w-full overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11.5px] leading-relaxed">
+                {raw}
+              </pre>
+            ) : (
+              <MarkdownView content={raw} />
+            )
+          ) : null}
+          {msg.tools.length > 0 && (
+            <div className="xoffice-tools mt-2 flex flex-wrap gap-1.5">
+              {msg.tools.map((tool, i) => (
+                <span
+                  key={`${msg.id}-t-${i}`}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono"
+                  style={{ background: 'var(--bg-canvas)', color: 'var(--text-secondary)' }}
+                >
+                  <Terminal className="h-3 w-3" />
+                  <span>{tool}</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* ------------------ 高辨识度工具审批卡片 ------------------ */
+
+const ApprovalCard: React.FC<{
+  request: PermissionRequest;
+  disabled: boolean;
+  onApprove: (id: string, action: ApprovalAction) => void;
+}> = ({ request, disabled, onApprove }) => {
+  const isDangerous =
+    Boolean(request.danger?.trim()) ||
+    /\b(bash|shell|exec|cmd|powershell|delete|remove|rm|unlink|rmdir)\b/i.test(
+      `${request.tool_name || ''} ${request.action || ''}`
+    );
+  const [showParams, setShowParams] = useState(isDangerous);
+  const hasDanger = Boolean(request.danger?.trim()) || isDangerous;
+  const details = [
+    request.tool_name ? `工具：${request.tool_name}` : '',
+    request.action ? `操作：${request.action}` : '',
+    request.path ? `路径：${request.path}` : '',
+    request.danger ? `提示：${request.danger}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return (
+    <article
+      className="xoffice-review-card apple-animate-sheet flex min-w-0 max-w-full flex-col gap-2.5 overflow-hidden rounded-[14px] border p-3.5"
+      style={{
+        background: 'var(--bg-surface)',
+        borderColor: hasDanger ? 'var(--danger)' : 'var(--warning)',
+        boxShadow: 'var(--shadow-sm)',
+      }}
+    >
+      <div className="flex min-w-0 items-start gap-2.5">
+        <div
+          className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]"
+          style={{
+            background: hasDanger ? 'var(--danger-soft)' : 'var(--warning-soft)',
+            color: hasDanger ? 'var(--danger)' : 'var(--warning)',
+          }}
+        >
+          <ShieldAlert className="h-4 w-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: hasDanger ? 'var(--danger)' : 'var(--warning)' }}>
+            需要工具权限确认
+          </div>
+          <strong className="mt-0.5 block break-words [overflow-wrap:anywhere] text-[13px] font-semibold leading-snug">
+            {request.description || request.tool_name || '工具请求'}
+          </strong>
+        </div>
+      </div>
+
+      {details && (
+        <pre
+          className="apple-scroll max-w-full overflow-x-auto whitespace-pre-wrap break-all rounded-[10px] border px-3 py-2 text-[12px] font-mono leading-relaxed"
+          style={{
+            background: 'var(--bg-canvas)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-secondary)',
+            margin: 0,
+          }}
+        >
+          {details}
+        </pre>
+      )}
+
+      {request.params != null && (
+        <div className="min-w-0 max-w-full overflow-hidden rounded-[10px] border" style={{ borderColor: 'var(--border-subtle)' }}>
+          <button
+            type="button"
+            onClick={() => setShowParams((v) => !v)}
+            className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {showParams ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            <span>查看调用参数</span>
+          </button>
+          {showParams && (
+            <pre
+              className="apple-scroll max-h-40 max-w-full overflow-auto whitespace-pre-wrap break-all border-t px-3 py-2 text-[11.5px] font-mono"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                background: 'var(--code-bg)',
+                margin: 0,
+              }}
+            >
+              {JSON.stringify(request.params, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
+
+      <div className="xoffice-actions flex flex-wrap items-center gap-2 pt-0.5">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onApprove(request.id, 'allow')}
+          className="apple-btn-primary inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium"
+        >
+          <Check className="h-3.5 w-3.5" />
+          <span>允许</span>
+        </button>
+        <button
+          type="button"
+          disabled={disabled || isDangerous}
+          title={isDangerous ? '危险操作仅支持单次确认，不允许本会话自动放行' : undefined}
+          onClick={() => onApprove(request.id, 'allow_session')}
+          className="apple-btn-secondary rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-40"
+        >
+          本会话允许
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onApprove(request.id, 'deny')}
+          className="ml-auto rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-45"
+          style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+        >
+          拒绝
+        </button>
+      </div>
+      {isDangerous && (
+        <p className="text-[11px]" style={{ color: 'var(--danger)' }}>
+          涉及文件修改、删除或命令行执行的操作已锁定为仅允许单次审批。
+        </p>
+      )}
+    </article>
+  );
+};
+
+/* ------------------ 高辨识度问题回答卡片 ------------------ */
+
+const QuestionCard: React.FC<{
+  question: QuestionRequest;
+  disabled: boolean;
+  onSubmit: (id: string, responses: Answer[] | null) => void;
+}> = ({ question, disabled, onSubmit }) => {
+  const [selectedMap, setSelectedMap] = useState<Record<string, string[]>>({});
+  const [textMap, setTextMap] = useState<Record<string, string>>({});
+
+  const toggleChoice = (itemId: string, choiceId: string, multi: boolean) => {
+    setSelectedMap((prev) => {
+      const curr = prev[itemId] ?? [];
+      if (!multi) {
+        return { ...prev, [itemId]: [choiceId] };
+      }
+      return {
+        ...prev,
+        [itemId]: curr.includes(choiceId)
+          ? curr.filter((x) => x !== choiceId)
+          : [...curr, choiceId],
+      };
+    });
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const responses: Answer[] = question.questions.map((item) => {
+      if (item.type === 'yes_no') {
+        const picked = selectedMap[item.id]?.[0];
+        return { request_id: item.id, yes: picked === 'yes' };
+      }
+      if (item.type === 'single_choice' || item.type === 'multi_choice') {
+        return { request_id: item.id, selected_ids: selectedMap[item.id] ?? [] };
+      }
+      return { request_id: item.id, fill_in_text: textMap[item.id] ?? '' };
+    });
+    onSubmit(question.id, responses);
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="xoffice-review-card apple-animate-sheet flex min-w-0 max-w-full flex-col gap-3 overflow-hidden rounded-[14px] border p-3.5"
+      style={{
+        background: 'var(--bg-surface)',
+        borderColor: 'var(--accent)',
+        boxShadow: 'var(--shadow-sm)',
+      }}
+    >
+      <div className="flex min-w-0 items-start gap-2.5">
+        <div
+          className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]"
+          style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+        >
+          <HelpCircle className="h-4 w-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <strong className="block break-words [overflow-wrap:anywhere] text-[13.5px] font-semibold">
+            {question.confirm_title || '小黑需要你补充信息'}
+          </strong>
+          {question.confirm_description && (
+            <p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+              {question.confirm_description}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {question.questions.map((item, idx) => {
+        const groupName = `${question.id}-${idx}`;
+        const isChoice =
+          item.type === 'yes_no' || item.type === 'single_choice' || item.type === 'multi_choice';
+        const choices =
+          item.type === 'yes_no'
+            ? [
+                { id: 'yes', label: '是' },
+                { id: 'no', label: '否' },
+              ]
+            : item.choices ?? [];
+
+        return (
+          <fieldset
+            key={item.id}
+            className="flex flex-col gap-2 rounded-[11px] border p-3"
+            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+          >
+            <legend className="px-1 text-[12.5px] font-medium">{item.question}</legend>
+            {item.description && (
+              <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                {item.description}
+              </p>
+            )}
+            {isChoice ? (
+              <div className="flex flex-col gap-1.5">
+                {choices.map((choice) => {
+                  const multi = item.type === 'multi_choice';
+                  const checked = (selectedMap[item.id] ?? []).includes(choice.id);
+                  return (
+                    <label
+                      key={choice.id}
+                      className="flex cursor-pointer items-center gap-2 rounded-[8px] border px-2.5 py-1.5 text-[12.5px]"
+                      style={{
+                        borderColor: checked ? 'var(--accent)' : 'var(--border-subtle)',
+                        background: checked ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                      }}
+                    >
+                      <input
+                        type={multi ? 'checkbox' : 'radio'}
+                        name={groupName}
+                        value={choice.id}
+                        required={!multi}
+                        checked={checked}
+                        onChange={() => toggleChoice(item.id, choice.id, multi)}
+                        className="accent-[var(--accent)]"
+                      />
+                      <span>{choice.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : (
+              <textarea
+                aria-label={item.question}
+                rows={2}
+                required
+                value={textMap[item.id] ?? ''}
+                onChange={(e) => setTextMap((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                className="apple-input resize-none px-2.5 py-2 text-[13px]"
+              />
+            )}
+          </fieldset>
+        );
+      })}
+
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onSubmit(question.id, null)}
+          className="apple-btn-secondary rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium"
+        >
+          取消问题
+        </button>
+        <button
+          type="submit"
+          disabled={disabled}
+          className="apple-btn-primary rounded-[10px] px-3.5 py-1.5 text-[12.5px] font-medium"
+        >
+          提交回答
+        </button>
+      </div>
+    </form>
+  );
+};
+
+/* ------------------ 主办公窗口组件 ------------------ */
+
+const OfficeWindowApp: React.FC<{
+  registerCleanup: (fn: () => void) => void;
+}> = ({ registerCleanup }) => {
+  const [view, setView] = useState<OfficeView>(INITIAL_VIEW);
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState('');
+
+  // 模型配置面板状态
+  const [provider, setProvider] = useState<ProviderView>({
+    shared: true,
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-flash',
+    hasKey: false,
+  });
+  const [modelOpen, setModelOpen] = useState(false);
+  const [sourceShared, setSourceShared] = useState(true);
+  const [endpointInput, setEndpointInput] = useState('https://api.deepseek.com/v1');
+  const [modelInput, setModelInput] = useState('deepseek-flash');
+  const [keyInput, setKeyInput] = useState('');
+  const [providerNotice, setProviderNotice] = useState('');
+  const [binaryStatus, setBinaryStatus] = useState<BinaryStatus | null>(null);
+
+  const closedRef = useRef(false);
+  const pendingRef = useRef(false);
+  const viewRef = useRef<OfficeView>(INITIAL_VIEW);
+  const promptRef = useRef('');
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
+  const lastSessionRef = useRef<string | null>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
+  const reviewRef = useRef<HTMLElement>(null);
+
+  pendingRef.current = pending;
+  promptRef.current = prompt;
+
+  const storeDraftFor = useCallback((path: string | null, session: string | null, text: string) => {
+    if (!path || !session) return;
+    writeLocal(draftKey(path, session), text || null);
+  }, []);
+
+  const applyView = useCallback(
+    (next: OfficeView) => {
+      if (closedRef.current) return;
+      const cur = viewRef.current;
+      if (cur.path === next.path && cur.connected === next.connected && next.revision < cur.revision) {
+        return;
+      }
+      if (cur.path !== next.path || cur.session !== next.session) {
+        storeDraftFor(cur.path, cur.session, promptRef.current);
+        const restored = next.path && next.session ? readLocal(draftKey(next.path, next.session)) || '' : '';
+        promptRef.current = restored;
+        setPrompt(restored);
+      }
+      viewRef.current = next;
+      setView(next);
+    },
+    [storeDraftFor]
+  );
+
+  const applyProvider = useCallback((profile: ProviderView) => {
+    setProvider(profile);
+    setSourceShared(profile.shared);
+    setEndpointInput(profile.baseUrl);
+    setModelInput(profile.model);
+    if (!profile.hasKey) {
+      setModelOpen(true);
+    }
+  }, []);
+
+  const runOperation = useCallback(async (op: () => Promise<void>) => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    setProblem(null);
+    try {
+      await op();
+    } catch (err) {
+      setProblem(formatError(err));
+    } finally {
+      if (!closedRef.current) {
+        pendingRef.current = false;
+        setPending(false);
+      }
+    }
+  }, []);
+
+  const connectPath = useCallback(
+    async (path: string) => {
+      const latest = await invoke<OfficeView>('office_connect', { path });
+      applyView(latest);
+    },
+    [applyView]
+  );
+
+  useEffect(() => {
+    registerCleanup(() => {
+      closedRef.current = true;
+    });
+  }, [registerCleanup]);
+
+  useEffect(() => {
+    let active = true;
+    let stopUpdate: UnlistenFn | undefined;
+    let stopPrefill: UnlistenFn | undefined;
+
+    const initialPrefill = readLocal('xiaohei.office.prefill');
+    if (initialPrefill?.trim()) {
+      writeLocal('xiaohei.office.prefill', null);
+      promptRef.current = initialPrefill;
+      setPrompt(initialPrefill);
+    }
+
+    const refreshOnFocus = () => {
+      if (pendingRef.current || closedRef.current) return;
+      void Promise.all([
+        invoke<ProviderView>('office_get_provider').catch(() => undefined),
+        invoke<OfficeView>('office_status').catch(() => undefined),
+      ]).then(([latestProvider, latestView]) => {
+        if (!active || closedRef.current || pendingRef.current) return;
+        if (latestProvider) {
+          setProvider(latestProvider);
+        }
+        if (latestView) applyView(latestView);
+      });
+    };
+
+    window.addEventListener('focus', refreshOnFocus);
+
+    void runOperation(async () => {
+      const [unlistenUpdate, unlistenPrefill] = await Promise.all([
+        listen<OfficeView>('office-update', ({ payload }) => {
+          if (active && !closedRef.current) applyView(payload);
+        }),
+        listen<{ prompt?: string }>('evt_office_prefill', ({ payload }) => {
+          if (active && !closedRef.current && payload?.prompt?.trim()) {
+            const text = payload.prompt;
+            promptRef.current = text;
+            setPrompt(text);
+          }
+        }),
+      ]);
+      if (!active || closedRef.current) {
+        unlistenUpdate();
+        unlistenPrefill();
+        return;
+      }
+      stopUpdate = unlistenUpdate;
+      stopPrefill = unlistenPrefill;
+      const [profile, latest, bin] = await Promise.all([
+        invoke<ProviderView>('office_get_provider'),
+        invoke<OfficeView>('office_status'),
+        invoke<BinaryStatus>('office_check_binary_status').catch(() => null),
+      ]);
+      if (!active || closedRef.current) return;
+      if (bin && typeof bin === 'object' && 'ready' in bin) {
+        setBinaryStatus(bin);
+      }
+      applyProvider(profile);
+      applyView(latest);
+      if (profile.hasKey && latest.path && !latest.connected && (!bin || bin.ready)) {
+        await connectPath(latest.path);
+      }
+    });
+
+    return () => {
+      active = false;
+      closedRef.current = true;
+      window.removeEventListener('focus', refreshOnFocus);
+      stopUpdate?.();
+      stopPrefill?.();
+    };
+  }, [applyProvider, applyView, connectPath, runOperation]);
+
+  useEffect(() => {
+    const el = historyRef.current;
+    if (!el) return;
+    const sessionSwitched = lastSessionRef.current !== view.session;
+    lastSessionRef.current = view.session;
+    const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 60;
+    if (sessionSwitched || nearBottom) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [view.messages, view.session]);
+
+  const reviewCount = view.permissions.length + view.questions.length;
+  const blocked = pending || view.busy || reviewCount > 0;
+  // 只要已连接目录，即使暂未显式切换会话也可直接输入（发送时后端会自动补建默认会话）
+  const promptDisabled = !view.connected;
+  const sendDisabled = blocked || promptDisabled || !prompt.trim();
+
+  const statusText =
+    reviewCount > 0
+      ? '等待确认'
+      : view.busy
+        ? '小黑办公中'
+        : pending
+          ? '正在处理'
+          : view.connected
+            ? '小黑办公已就绪'
+            : '离线工具可用';
+  const statusTone =
+    reviewCount > 0
+      ? 'warning'
+      : view.busy
+        ? 'success'
+        : view.connected
+          ? 'success'
+          : 'neutral';
+  const displayedProblem = problem ?? view.problem;
+
+  const handleSaveProvider = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runOperation(async () => {
+      const nextProfile = await invoke<ProviderView>('office_save_provider', {
+        shared: sourceShared,
+        baseUrl: endpointInput,
+        model: modelInput.trim(),
+        key: keyInput || null,
+      });
+      setKeyInput('');
+      applyProvider(nextProfile);
+      const latest = await invoke<OfficeView>('office_status');
+      applyView(latest);
+      if (nextProfile.hasKey && latest.path && !latest.connected) {
+        await connectPath(latest.path);
+      }
+    });
+  };
+
+  const handleSubmitPrompt = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const text = prompt;
+    if (!text.trim() || sendDisabled) return;
+    void runOperation(async () => {
+      await invoke('office_send', { text });
+      if (promptRef.current === text) {
+        promptRef.current = '';
+        setPrompt('');
+        storeDraftFor(viewRef.current.path, viewRef.current.session, '');
+      }
+    });
+  };
+
+  return (
+    <div className="apple-window xoffice flex h-screen flex-col overflow-hidden">
+      {/* -------- 顶部磨砂顶栏 -------- */}
+      <header
+        className="apple-frosted xoffice-header flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-center gap-2.5">
+          <div
+            className="flex h-7 w-7 items-center justify-center rounded-[9px]"
+            style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+          >
+            <Briefcase className="h-4 w-4" />
+          </div>
+          <h1 className="text-[14.5px] font-semibold tracking-[-0.01em]">小黑办公</h1>
+          <span
+            role="status"
+            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              background: 'var(--bg-surface)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <StatusDot tone={statusTone} pulse={view.busy || reviewCount > 0} />
+            <span>{statusText}</span>
+          </span>
+        </div>
+
+        {reviewCount > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              reviewRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+              reviewRef.current?.querySelector<HTMLElement>('button, input, textarea')?.focus();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
+            style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}
+          >
+            <ShieldAlert className="h-3.5 w-3.5" />
+            <span>{`待处理 ${reviewCount}`}</span>
+          </button>
+        )}
+      </header>
+
+      {/* -------- 双栏主体 -------- */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+        {/* ---- 左侧边栏 ---- */}
+        <aside
+          className="apple-scroll xoffice-sidebar flex shrink-0 flex-col gap-3.5 overflow-y-auto border-b p-3.5 md:w-[276px] md:border-r md:border-b-0"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+        >
+          {/* 工作目录 */}
+          <section
+            className="shrink-0 rounded-[13px] border p-3"
+            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+          >
+            <h2 className="text-[11.5px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>
+              工作目录
+            </h2>
+            <div
+              title={view.path || ''}
+              className="xoffice-path mt-1.5 truncate rounded-[8px] px-2.5 py-1.5 text-[12px] font-mono"
+              style={{ background: 'var(--bg-canvas)', color: view.path ? 'var(--text-primary)' : 'var(--text-tertiary)' }}
+            >
+              {view.path || '未选择目录'}
+            </div>
+            <div className="xoffice-actions mt-2.5 flex gap-2">
+              <button
+                type="button"
+                disabled={blocked}
+                onClick={() => {
+                  void runOperation(async () => {
+                    const folder = await invoke<string | null>('office_pick_folder');
+                    if (folder) await connectPath(folder);
+                  });
+                }}
+                className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[12px] font-medium"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>选择目录</span>
+              </button>
+              {!view.connected && view.path && (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => {
+                    if (view.path) void runOperation(() => connectPath(view.path!));
+                  }}
+                  className="apple-btn-primary inline-flex items-center gap-1 rounded-[9px] px-2.5 py-1.5 text-[12px] font-medium"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>重连</span>
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* 信任档位 */}
+          <section
+            className="shrink-0 rounded-[13px] border p-3"
+            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[12px] font-semibold">信任档位</span>
+            </div>
+            <SegmentedControl
+              ariaLabel="信任档位"
+              dataPrefix="trust"
+              disabled={blocked || !view.connected}
+              value={view.trust}
+              onChange={(nextTrust) => {
+                void runOperation(async () => {
+                  applyView(await invoke<OfficeView>('office_set_trust', { trust: nextTrust }));
+                });
+              }}
+              options={[
+                { value: 'plan', label: '计划' },
+                { value: 'ask', label: '询问' },
+                { value: 'full', label: '完全信任' },
+              ]}
+            />
+            <p className="mt-2 text-[11.5px] leading-snug" style={{ color: view.trust === 'full' ? 'var(--danger)' : 'var(--text-secondary)' }}>
+              {TRUST_DESCRIPTIONS[view.trust]}
+            </p>
+            {view.trust === 'full' && (
+              <div
+                data-ui="full-trust-warning"
+                className="mt-2 rounded-[8px] border px-2 py-1.5 text-[11px] font-medium"
+                style={{
+                  borderColor: 'var(--danger)',
+                  background: 'var(--danger-soft)',
+                  color: 'var(--danger)',
+                }}
+              >
+                高风险自动授权已开启，请妥善看管工作区目录。
+              </div>
+            )}
+          </section>
+
+          {view.workspaceConfigWarning && (
+            <div
+              data-ui="workspace-config-warning"
+              className="shrink-0 rounded-[11px] border px-3 py-2 text-[11.5px] leading-snug"
+              style={{
+                borderColor: 'var(--warning)',
+                background: 'var(--warning-soft)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              ⚠️ 检测到当前目录包含 <code className="font-mono">.crush.json</code> /{' '}
+              <code className="font-mono">crush.json</code>，请确认目录来源可信后再授权工具或命令运行。
+            </div>
+          )}
+
+          <QuickToolsPanel workspacePath={view.path} binaryStatus={binaryStatus} />
+
+          {/* 聊天转交开关 */}
+          <div className="shrink-0">
+            <AppleSwitch
+              label="允许聊天任务转交"
+              description="小黑可将聊天里交代的任务交到此目录"
+              checked={view.ambientAllowed}
+              disabled={pending || !view.connected}
+              dataField="office-ambient"
+              onChange={(allowed) => {
+                void runOperation(async () => {
+                  applyView(await invoke<OfficeView>('office_set_ambient', { allowed }));
+                });
+              }}
+            />
+          </div>
+
+          {/* 会话列表 */}
+          <section
+            className="shrink-0 rounded-[13px] border p-3"
+            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+          >
+            <div className="xoffice-session-heading mb-2 flex items-center justify-between">
+              <h2 className="text-[12px] font-semibold">会话</h2>
+              <button
+                type="button"
+                disabled={blocked || !view.connected}
+                onClick={() => {
+                  void runOperation(async () => {
+                    applyView(await invoke<OfficeView>('office_create_session'));
+                  });
+                }}
+                className="apple-btn-secondary inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[11.5px] font-medium"
+              >
+                <MessageSquarePlus className="h-3 w-3" />
+                <span>新会话</span>
+              </button>
+            </div>
+            <nav aria-label="办公会话" className="flex max-h-40 flex-col gap-1 overflow-y-auto apple-scroll">
+              {view.sessions.length === 0 ? (
+                <p className="py-2 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+                  暂无会话
+                </p>
+              ) : (
+                view.sessions.map((s) => {
+                  const active = s.id === view.session;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      disabled={blocked}
+                      aria-current={active ? 'true' : undefined}
+                      onClick={() => {
+                        void runOperation(async () => {
+                          applyView(await invoke<OfficeView>('office_view_session', { id: s.id }));
+                        });
+                      }}
+                      className="w-full truncate rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors disabled:opacity-50"
+                      style={{
+                        background: active ? 'var(--accent-soft)' : 'transparent',
+                        color: active ? 'var(--accent)' : 'var(--text-primary)',
+                        fontWeight: active ? 600 : 400,
+                      }}
+                    >
+                      {s.title || '未命名会话'}
+                    </button>
+                  );
+                })
+              )}
+            </nav>
+          </section>
+
+          {/* 办公模型配置 */}
+          <section
+            className="xoffice-model shrink-0 overflow-hidden rounded-[13px] border"
+            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+          >
+            <button
+              type="button"
+              onClick={() => setModelOpen((v) => !v)}
+              className="flex w-full items-center justify-between px-3 py-2.5 text-[12.5px] font-semibold"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Cpu className="h-3.5 w-3.5" style={{ color: 'var(--text-secondary)' }} />
+                <span>办公模型</span>
+              </span>
+              {modelOpen ? (
+                <ChevronDown className="h-4 w-4" style={{ color: 'var(--text-secondary)' }} />
+              ) : (
+                <ChevronRight className="h-4 w-4" style={{ color: 'var(--text-secondary)' }} />
+              )}
+            </button>
+
+            {modelOpen && (
+              <form
+                onSubmit={handleSaveProvider}
+                className="flex flex-col gap-2.5 border-t p-3"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <SegmentedControl
+                  ariaLabel="模型配置来源"
+                  value={sourceShared ? 'shared' : 'separate'}
+                  onChange={(v) => setSourceShared(v === 'shared')}
+                  options={[
+                    { value: 'shared', label: '沿用聊天' },
+                    { value: 'separate', label: '单独配置' },
+                  ]}
+                />
+
+                {!sourceShared && (
+                  <div className="flex flex-col gap-2">
+                    <label className="flex flex-col gap-1 text-[11.5px] font-medium">
+                      <span style={{ color: 'var(--text-secondary)' }}>API 地址</span>
+                      <input
+                        type="url"
+                        value={endpointInput}
+                        onChange={(e) => setEndpointInput(e.target.value)}
+                        placeholder="https://api.deepseek.com/v1"
+                        className="apple-input px-2.5 py-1.5 text-[12px] font-mono"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-[11.5px] font-medium">
+                      <span style={{ color: 'var(--text-secondary)' }}>模型 ID</span>
+                      <input
+                        type="text"
+                        value={modelInput}
+                        onChange={(e) => setModelInput(e.target.value)}
+                        placeholder="deepseek-flash"
+                        className="apple-input px-2.5 py-1.5 text-[12px] font-mono"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-[11.5px] font-medium">
+                      <span style={{ color: 'var(--text-secondary)' }}>API Key</span>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={keyInput}
+                        onChange={(e) => setKeyInput(e.target.value)}
+                        placeholder="留空沿用已保存密钥"
+                        className="apple-input px-2.5 py-1.5 text-[12px]"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                  {provider.hasKey ? 'API Key 已配置' : '尚未配置 API Key'}
+                </p>
+                {providerNotice && (
+                  <p className="text-[11.5px]" style={{ color: 'var(--accent)' }}>
+                    {providerNotice}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={blocked}
+                    data-action="office-test-provider"
+                    onClick={() => {
+                      setProviderNotice('');
+                      void runOperation(async () => {
+                        const res = await invoke<string>('office_test_provider', {
+                          shared: sourceShared,
+                          baseUrl: endpointInput,
+                          model: modelInput.trim(),
+                          key: keyInput || null,
+                        });
+                        setProviderNotice(res || '连接测试通过');
+                      });
+                    }}
+                    className="apple-btn-secondary whitespace-nowrap rounded-[9px] px-2.5 py-1.5 text-[11.5px] font-medium"
+                  >
+                    测试连接
+                  </button>
+                  {!sourceShared && provider.hasKey && (
+                    <button
+                      type="button"
+                      disabled={blocked}
+                      data-action="office-clear-key"
+                      onClick={() => {
+                        setProviderNotice('');
+                        void runOperation(async () => {
+                          const nextProfile = await invoke<ProviderView>('office_save_provider', {
+                            shared: false,
+                            baseUrl: endpointInput,
+                            model: modelInput.trim(),
+                            key: '',
+                          });
+                          setKeyInput('');
+                          applyProvider(nextProfile);
+                          setProviderNotice('已清除单独配置的 API Key。');
+                        });
+                      }}
+                      className="whitespace-nowrap rounded-[9px] px-2.5 py-1.5 text-[11.5px] font-medium"
+                      style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                    >
+                      清除密钥
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void runOperation(async () => {
+                        await invoke('cmd_open_preferences');
+                      });
+                    }}
+                    className="apple-btn-secondary whitespace-nowrap rounded-[9px] px-2.5 py-1.5 text-[11.5px] font-medium"
+                  >
+                    小黑设置
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={blocked}
+                    className="apple-btn-primary ml-auto whitespace-nowrap rounded-[9px] px-3 py-1.5 text-[11.5px] font-medium"
+                  >
+                    保存模型
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+        </aside>
+
+        {/* ---- 右侧主工作区 ---- */}
+        <main className="xoffice-main flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div
+            ref={historyRef}
+            aria-label="消息和工具输出"
+            className="apple-scroll xoffice-history flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4"
+          >
+            {view.messages.length === 0 ? (
+              <div className="xoffice-empty my-auto flex flex-col items-center gap-3 px-4 text-center">
+                <p className="max-w-[360px] text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  {view.connected
+                    ? '目录和办公会话已就绪，直接在下方输入需求后按 Enter 发送即可，或点选下方常用任务直接填入：'
+                    : view.path
+                      ? '工作目录已选中；你可以直接使用左侧「轻量工具箱」，或完成 API 密钥设置并重连 Crush 引擎。'
+                      : '先选择一个你想让小黑帮忙处理文件的文件夹，选好后即可立即开始对话办公。'}
+                </p>
+                {view.connected && (
+                  <div
+                    data-ui="office-templates"
+                    className="flex max-w-[460px] flex-wrap justify-center gap-2"
+                  >
+                    {OFFICE_QUICK_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.label}
+                        type="button"
+                        disabled={blocked}
+                        data-office-template={tpl.label}
+                        onClick={() => {
+                          promptRef.current = tpl.prompt;
+                          setPrompt(tpl.prompt);
+                          storeDraftFor(viewRef.current.path, viewRef.current.session, tpl.prompt);
+                          promptInputRef.current?.focus();
+                        }}
+                        className="rounded-full border px-3 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors disabled:opacity-50"
+                        style={{
+                          background: 'var(--bg-elevated)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {!view.path && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={blocked}
+                      data-action="empty-pick-folder"
+                      onClick={() => {
+                        void runOperation(async () => {
+                          const folder = await invoke<string | null>('office_pick_folder');
+                          if (folder) await connectPath(folder);
+                        });
+                      }}
+                      className="apple-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-medium"
+                    >
+                      <FolderOpen className="h-4 w-4" />
+                      <span>选择工作目录开始办公</span>
+                    </button>
+                    <p className="max-w-[360px] text-[11.5px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+                      常用场景：整理桌面/项目文件 · 提炼文档摘要 · 起草文章与脚本 · 排查大文件
+                    </p>
+                  </>
+                )}
+              </div>
+            ) : (
+              view.messages.map((msg) => {
+                if (isVerboseProcessOutput(msg)) {
+                  return (
+                    <article
+                      key={msg.id}
+                      data-role={msg.role}
+                      className="xoffice-message flex min-w-0 max-w-full flex-col items-start"
+                    >
+                      <CollapsibleToolOutput msg={msg} />
+                    </article>
+                  );
+                }
+                const isUser = msg.role === 'user';
+                const roleLabel = isUser ? '你' : '小黑 · 办公';
+                return (
+                  <article
+                    key={msg.id}
+                    data-role={msg.role}
+                    className={`xoffice-message flex min-w-0 max-w-full flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                  >
+                    <small className="mb-1 px-1 text-[11px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                      {roleLabel}
+                    </small>
+                    <div
+                      className="max-w-[92%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[14px] px-3.5 py-2.5"
+                      style={{
+                        background: isUser ? 'var(--user-bubble)' : 'var(--assistant-bubble)',
+                        color: isUser ? 'var(--user-bubble-text)' : 'var(--text-primary)',
+                        border: isUser ? 'none' : '1px solid var(--border-subtle)',
+                        boxShadow: 'var(--shadow-sm)',
+                      }}
+                    >
+                      {msg.text &&
+                        (isUser ? (
+                          <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed">
+                            {msg.text}
+                          </p>
+                        ) : (
+                          <MarkdownView content={msg.text} />
+                        ))}
+                      {msg.tools.length > 0 && (
+                        <div className="xoffice-tools mt-2 flex flex-wrap gap-1.5">
+                          {msg.tools.map((tool, i) => (
+                            <span
+                              key={`${msg.id}-t-${i}`}
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono"
+                              style={{
+                                background: isUser ? 'rgba(255,255,255,0.18)' : 'var(--bg-canvas)',
+                                color: isUser ? '#fff' : 'var(--text-secondary)',
+                              }}
+                            >
+                              <Terminal className="h-3 w-3" />
+                              <span>{tool}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+
+          {reviewCount > 0 && (
+            <section
+              ref={reviewRef}
+              aria-label="等待确认"
+              className="apple-scroll xoffice-review flex max-h-[45%] shrink-0 flex-col gap-2.5 overflow-y-auto border-t px-4 py-3"
+              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+            >
+              {view.permissions.map((req) => (
+                <ApprovalCard
+                  key={req.id}
+                  request={req}
+                  disabled={pending}
+                  onApprove={(id, action) => {
+                    void runOperation(async () => {
+                      await invoke('office_approve', { id, action });
+                    });
+                  }}
+                />
+              ))}
+              {view.questions.map((q) => (
+                <QuestionCard
+                  key={q.id}
+                  question={q}
+                  disabled={pending}
+                  onSubmit={(id, responses) => {
+                    void runOperation(async () => {
+                      await invoke('office_answer', { id, responses });
+                    });
+                  }}
+                />
+              ))}
+            </section>
+          )}
+
+          {displayedProblem && (
+            <div
+              role="alert"
+              className="xoffice-error mx-4 mt-2 flex items-center gap-2 rounded-[11px] border px-3 py-2 text-[12.5px]"
+              style={{
+                background: 'var(--danger-soft)',
+                borderColor: 'var(--danger)',
+                color: 'var(--danger)',
+              }}
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1">{displayedProblem}</span>
+            </div>
+          )}
+
+          {/* 底部任务输入区 */}
+          <form
+            onSubmit={handleSubmitPrompt}
+            className="xoffice-composer shrink-0 px-4 pb-3.5 pt-2"
+          >
+            <div
+              className="rounded-[15px] border p-2.5"
+              style={{
+                background: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                boxShadow: 'var(--shadow-sm)',
+              }}
+            >
+              <textarea
+                ref={promptInputRef}
+                aria-label="办公任务"
+                placeholder={
+                  promptDisabled
+                    ? '请先在左侧选择工作目录并连接引擎…'
+                    : '告诉小黑你想在当前目录处理什么任务…（Enter 发送，Shift+Enter 换行）'
+                }
+                rows={3}
+                maxLength={80_000}
+                disabled={promptDisabled}
+                value={prompt}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  promptRef.current = val;
+                  setPrompt(val);
+                  storeDraftFor(viewRef.current.path, viewRef.current.session, val);
+                }}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === 'Enter' &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing &&
+                    e.keyCode !== 229 &&
+                    !sendDisabled
+                  ) {
+                    e.preventDefault();
+                    handleSubmitPrompt();
+                  }
+                }}
+                className="apple-scroll w-full resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-relaxed focus:outline-none disabled:opacity-50"
+              />
+              <div className="xoffice-actions mt-1.5 flex items-center justify-between gap-2">
+                <span className="xoffice-keyhint text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                  Enter 发送 · Shift+Enter 换行
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={pending || !view.busy || !view.connected}
+                    onClick={() => {
+                      void runOperation(async () => {
+                        await invoke('office_cancel');
+                      });
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium disabled:opacity-40"
+                    style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                  >
+                    <Square className="h-3 w-3" />
+                    <span>停止任务</span>
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={sendDisabled}
+                    className="apple-btn-primary inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[12.5px] font-medium"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                    <span>发送</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+        </main>
+      </div>
+    </div>
+  );
+};
+
+export function mountOfficeWindow(container: HTMLElement): () => void {
+  const root = createRoot(container);
+  let cleanup: () => void = () => {};
+
+  root.render(
+    <OfficeWindowApp
+      registerCleanup={(fn) => {
+        cleanup = fn;
+      }}
+    />
+  );
+
+  return () => {
+    cleanup();
+    root.unmount();
+    container.replaceChildren();
+  };
+}

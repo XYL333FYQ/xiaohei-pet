@@ -1,8 +1,8 @@
 import type * as THREE from 'three';
 
 export type BaseAnimType =
-  | 'idle' | 'walk' | 'sit' | 'sleep' | 'stretch'
-  | 'jump' | 'climb' | 'fall' | 'stumble';
+  | 'idle' | 'walk' | 'sit' | 'sleep' | 'stretch' | 'thinking'
+  | 'jump' | 'climb' | 'fall' | 'stumble' | 'drag';
 export type SeatSupport = 'floor' | 'window' | null;
 
 export interface RigMotion {
@@ -30,14 +30,6 @@ export type EarPresetType =
   | 'droop'
   | 'airplane_angry'
   | 'twitch';
-
-export type AccessoryType =
-  | 'none'
-  | 'red_scarf'
-  | 'sunglasses'
-  | 'yellow_umbrella'
-  | 'headphones'
-  | 'blanket';
 
 export type ArmJoint = `${'left' | 'right'}_${'shoulder' | 'elbow' | 'wrist'}`;
 
@@ -73,6 +65,7 @@ export interface PetHeixiuInput {
 export interface PetActionPayload {
   speech?: string;
   base_anim?: BaseAnimType;
+  clip?: string;
   pose?: PetPoseInput;
   heixiu?: PetHeixiuInput;
   steps?: PetActionStep[];
@@ -84,11 +77,7 @@ export type ResolvedPose = Required<Omit<PetPoseInput, ArmJoint>> &
 
 export type DesktopMovement = 'walk' | 'jump' | 'climb' | 'portal' | 'look';
 
-export type DesktopEffect =
-  | { kind: 'open' | 'focus'; targetId: string }
-  | { kind: 'file_task'; text: string };
-
-type ModelAnimation = Exclude<BaseAnimType, 'jump' | 'climb' | 'fall'>;
+type ModelAnimation = Exclude<BaseAnimType, 'jump' | 'climb' | 'fall' | 'drag'>;
 export type MotionResult = 'arrived' | 'replanned' | 'blocked' | 'target_lost' | 'cancelled';
 export interface MotionPlanV2 {
   version: 2;
@@ -103,6 +92,7 @@ export interface MotionPlanV2 {
 export type PetActionStep = { seconds?: number } & (
   | { kind: 'wait' }
   | { kind: 'play'; anim: ModelAnimation }
+  | { kind: 'clip'; clip: string; loop?: boolean }
   | { kind: 'pose'; pose: PetPoseInput }
   | { kind: 'gesture'; side: 'left' | 'right'; gesture: ArmGesture }
   | { kind: 'say'; text: string }
@@ -115,10 +105,17 @@ export type HumanoidVariant = 'black' | 'white';
 
 export type FullscreenMode = 'hide' | 'corner_mini' | 'keep';
 
+export type RoamRange = 'compact' | 'normal' | 'wide';
+
+export type RoamFrequency = 'low' | 'medium' | 'high';
+
 export interface AppSettings {
   humanoid_variant: HumanoidVariant;
   fullscreen_mode: FullscreenMode;
   pet_scale: number;
+  roam_range?: RoamRange;
+  roam_frequency?: RoamFrequency;
+  window_interaction?: boolean;
 }
 
 export interface HitboxRect {
@@ -156,6 +153,11 @@ export interface PetRigAdapter {
   applyPose(pose: ResolvedPose): void;
   setGazeTarget(ndcX: number, ndcY: number): void;
   setSpeechActive(speaking: boolean): void;
+  setExternalSpeechWeight?(weight?: number): void;
+  playClip?(clipId: string, options?: { loop?: boolean; fadeSec?: number }): boolean;
+  stopClip?(fadeSec?: number): void;
+  invalidateClips?(clipIds?: readonly string[]): void;
+  getActiveClip?(): string | null;
   getWorldBounds(): THREE.Box3;
   dispose(): void;
 }

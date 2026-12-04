@@ -108,6 +108,63 @@ describe('cloud choreography', () => {
     expect(pose).not.toHaveBeenCalled();
     expect(timeline.running).toBe(false);
   });
+
+  it('parses and schedules registered VRMA clips, dance durations, and rejects unknown clips', () => {
+    const plan = parseMotionPlan({
+      clip: 'greet',
+      steps: [
+        { kind: 'clip', clip: '../../evil_clip', seconds: 3 },
+        { kind: 'clip', clip: 'dance_groove', seconds: 10 },
+        { kind: 'play', anim: 'dance_cheer', seconds: 8 },
+      ],
+    });
+    expect(plan?.initialClip).toBe('greet');
+    expect(plan?.steps).toEqual([
+      { kind: 'clip', clip: 'dance_groove', loop: undefined, seconds: 10 },
+      { kind: 'clip', clip: 'dance_cheer', seconds: 8 },
+    ]);
+
+    const playClip = vi.fn();
+    const release = vi.fn();
+    const reset = vi.fn();
+    const heixiu = vi.fn();
+    const timeline = new Choreography({
+      move: vi.fn().mockResolvedValue(true),
+      speak: vi.fn(),
+      applyPose: vi.fn(),
+      playAnimation: vi.fn(),
+      playClip,
+      heixiu,
+      release,
+      reset,
+    });
+
+    expect(
+      timeline.start({
+        motion_plan: {
+          version: 2,
+          cues: [
+            { id: 'd1', kind: 'clip', clip: 'dance_step', start_ms: 0, duration_ms: 8000 },
+            { id: 'd2', after: 'd1', kind: 'clip', clip: 'dance_cheer', start_ms: 8000, duration_ms: 5000 },
+            { id: 'crew', kind: 'heixiu', count: 2, sign_text: '♪~', start_ms: 0, duration_ms: 3000 },
+          ],
+        },
+      })
+    ).toBe(true);
+
+    expect(playClip).toHaveBeenCalledWith('dance_step', { loop: undefined });
+    expect(heixiu).toHaveBeenCalledWith({ count: 2, sign_text: '♪~' });
+
+    // Step through 8s for d1 completion + start d2
+    for (let i = 0; i < 42; i++) {
+      timeline.step(0.2);
+    }
+    expect(release).toHaveBeenCalledWith('base');
+    expect(playClip).toHaveBeenCalledWith('dance_cheer', { loop: undefined });
+
+    timeline.cancel();
+    expect(reset).toHaveBeenCalled();
+  });
 });
 
 

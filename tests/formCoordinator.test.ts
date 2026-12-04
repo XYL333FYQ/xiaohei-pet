@@ -122,8 +122,53 @@ describe('HeixiuEffect', () => {
     effect.dispose();
   });
 
-  it('clamps companion count (0..3), manages sign text without Canvas2D, clamps dt, and disposes resources', () => {
+  it('drives 3-stage transform transition with spirit rings, sparks, scaling curve, and full disposal', async () => {
     const effect = new HeixiuEffect();
+    const scaleCalls: Array<{ scale: number; spin: number }> = [];
+    let switched = 0;
+
+    const done = effect.playTransformTransition(
+      () => {
+        switched += 1;
+      },
+      {
+        durationSec: 0.4,
+        toVariant: 'white',
+        onScale: (scale, spin) => scaleCalls.push({ scale, spin }),
+      },
+    );
+
+    expect(effect.isTransitionActive()).toBe(true);
+    // closing duration = 0.4 * 0.45 = 0.18s
+    effect.update(0.08);
+    await flushMicrotasks();
+    expect(switched).toBe(0);
+    expect(scaleCalls.at(-1)!.scale).toBeLessThan(1);
+
+    effect.update(0.1);
+    effect.update(0.05);
+    await flushMicrotasks();
+    expect(switched).toBe(1);
+
+    // opening duration = 0.22s
+    effect.update(0.1);
+    effect.update(0.1);
+    effect.update(0.1);
+    await done;
+
+    expect(effect.isTransitionActive()).toBe(false);
+    expect(scaleCalls.at(-1)).toEqual({ scale: 1, spin: 0 });
+    expect(effect.group.getObjectByName('heixiu-transform-inner')).toBeDefined();
+    effect.dispose();
+  });
+
+  it('clamps companion count (0..3), drops ugly signboard mesh, forwards sign text to callback, and disposes resources', () => {
+    const onSignTextChange = vi.fn();
+    const effect = new HeixiuEffect({ onSignTextChange });
+
+    expect(effect.group.getObjectByName('heixiu-signboard')).toBeUndefined();
+    expect(effect.group.getObjectByName('heixiu-bud-l-0')).toBeDefined();
+    expect(effect.group.getObjectByName('heixiu-glint-l-0')).toBeDefined();
 
     effect.setCount(-2);
     expect(effect.getCount()).toBe(0);
@@ -140,8 +185,10 @@ describe('HeixiuEffect', () => {
     effect.setCount(2);
     effect.setSignText('整理桌面中...');
     expect(effect.getSignText()).toBe('整理桌面中...');
+    expect(onSignTextChange).toHaveBeenCalledWith('整理桌面中...');
     effect.setSignText(undefined);
     expect(effect.getSignText()).toBeUndefined();
+    expect(onSignTextChange).toHaveBeenCalledWith(undefined);
 
     effect.update(0.05);
     effect.update(Number.NaN);
@@ -191,7 +238,7 @@ describe('HeixiuEffect', () => {
 });
 
 describe('FormCoordinator', () => {
-  it('releases the previous rig before decoding the requested variant', async () => {
+  it('pre-decodes the target variant before swapping rigs seamlessly at transform peak', async () => {
     const scene = new THREE.Scene();
     const log: string[] = [];
     const onVariantChanged = vi.fn();
@@ -199,14 +246,17 @@ describe('FormCoordinator', () => {
       scene, onVariantChanged, fetchBuffer: async () => new ArrayBuffer(8),
       loadAdapter: async (variant) => {
         log.push(`decode:${variant}`);
-        expect(scene.children).toHaveLength(0);
+        if (variant === 'white') {
+          // 后台预解码白发模型期间，旧黑发模型仍留在舞台中不闪空
+          expect(scene.children).toHaveLength(1);
+        }
         return createFakeAdapter(variant, log);
       },
     });
     await coordinator.setVariant('black');
     await coordinator.setVariant('white');
     expect(coordinator.getVariant()).toBe('white');
-    expect(log).toEqual(['decode:black', 'dispose:black', 'decode:white']);
+    expect(log).toEqual(['decode:black', 'decode:white', 'dispose:black']);
     expect(onVariantChanged.mock.calls).toEqual([['black'], ['white']]);
     expect(scene.children).toHaveLength(1);
     coordinator.dispose();

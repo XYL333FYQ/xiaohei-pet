@@ -368,11 +368,13 @@ fn verify_native_crush(scenario: Scenario) {
             let log = scratch.0.join("crush.log");
             let pipe = format!("xiaohei-crush-test-{}", Uuid::new_v4());
             let child = launch_crush(&binary, &data, &config, &log, &pipe, "qa-local-key")?;
+            let job = ProcessJob::attach(&child);
             let runtime = OfficeRuntime {
                 transport: Transport {
                     pipe: format!(r"\\.\pipe\{pipe}"),
                 },
                 child: Mutex::new(child),
+                job: Mutex::new(job),
                 closed: AtomicBool::new(false),
                 path: canonical_folder(workspace.to_str().unwrap())?,
                 data_dir: data,
@@ -380,6 +382,7 @@ fn verify_native_crush(scenario: Scenario) {
                 workspace: Mutex::new(String::new()),
                 run: Mutex::new(None),
                 view: Mutex::new(OfficeView::default()),
+                last_message_broadcast: Mutex::new(None),
             };
             let mut health = Err("Crush service did not start".to_string());
             for _ in 0..200 {

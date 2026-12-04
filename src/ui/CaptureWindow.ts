@@ -4,8 +4,12 @@ import './CaptureWindow.css';
 
 export async function mountCaptureWindow(root: HTMLElement): Promise<void> {
   const geometry = await invoke<DesktopRect>('cmd_capture_geometry');
-  root.innerHTML = '<div class="capture-guide">拖动框选截图 · Esc 取消</div><div class="capture-frame"></div>';
-  const frame = root.querySelector<HTMLElement>('.capture-frame')!;
+  const guide = document.createElement('div');
+  guide.className = 'capture-guide';
+  guide.textContent = '拖动框选截图 · Esc 取消';
+  const frame = document.createElement('div');
+  frame.className = 'capture-frame';
+  root.replaceChildren(guide, frame);
   root.classList.add('capture-mode');
 
   let start: { x: number; y: number; id: number } | undefined;

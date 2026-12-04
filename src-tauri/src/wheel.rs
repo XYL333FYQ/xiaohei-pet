@@ -2,6 +2,7 @@ use std::sync::Mutex;
 use tauri::WebviewWindow;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
+    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
     Graphics::Gdi::ScreenToClient,
     UI::WindowsAndMessaging::*,
 };
@@ -14,6 +15,23 @@ fn under_cursor(overlay: HWND, point: POINT) -> Option<HWND> {
         if hwnd == overlay
             || !unsafe { IsWindowVisible(hwnd) }.as_bool()
             || unsafe { IsIconic(hwnd) }.as_bool()
+        {
+            continue;
+        }
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if ex_style & WS_EX_TRANSPARENT.0 != 0 {
+            continue;
+        }
+        let mut cloaked = 0u32;
+        let _ = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&mut cloaked as *mut u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        if cloaked != 0
             || unsafe { GetWindowRect(hwnd, &mut bounds) }.is_err()
             || !(bounds.left..bounds.right).contains(&point.x)
             || !(bounds.top..bounds.bottom).contains(&point.y)
@@ -44,7 +62,9 @@ pub fn cmd_forward_wheel(
     delta_y: f64,
     delta_mode: u32,
     ctrl: bool,
+    alt: Option<bool>,
 ) -> Result<(), String> {
+    let _ = alt;
     static RESIDUE: Mutex<(isize, [f64; 2])> = Mutex::new((0, [0.0; 2]));
     if window.label() != "main" || !delta_x.is_finite() || !delta_y.is_finite() {
         return Ok(());

@@ -1,0 +1,121 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PetContextMenu } from '../src/ui/petContextMenu';
+import { PetEmoteOverlay } from '../src/ui/petEmoteOverlay';
+import { PetStatusCapsule } from '../src/ui/petStatusCapsule';
+
+afterEach(() => {
+  document.body.innerHTML = '';
+  vi.restoreAllMocks();
+});
+
+describe('Pass A desktop overlay components', () => {
+  it('opens Apple frosted PetContextMenu, clamps within 360x440 viewport, reports hitbox, and dispatches actions', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 360 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 440 });
+
+    const root = document.body.appendChild(document.createElement('div'));
+    const onAction = vi.fn();
+    const onHitboxChange = vi.fn();
+
+    const menu = new PetContextMenu({ root, onAction, onHitboxChange });
+    expect(menu.isOpen()).toBe(false);
+    expect(menu.hitbox()).toBeNull();
+
+    // 在右下边缘点击弹出，坐标应自动向窗口内部避让，不裁切
+    menu.open(350, 430, {
+      variant: 'black',
+      resting: false,
+      quiet: true,
+      watch: 'active',
+      bossHidden: false,
+    });
+
+    expect(menu.isOpen()).toBe(true);
+    expect(onHitboxChange).toHaveBeenCalledTimes(1);
+    const box = menu.hitbox();
+    expect(box).not.toBeNull();
+    expect(box!.id).toBe('pet-context-menu');
+    expect(box!.x).toBeGreaterThanOrEqual(8);
+    expect(box!.y).toBeGreaterThanOrEqual(8);
+    expect(box!.x + box!.w).toBeLessThanOrEqual(360);
+    expect(box!.y + box!.h).toBeLessThanOrEqual(440);
+
+    // 菜单文本应准确反映当前状态，且顶部快捷区为紧凑“聊天 / 办公”按钮
+    const menuText = root.textContent || '';
+    expect(menuText).toContain('聊天');
+    expect(menuText).toContain('办公');
+    expect(menuText).toContain('切换白发小黑');
+    expect(menuText).toContain('退出专注');
+    expect(menuText).toContain('暂停陪看');
+    // 在左下/右下极靠边点击时应向上翻转进窗口边界，绝不出界
+    expect(parseFloat(root.querySelector<HTMLElement>('.xh-apple-menu')!.style.top)).toBeLessThanOrEqual(440 - box!.h);
+
+    // 点击菜单项后关闭并触发回调
+    const chatItem = root.querySelector<HTMLButtonElement>('[data-action="tray_chat"]')!;
+    chatItem.click();
+    expect(onAction).toHaveBeenCalledWith('tray_chat');
+    expect(menu.isOpen()).toBe(false);
+    expect(menu.hitbox()).toBeNull();
+    expect(onHitboxChange).toHaveBeenCalledTimes(2);
+
+    // 重新打开后按 Esc 关闭
+    menu.open(40, 40, {
+      variant: 'white',
+      resting: true,
+      quiet: false,
+      watch: 'off',
+      bossHidden: false,
+    });
+    expect(root.textContent).toContain('切换黑发小黑');
+    expect(root.textContent).toContain('起身活动');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(menu.isOpen()).toBe(false);
+
+    menu.dispose();
+  });
+
+  it('shows PetStatusCapsule cleanly and dodges overhead long speech bubble', () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const capsule = new PetStatusCapsule(root);
+
+    capsule.setText('思考中…');
+    expect(capsule.getText()).toBe('思考中…');
+    const el = root.querySelector<HTMLElement>('.xh-status-capsule')!;
+    expect(el.style.display).toBe('inline-flex');
+    expect(el.textContent).toContain('思考中…');
+
+    capsule.updatePosition(
+      { id: 'pet', x: 110, y: 120, w: 140, h: 240 },
+      { id: 'pet-bubble', x: 30, y: 12, w: 300, h: 128 },
+    );
+    // 长气泡底部为 140px + 8px = 148px，胶囊必须下移避让（不与长气泡重叠）
+    expect(el.style.transform).toContain('148px');
+
+    capsule.setText(undefined);
+    expect(el.style.display).toBe('none');
+    capsule.dispose();
+  });
+
+  it('renders anime manga emotion SVG overlays for non-normal EyeStyleTypes', () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const overlay = new PetEmoteOverlay(root);
+    const el = root.querySelector<HTMLElement>('.xh-emote-overlay')!;
+
+    expect(el.style.display).toBe('none');
+
+    for (const emotion of ['star', 'happy_squint', 'shock', 'dizzy', 'sleepy', 'half_lidded'] as const) {
+      overlay.setEmotion(emotion);
+      expect(overlay.getEmotion()).toBe(emotion);
+      expect(el.style.display).toBe('block');
+      expect(el.querySelector('svg')).not.toBeNull();
+      overlay.updateAnchor({ id: 'pet', x: 100, y: 120, w: 140, h: 240 });
+      expect(el.style.transform).toContain('translate3d(');
+    }
+
+    overlay.setEmotion('normal');
+    expect(el.style.display).toBe('none');
+    expect(el.querySelector('svg')).toBeNull();
+
+    overlay.dispose();
+  });
+});

@@ -9,12 +9,14 @@ import type { BoneController } from './boneController';
 import type { FormCoordinator } from './formCoordinator';
 import type { HeixiuEffect } from './heixiuEffect';
 import type { PetFSM } from './petFSM';
+import { speakWithLipSync, stopSpeechSynthesis } from './tts';
 import type { BaseAnimType, PetPoseInput, HitboxRect, RigMotion } from '../types/protocol';
 
 const ANIMATION: Partial<Record<DesktopPhase, BaseAnimType>> = {
-  sit: 'sit', rise: 'idle', observe: 'idle', walk: 'walk', jump: 'jump', climb: 'climb', fall: 'fall', stumble: 'stumble', drag: 'fall',
+  sit: 'sit', rise: 'idle', observe: 'idle', walk: 'walk', jump: 'jump', climb: 'climb', fall: 'fall', stumble: 'stumble', drag: 'drag',
 };
 const HEAD_OFFSET_PX = 190;
+const MAX_BUBBLE_CHARS = 96;
 
 interface DesktopMonitor {
   x: number;
@@ -36,18 +38,26 @@ interface DirectorOptions {
   model: FormCoordinator;
   heixiu: HeixiuEffect;
   isAvailable(): boolean;
+  onOpenChat?: () => Promise<unknown> | void;
+  onHitboxChange?: () => void;
 }
 
 export class PetDirector {
   private readonly desktop = new DesktopMotionBridge();
   private readonly choreography: Choreography;
   private readonly companion: CompanionController;
-  private readonly bubble = document.createElement('p');
+  private readonly bubble = document.createElement('button');
+  private readonly bubbleText = document.createElement('span');
+  private readonly bubbleHint = document.createElement('span');
   private readonly officeBadge = document.createElement('button');
+  private readonly officeDot = document.createElement('span');
+  private readonly officeText = document.createElement('span');
+  private readonly officePointer = document.createElement('span');
   private officeStatus = '';
   private quiet = false;
   private resting = false;
   private corner = false;
+  private thinkingActive = false;
   private motion: RigMotion = { progress: 0, seatSupport: null, airSpeed: 0, impact: 0, facing: 1 };
   private directTurn?: string;
   private pending?: { action: unknown; direct: boolean };
@@ -57,6 +67,9 @@ export class PetDirector {
   private gazePose: PetPoseInput = {};
   private readonly listeners: UnlistenFn[] = [];
   private speechUntil = 0;
+  private cancelTts: (() => void) | null = null;
+  private cachedBubbleHitbox: HitboxRect | null = null;
+  private cachedOfficeHitbox: HitboxRect | null = null;
   private phase: DesktopPhase = 'idle';
   private facing = 1;
   private disposed = false;
@@ -65,11 +78,94 @@ export class PetDirector {
 
   constructor(private readonly options: DirectorOptions) {
     const { root, pet, bones, heixiu } = options;
+    this.bubble.type = 'button';
     this.bubble.setAttribute('role', 'status');
-    this.bubble.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);max-height:112px;overflow:hidden;display:none;pointer-events:none;margin:0;padding:9px 14px;box-sizing:border-box;border-radius:15px;color:#18262e;background:#f4f8f4;border:1px solid #76958c;font:14px/1.45 system-ui,sans-serif;overflow-wrap:anywhere;z-index:24;';
+    this.bubble.setAttribute('aria-label', '点击打开聊天窗口查看完整回复');
+    this.bubble.title = '点击打开聊天窗口查看完整回复';
+    this.bubble.style.cssText = [
+      'position:fixed',
+      'top:12px',
+      'left:50%',
+      'transform:translateX(-50%)',
+      'width:max-content',
+      'max-width:calc(100% - 28px)',
+      'display:none',
+      'flex-direction:column',
+      'align-items:flex-start',
+      'gap:3px',
+      'pointer-events:auto',
+      'cursor:pointer',
+      'appearance:none',
+      'text-align:left',
+      'margin:0',
+      'padding:9px 13px',
+      'box-sizing:border-box',
+      'border-radius:14px',
+      'color:#16222a',
+      'background:rgba(250,252,255,0.92)',
+      'backdrop-filter:blur(12px)',
+      'border:1px solid rgba(15,23,42,0.12)',
+      'box-shadow:0 8px 22px rgba(15,23,42,0.14)',
+      'font:13.5px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif',
+      'overflow-wrap:anywhere',
+      'z-index:24',
+    ].join(';');
+    this.bubbleText.style.cssText =
+      'display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden;width:100%;';
+    this.bubbleHint.textContent = '点击查看完整回复 ›';
+    this.bubbleHint.style.cssText =
+      'display:none;font-size:11px;line-height:1.2;color:#475569;opacity:0.85;';
+    this.bubble.append(this.bubbleText, this.bubbleHint);
+    this.bubble.addEventListener('pointerdown', (evt) => {
+      evt.stopPropagation();
+    });
+    this.bubble.onclick = (evt) => {
+      evt.stopPropagation();
+      const openChat = this.options.onOpenChat ?? (() => invoke('cmd_open_chat'));
+      void Promise.resolve(openChat()).catch(console.error);
+    };
     this.officeBadge.type = 'button';
-    this.officeBadge.title = '打开办公任务';
-    this.officeBadge.style.cssText = 'position:fixed;right:18%;top:16%;z-index:25;padding:4px 9px;border:1px solid #8aa99c;border-radius:12px;background:#f2f6ec;color:#294236;font:12px/1.4 system-ui;cursor:pointer;display:none';
+    this.officeBadge.title = '打开小黑办公窗口';
+    this.officeBadge.style.cssText = [
+      'position:fixed',
+      'left:50%',
+      'bottom:212px',
+      'transform:translateX(-50%)',
+      'z-index:25',
+      'display:none',
+      'align-items:center',
+      'gap:6px',
+      'max-width:calc(100% - 28px)',
+      'padding:6px 12px',
+      'border:1px solid rgba(15,23,42,0.14)',
+      'border-radius:999px',
+      'background:rgba(250,252,255,0.94)',
+      'backdrop-filter:blur(16px) saturate(170%)',
+      '-webkit-backdrop-filter:blur(16px) saturate(170%)',
+      'box-shadow:0 8px 22px rgba(15,23,42,0.16)',
+      'color:#1d1d1f',
+      'font:600 12px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif',
+      'cursor:pointer',
+      'white-space:nowrap',
+    ].join(';');
+    this.officeDot.style.cssText =
+      'width:7px;height:7px;border-radius:999px;flex-shrink:0;background:#0071e3;';
+    this.officePointer.style.cssText = [
+      'position:absolute',
+      'left:50%',
+      'bottom:-5px',
+      'width:9px',
+      'height:9px',
+      'transform:translateX(-50%) rotate(45deg)',
+      'background:rgba(250,252,255,0.94)',
+      'border-right:1px solid rgba(15,23,42,0.14)',
+      'border-bottom:1px solid rgba(15,23,42,0.14)',
+      'pointer-events:none',
+    ].join(';');
+    this.officeBadge.append(this.officeDot, this.officeText, this.officePointer);
+    this.officeBadge.addEventListener('pointerdown', (evt) => {
+      evt.stopPropagation();
+    });
     this.officeBadge.onclick = () => { void invoke('office_open').catch(console.error); };
     root.append(this.bubble, this.officeBadge);
     this.choreography = new Choreography({
@@ -77,7 +173,13 @@ export class PetDirector {
         this.bodyPose = pose;
         this.applyPose();
       },
-      playAnimation: anim => pet.setPerformanceBase(anim),
+      playAnimation: anim => {
+        this.options.model.getAdapter()?.stopClip?.();
+        pet.setPerformanceBase(anim);
+      },
+      playClip: (clipId, clipOptions) => {
+        this.options.model.getAdapter()?.playClip?.(clipId, clipOptions);
+      },
       speak: (message, seconds) => this.speak(message, seconds),
       move: async (kind, id, signal) => {
         if (!options.isAvailable() || signal.aborted) return false;
@@ -132,7 +234,10 @@ export class PetDirector {
           options.model.getAdapter()?.setGazeTarget(0, 0);
         }
         if (track === 'pose' || track === 'gaze') this.applyPose();
-        if (track === 'base') pet.setPerformanceBase(this.restPose());
+        if (track === 'base') {
+          options.model.getAdapter()?.stopClip?.();
+          pet.setPerformanceBase(this.restPose());
+        }
         if (track === 'heixiu') { heixiu.setCount(0); heixiu.setSignText(undefined); }
       },
       heixiu: input => {
@@ -146,6 +251,7 @@ export class PetDirector {
         this.bodyPose = {};
         this.gazePose = {};
         this.source = undefined;
+        options.model.getAdapter()?.stopClip?.();
         pet.setPerformanceBase(this.restPose());
         bones.setTargetPose(undefined);
         options.model.getAdapter()?.setGazeTarget(0, 0);
@@ -165,7 +271,7 @@ export class PetDirector {
     void invoke('cmd_desktop_autonomy', { enabled: enabled && !this.quiet && !this.resting }).catch(() => undefined);
   }
 
-  async start(): Promise<void> {
+  async start(): Promise<{ quiet: boolean; watch?: 'off' | 'active' | 'paused' } | undefined> {
     const attach = (unlisten: UnlistenFn) => {
       if (this.disposed) unlisten(); else this.listeners.push(unlisten);
     };
@@ -198,8 +304,7 @@ export class PetDirector {
         if (stable(this.phase)) this.choreography.cancel();
         else this.choreography.finishLanding();
         if (this.options.isAvailable() && this.phase !== 'drag') {
-          this.options.pet.notifyActivity();
-          this.options.bones.setTargetPose({ ears: 'alert', head_roll: 6, nod: 7 });
+          this.enterThinking();
         }
       }).then(attach),
       listen<{turn_id: string}>('evt_chat_cancelled', ({ payload }) => {
@@ -210,7 +315,15 @@ export class PetDirector {
           if (!payload.turn_id || payload.turn_id !== this.directTurn) return;
           this.directTurn = undefined;
           this.holdUntil = 0;
-          this.play({ ...payload.action, speech: payload.action?.speech ?? payload.speech }, true);
+          const hadThinking = this.thinkingActive;
+          this.exitThinking(false);
+          const started = this.play({ ...payload.action, speech: payload.action?.speech ?? payload.speech }, true);
+          if (hadThinking && !started && !this.pending) {
+            this.options.pet.setExternalPoseActive(false);
+            this.options.bones.setTargetPose(undefined);
+            this.options.pet.setPerformanceBase(this.restPose());
+            this.autonomy(true);
+          }
         }).then(attach),
       listen('evt_pet_toggle_seat', () => {
         this.resting = !this.resting;
@@ -220,18 +333,38 @@ export class PetDirector {
         this.autonomy(true);
       }).then(attach),
       listen<boolean>('evt_focus_changed', ({ payload }) => this.setQuiet(payload)).then(attach),
+      listen<string>('evt_pet_welcome', ({ payload }) => {
+        if (typeof payload === 'string' && payload.trim() && this.options.isAvailable()) {
+          this.speak(payload, 5.5);
+        }
+      }).then(attach),
       listen<string>('evt_office_badge', ({ payload }) => {
         this.officeStatus = payload;
         this.updateOfficeBadge();
+      }).then(attach),
+      listen<{ status?: string }>('office-companion', ({ payload }) => {
+        const nextStatus = typeof payload?.status === 'string' ? payload.status : '';
+        if (!nextStatus) return;
+        this.officeStatus = nextStatus;
+        this.updateOfficeBadge();
+        if (nextStatus === 'waiting') {
+          this.speakLocalNotice('办公区有需要你确认的操作哦~', 5.0, true);
+        } else if (nextStatus === 'completed') {
+          this.speakLocalNotice('办公任务完成啦，点右上方徽章去查看吧！', 5.0, false);
+        } else if (nextStatus === 'failed') {
+          this.speakLocalNotice('办公过程遇到了一点状况，打开看看吧。', 5.0, true);
+        }
       }).then(attach),
     ]);
     if (!this.disposed) {
       const badge = await invoke<string>('cmd_office_badge').catch(() => '');
       if (badge && !this.disposed && !this.officeStatus) { this.officeStatus = badge; this.updateOfficeBadge(); }
-      const status = await invoke<{ quiet: boolean }>('cmd_presence_status').catch(() => undefined);
+      const status = await invoke<{ quiet: boolean; watch?: 'off' | 'active' | 'paused' }>('cmd_presence_status').catch(() => undefined);
       if (status && !this.disposed) this.setQuiet(status.quiet);
       if (!this.disposed) void this.companion.start();
+      return status;
     }
+    return undefined;
   }
 
   private portal(): void {
@@ -244,45 +377,140 @@ export class PetDirector {
     this.options.bones.setTargetPose({ ...this.bodyPose, ...this.gazePose });
   }
 
+  private enterThinking(): void {
+    this.thinkingActive = true;
+    this.options.pet.setThinkingActive?.(true);
+    this.options.pet.setExternalPoseActive(true);
+    this.options.pet.notifyActivity();
+    this.options.pet.setPerformanceBase('thinking');
+    this.options.bones.setTargetPose({ ears: 'alert', head_roll: 5, tail_speed: 0.4 });
+    this.options.heixiu.setCount(1);
+    this.options.heixiu.setSignText('思考中…');
+    this.autonomy(false);
+  }
+
+  private exitThinking(restoreRest: boolean): void {
+    if (!this.thinkingActive) return;
+    this.thinkingActive = false;
+    this.options.pet.setThinkingActive?.(false);
+    this.options.heixiu.setCount(0);
+    this.options.heixiu.setSignText(undefined);
+    if (restoreRest) {
+      this.options.pet.setExternalPoseActive(false);
+      this.options.bones.setTargetPose(undefined);
+      this.options.pet.setPerformanceBase(this.restPose());
+      this.autonomy(true);
+    }
+  }
+
+  isThinking(): boolean {
+    return this.thinkingActive;
+  }
+
   private setQuiet(quiet: boolean): void {
     this.quiet = quiet;
     if (quiet) {
       this.companion.interruptAmbient();
+      this.stopSpeech();
       if (this.source === 'ambient') this.choreography.cancel();
-      if (!this.choreography.running) this.options.pet.setPerformanceBase(this.restPose());
-    } else if (!this.choreography.running) this.options.pet.setPerformanceBase(this.restPose());
-    this.autonomy(!this.choreography.running);
+      if (!this.choreography.running && !this.thinkingActive) this.options.pet.setPerformanceBase(this.restPose());
+    } else if (!this.choreography.running && !this.thinkingActive) this.options.pet.setPerformanceBase(this.restPose());
+    this.autonomy(!this.choreography.running && !this.thinkingActive);
     this.updateOfficeBadge();
   }
 
   private updateOfficeBadge(): void {
-    const labels: Record<string, string> = {
-      working: '办公中', waiting: '待确认', completed: '办公完成', failed: '查看任务',
+    const labels: Record<string, { text: string; color: string }> = {
+      working: { text: '小黑办公中…', color: '#10b981' },
+      waiting: { text: '办公待确认 · 点我', color: '#f59e0b' },
+      completed: { text: '办公完成 · 查看', color: '#0071e3' },
+      failed: { text: '办公出错 · 查看', color: '#ef4444' },
     };
-    const label = labels[this.officeStatus];
-    this.officeBadge.textContent = label || '';
-    this.officeBadge.style.display = label && this.options.isAvailable() && !this.quiet ? 'block' : 'none';
+    const meta = labels[this.officeStatus];
+    const urgent = this.officeStatus === 'waiting' || this.officeStatus === 'failed';
+    const visible = Boolean(meta && this.options.isAvailable() && (!this.quiet || urgent));
+    if (!visible || !meta) {
+      this.officeBadge.style.display = 'none';
+      this.cachedOfficeHitbox = null;
+      return;
+    }
+
+    this.officeText.textContent = meta.text;
+    this.officeDot.style.background = meta.color;
+    this.officeDot.style.boxShadow =
+      this.officeStatus === 'waiting' || this.officeStatus === 'working'
+        ? `0 0 0 3px ${meta.color}33`
+        : 'none';
+    this.officeBadge.style.borderColor =
+      urgent ? `${meta.color}55` : 'rgba(15,23,42,0.14)';
+    this.officeBadge.style.display = 'inline-flex';
+    this.positionOfficeBadge();
+    this.cachedOfficeHitbox = this.measureOfficeHitbox();
   }
 
-  officeHitbox(): HitboxRect | null {
+  private positionOfficeBadge(): void {
+    const viewH = window.innerHeight > 0 ? window.innerHeight : 440;
+    const baseHeadBottom = Math.min(Math.max(150, HEAD_OFFSET_PX + 22), Math.max(150, viewH - 54));
+    // 如果头顶上方正在展示发言气泡，把微气泡紧贴摆放在模型头顶与发言气泡之间的安全间隙，避免互相遮挡
+    if (this.bubble.style.display !== 'none') {
+      const bubbleRect = this.bubble.getBoundingClientRect();
+      const maxBottomAllowed = Math.max(132, viewH - bubbleRect.bottom - 42);
+      const safeBottom = Math.min(baseHeadBottom, maxBottomAllowed);
+      this.officeBadge.style.bottom = `${Math.round(safeBottom)}px`;
+    } else {
+      this.officeBadge.style.bottom = `${Math.round(baseHeadBottom)}px`;
+    }
+  }
+
+  private measureBubbleHitbox(): HitboxRect | null {
+    if (this.bubble.style.display === 'none') return null;
+    const { x, y, width: w, height: h } = this.bubble.getBoundingClientRect();
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+    return { id: 'pet-bubble', x, y, w, h };
+  }
+
+  private measureOfficeHitbox(): HitboxRect | null {
     if (this.officeBadge.style.display === 'none') return null;
     const { x, y, width: w, height: h } = this.officeBadge.getBoundingClientRect();
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
     return { id: 'office-status', x, y, w, h };
   }
 
-  private play(action: unknown, direct: boolean): void {
-    if (!this.options.isAvailable() || this.phase === 'drag') return;
-    if (!direct && (this.quiet || this.source === 'direct' || performance.now() < this.holdUntil)) return;
+  refreshLayoutHitboxes(): void {
+    this.cachedBubbleHitbox = this.measureBubbleHitbox();
+    this.cachedOfficeHitbox = this.measureOfficeHitbox();
+  }
+
+  isResting(): boolean {
+    return this.resting;
+  }
+
+  bubbleHitbox(): HitboxRect | null {
+    return this.bubble.style.display === 'none' ? null : this.cachedBubbleHitbox;
+  }
+
+  officeHitbox(): HitboxRect | null {
+    return this.officeBadge.style.display === 'none' ? null : this.cachedOfficeHitbox;
+  }
+
+  isStationary(): boolean {
+    return this.phase === 'idle' && !this.choreography.running && !this.directTurn && !this.thinkingActive;
+  }
+
+  private play(action: unknown, direct: boolean): boolean {
+    if (!this.options.isAvailable() || this.phase === 'drag') return false;
+    if (!direct && (this.quiet || this.source === 'direct' || performance.now() < this.holdUntil)) return false;
     if (!stable(this.phase)) {
       if (direct) this.pending = { action, direct };
-      return;
+      return false;
     }
     this.choreography.cancel();
     this.source = direct ? 'direct' : 'ambient';
-    if (!this.choreography.start(action)) { this.source = undefined; return; }
+    if (!this.choreography.start(action)) { this.source = undefined; return false; }
     this.options.pet.setExternalPoseActive(true);
     this.options.pet.notifyActivity();
     this.autonomy(false);
+    return true;
   }
 
   async climbNearby(): Promise<void> {
@@ -295,17 +523,67 @@ export class PetDirector {
     this.play({ steps: [{ kind: 'climb', target_id: nearest.t.id, seconds: 1.4 }] }, true);
   }
 
+  speakLocalNotice(message: string, seconds = 5.0, bypassQuiet = false): void {
+    if (
+      !this.options.isAvailable() ||
+      this.thinkingActive ||
+      this.source === 'direct' ||
+      (!bypassQuiet && this.quiet)
+    ) {
+      return;
+    }
+    this.speak(message, seconds);
+  }
+
   private speak(message: string, seconds: number): void {
-    this.bubble.textContent = message;
-    this.bubble.style.display = 'block';
+    const normalized = message.trim();
+    if (!normalized) {
+      this.stopSpeech();
+      return;
+    }
+    this.stopSpeech();
+    const chars = Array.from(normalized);
+    const truncated = chars.length > MAX_BUBBLE_CHARS;
+    this.bubbleText.textContent = truncated
+      ? `${chars.slice(0, MAX_BUBBLE_CHARS).join('')}…`
+      : normalized;
+    this.bubbleHint.style.display = truncated ? 'block' : 'none';
+    this.bubble.style.display = 'flex';
+    this.cachedBubbleHitbox = this.measureBubbleHitbox();
+    if (this.officeBadge.style.display !== 'none') {
+      this.positionOfficeBadge();
+      this.cachedOfficeHitbox = this.measureOfficeHitbox();
+    }
     this.speechUntil = performance.now() + seconds * 1000;
     this.options.model.getAdapter()?.setSpeechActive(true);
+    if (!this.quiet) {
+      this.cancelTts = speakWithLipSync(normalized, (weight) => {
+        this.options.model.getAdapter()?.setExternalSpeechWeight?.(weight);
+      });
+    } else {
+      this.options.model.getAdapter()?.setExternalSpeechWeight?.(undefined);
+    }
+    this.options.onHitboxChange?.();
   }
 
   private stopSpeech(): void {
+    const wasVisible = this.bubble.style.display !== 'none' || this.speechUntil > 0;
     this.speechUntil = 0;
     this.bubble.style.display = 'none';
+    this.cachedBubbleHitbox = null;
+    if (this.officeBadge.style.display !== 'none') {
+      this.positionOfficeBadge();
+      this.cachedOfficeHitbox = this.measureOfficeHitbox();
+    }
+    this.cancelTts?.();
+    this.cancelTts = null;
+    stopSpeechSynthesis((weight) => {
+      this.options.model.getAdapter()?.setExternalSpeechWeight?.(weight);
+    });
     this.options.model.getAdapter()?.setSpeechActive(false);
+    if (wasVisible) {
+      this.options.onHitboxChange?.();
+    }
   }
 
   private restPose(): BaseAnimType {
@@ -339,6 +617,8 @@ export class PetDirector {
   }
 
   interrupt(leaveSeat = true): void {
+    const wasThinking = this.thinkingActive;
+    this.exitThinking(false);
     if (leaveSeat && this.resting) {
       this.resting = false;
       if (!this.choreography.running) this.options.pet.setPerformanceBase(this.restPose());
@@ -348,8 +628,18 @@ export class PetDirector {
     this.directTurn = undefined;
     this.pending = undefined;
     this.holdUntil = performance.now() + 2_000;
-    if (this.phase === 'drag' || stable(this.phase) || !this.options.isAvailable()) this.choreography.cancel();
-    else this.choreography.finishLanding();
+    if (this.phase === 'drag' || stable(this.phase) || !this.options.isAvailable()) {
+      const hadChoreo = this.choreography.running;
+      this.choreography.cancel();
+      if (wasThinking && !hadChoreo) {
+        this.options.pet.setExternalPoseActive(false);
+        this.options.bones.setTargetPose(undefined);
+        this.options.pet.setPerformanceBase(this.restPose());
+        this.autonomy(true);
+      }
+    } else {
+      this.choreography.finishLanding();
+    }
   }
 
   step(dt: number, now: number): void {
@@ -360,9 +650,15 @@ export class PetDirector {
     }
     this.choreography.step(dt);
     if (this.speechUntil && now >= this.speechUntil) this.stopSpeech();
-    const moving = this.phase === 'walk' || this.phase === 'climb';
-    const tip = this.phase === 'drag' ? 0.12 : 0;
-    this.yaw = MathUtils.damp(this.yaw, moving ? this.facing * 0.58 : 0, 10, dt);
+    // 行走时模型转向行进方向约 ±80°（±75°~85°），彻底消除螃蟹侧向滑步
+    const targetYaw =
+      this.phase === 'walk'
+        ? this.facing * 1.4
+        : this.phase === 'climb'
+          ? this.facing * 0.45
+          : 0;
+    const tip = this.phase === 'drag' ? 0.08 : 0;
+    this.yaw = MathUtils.damp(this.yaw, targetYaw, 10, dt);
     this.tilt = MathUtils.damp(this.tilt, tip, 12, dt);
   }
 
@@ -370,6 +666,7 @@ export class PetDirector {
     this.disposed = true;
     this.companion.dispose();
     this.interrupt();
+    this.stopSpeech();
     this.desktop.dispose();
     this.listeners.splice(0).forEach(unlisten => unlisten());
     this.bubble.remove();

@@ -109,6 +109,32 @@ impl IgnoreCursorDebouncer {
     }
 }
 
+/// 缓存上一帧逻辑坐标与悬停状态，仅在实际变化时生成 `evt_cursor_global` 载荷。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CursorEventDebouncer {
+    last: Option<(f64, f64, bool)>,
+}
+
+impl CursorEventDebouncer {
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+
+    pub fn next_payload(&mut self, sample: (f64, f64, bool)) -> Option<CursorGlobalPayload> {
+        let (x, y, is_over_pet) = sample;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        if let Some((lx, ly, lover)) = self.last {
+            if (x - lx).abs() <= 1e-6 && (y - ly).abs() <= 1e-6 && is_over_pet == lover {
+                return None;
+            }
+        }
+        self.last = Some((x, y, is_over_pet));
+        Some(CursorGlobalPayload { x, y, is_over_pet })
+    }
+}
+
 pub fn is_rect_fullscreen(win: RectBounds, monitor: RectBounds) -> bool {
     const TOLERANCE_PX: i32 = 2;
     if monitor.right <= monitor.left || monitor.bottom <= monitor.top {
@@ -129,16 +155,26 @@ pub fn is_ignored_shell_class(class_name: &str) -> bool {
 
 #[tauri::command]
 pub fn cmd_update_hitboxes(
+    window: tauri::WebviewWindow,
     boxes: Vec<HitboxRect>,
     state: tauri::State<'_, HitboxState>,
 ) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("当前窗口无权更新点击穿透区域".into());
+    }
     let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
     *guard = boxes;
     Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn cmd_adjust_system_volume(delta_steps: i32) -> Result<(), String> {
+pub fn cmd_adjust_system_volume(
+    window: tauri::WebviewWindow,
+    delta_steps: i32,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("当前窗口无权调节系统音量".into());
+    }
     if delta_steps == 0 {
         return Ok(());
     }
@@ -188,7 +224,15 @@ impl OverlayState {
 }
 
 #[tauri::command]
-pub fn cmd_begin_window_drag(x: f64, y: f64, state: tauri::State<'_, OverlayState>) {
+pub fn cmd_begin_window_drag(
+    window: tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+    state: tauri::State<'_, OverlayState>,
+) {
+    if window.label() != "main" {
+        return;
+    }
     let mut policy = state.policy();
     if policy.visible()
         && !policy.corner()
@@ -207,8 +251,30 @@ fn primary_button_pressed() -> bool {
     (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) }) < 0
 }
 
+#[cfg(windows)]
+fn secondary_button_pressed() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
+    (unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) }) < 0
+}
+
+#[cfg(windows)]
+fn escape_key_pressed() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    (unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) }) < 0
+}
+
 #[cfg(not(windows))]
 fn primary_button_pressed() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn secondary_button_pressed() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn escape_key_pressed() -> bool {
     false
 }
 
@@ -225,6 +291,9 @@ pub fn cmd_overlay_ready(
     state: tauri::State<'_, OverlayState>,
     store: tauri::State<'_, SettingsStore>,
 ) -> Result<OverlaySnapshot, String> {
+    if window.label() != "main" {
+        return Err("仅桌宠主窗口可初始化叠层状态".into());
+    }
     let settings = store.load_settings()?;
     let fullscreen = detect_foreground_fullscreen(window_hwnd_raw(&window));
     let mut policy = state.policy();
@@ -403,6 +472,7 @@ pub fn start_platform_loop(
                 return;
             };
             let mut ignore = IgnoreCursorDebouncer::default();
+            let mut cursor_debouncer = CursorEventDebouncer::default();
             if !native.set_click_through(true) {
                 eprintln!("[overlay] Could not enable mouse pass-through at startup");
                 return;
@@ -416,6 +486,7 @@ pub fn start_platform_loop(
             let mut last_position = None;
             let mut cached_size = None;
             let mut cached_scale = 0.0;
+            let mut prev_menu_dismiss_keys = false;
             let desktop = app.state::<crate::desktop_runtime::DesktopState>();
 
             while app.get_webview_window("main").is_some() {
@@ -525,11 +596,35 @@ pub fn start_platform_loop(
                         ignore = next;
                     }
                 }
-                if let Some((x, y, is_over_pet)) = sample {
-                    let _ = app.emit(
-                        "evt_cursor_global",
-                        CursorGlobalPayload { x, y, is_over_pet },
-                    );
+                match sample {
+                    Some((lx, ly, over)) => {
+                        if let Some(payload) = cursor_debouncer.next_payload((lx, ly, over)) {
+                            let _ = app.emit("evt_cursor_global", payload);
+                        }
+                        let menu_open = {
+                            let guard = hitboxes.0.lock().unwrap_or_else(|e| e.into_inner());
+                            guard
+                                .iter()
+                                .find(|b| b.id == "pet-context-menu")
+                                .map(|b| (lx, ly, b.clone()))
+                        };
+                        let dismiss_down =
+                            primary_button_pressed() || secondary_button_pressed() || escape_key_pressed();
+                        if let Some((cx, cy, menu_box)) = menu_open {
+                            if dismiss_down
+                                && !prev_menu_dismiss_keys
+                                && (escape_key_pressed()
+                                    || !hit_test_logical(cx, cy, std::slice::from_ref(&menu_box)))
+                            {
+                                let _ = app.emit_to("main", "evt_close_pet_menu", ());
+                            }
+                        }
+                        prev_menu_dismiss_keys = dismiss_down;
+                    }
+                    None => {
+                        cursor_debouncer.reset();
+                        prev_menu_dismiss_keys = false;
+                    }
                 }
                 let period = Duration::from_millis(if dragging || moving {
                     16
@@ -869,5 +964,37 @@ mod tests {
         assert!(is_ignored_shell_class("Shell_SecondaryTrayWnd"));
         assert!(!is_ignored_shell_class("Chrome_WidgetWin_1"));
         assert!(!is_ignored_shell_class(""));
+    }
+
+    #[test]
+    fn cursor_event_debouncer_emits_only_on_change_and_resets_cleanly() {
+        let mut debouncer = CursorEventDebouncer::default();
+
+        // 首次采样发射
+        let first = debouncer.next_payload((120.0, 240.0, false)).unwrap();
+        assert!((first.x - 120.0).abs() < 1e-9);
+        assert!((first.y - 240.0).abs() < 1e-9);
+        assert!(!first.is_over_pet);
+
+        // 完全相同坐标与状态被抑制
+        assert!(debouncer.next_payload((120.0, 240.0, false)).is_none());
+
+        // 非有限坐标被忽略且不破坏缓存
+        assert!(debouncer.next_payload((f64::NAN, 240.0, false)).is_none());
+        assert!(debouncer.next_payload((120.0, f64::INFINITY, false)).is_none());
+        assert!(debouncer.next_payload((120.0, 240.0, false)).is_none());
+
+        // 仅 is_over_pet 变化时发射
+        let over = debouncer.next_payload((120.0, 240.0, true)).unwrap();
+        assert!(over.is_over_pet);
+
+        // 仅坐标变化时发射
+        let moved = debouncer.next_payload((121.0, 240.0, true)).unwrap();
+        assert!((moved.x - 121.0).abs() < 1e-9);
+        assert!(debouncer.next_payload((121.0, 240.0, true)).is_none());
+
+        // 重置后相同坐标可再次发射
+        debouncer.reset();
+        assert!(debouncer.next_payload((121.0, 240.0, true)).is_some());
     }
 }

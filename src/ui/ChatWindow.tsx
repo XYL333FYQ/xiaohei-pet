@@ -1,0 +1,1725 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { invoke } from '@tauri-apps/api/core';
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
+import {
+  AlertCircle,
+  ArrowUp,
+  Brain,
+  Briefcase,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
+  Crop,
+  History,
+  Image,
+  ImagePlus,
+  Pencil,
+  RotateCw,
+  Settings,
+  Sparkles,
+  Square,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { DesktopRect } from '../bridge/desktopBridge';
+import { readCompanionPreferences, type CompanionSignal } from '../scene/companion';
+import {
+  HistoryDrawer,
+  OnboardingSheet,
+  REMEMBER_PREFS_KEY,
+  SettingsSheet,
+  WatchSheet,
+} from './ChatPanels';
+import {
+  DEFAULT_DEEPSEEK_BASE_URL,
+  type Attachment,
+  type ChatHistory,
+  type ChatMessage,
+  type ChatReply,
+  type CloudStatus,
+  type Conversation,
+  type OfficeSuggestion,
+  type PanelKind,
+  type PendingChatInput,
+  type PresenceState,
+  type SavedMemory,
+  type SettingsTab,
+  type StreamChunk,
+} from './chatTypes';
+import { StatusDot } from './components/ApplePrimitives';
+import { MarkdownView } from './components/MarkdownView';
+import { readLocal, writeLocal } from './localPreferences';
+import './styles/apple-ui.css';
+
+interface ChatWindowOptions {
+  getScene?(): unknown | Promise<unknown>;
+  selectRegion?(): void | Promise<void>;
+}
+
+interface ActiveTurnState {
+  id: string;
+  userText: string;
+  rawInput: string;
+  speechText: string;
+  reasoningText: string;
+  /** 本轮发送时携带的截图，用于“停止”后恢复，避免丢失 */
+  attachment?: Attachment;
+  attachedAt?: number;
+}
+
+/** 用户点“停止”后保留在界面上的半截回复（仅本地展示，未写入历史） */
+interface StoppedTurnState {
+  userText: string;
+  speechText: string;
+  reasoningText: string;
+}
+
+export interface ChatErrorDiagnosis {
+  title: string;
+  hint: string;
+  openCloudSettings: boolean;
+}
+
+/** 将底层模型或网络报错翻译成通俗易懂的中文诊断建议，并指示是否适合打开模型设置排查。 */
+export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
+  const msg = raw.trim();
+  const lower = msg.toLowerCase();
+
+  if (
+    lower.includes('401') ||
+    lower.includes('unauthorized') ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('invalid api key') ||
+    lower.includes('incorrect api key') ||
+    lower.includes('api key') ||
+    msg.includes('密钥无效') ||
+    msg.includes('认证失败') ||
+    msg.includes('未配置') ||
+    msg.includes('缺少访问权限')
+  ) {
+    return {
+      title: 'API Key 无效或尚未配置',
+      hint: '请到「模型设置」检查 API Key 是否填写正确，确认前后没有多余空格或过期。',
+      openCloudSettings: true,
+    };
+  }
+
+  if (
+    lower.includes('402') ||
+    lower.includes('403') ||
+    lower.includes('insufficient_quota') ||
+    lower.includes('quota') ||
+    lower.includes('billing') ||
+    lower.includes('balance') ||
+    msg.includes('余额') ||
+    msg.includes('欠费') ||
+    msg.includes('额度')
+  ) {
+    return {
+      title: '账户额度不足或无权限访问',
+      hint: '当前接口额度可能已用完，或该密钥无权调用当前模型；可到「模型设置」核对接口与模型。',
+      openCloudSettings: true,
+    };
+  }
+
+  if (
+    lower.includes('404') ||
+    lower.includes('model_not_found') ||
+    lower.includes('does not exist') ||
+    (lower.includes('model') && lower.includes('not found')) ||
+    msg.includes('模型不存在') ||
+    msg.includes('接口地址')
+  ) {
+    return {
+      title: '模型名称或接口地址不匹配',
+      hint: '请打开「模型设置」确认 Model ID（例如 gpt-4o-mini / deepseek-chat）与 Base URL 是否填写正确。',
+      openCloudSettings: true,
+    };
+  }
+
+  if (
+    lower.includes('429') ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests') ||
+    msg.includes('频率') ||
+    msg.includes('限流')
+  ) {
+    return {
+      title: '请求过于频繁（触发限流）',
+      hint: '请稍等几秒后点击「重新发送」，或在「模型设置」换用其他可用模型。',
+      openCloudSettings: true,
+    };
+  }
+
+  if (
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound') ||
+    lower.includes('network') ||
+    lower.includes('fetch') ||
+    lower.includes('connection') ||
+    lower.includes('failed to connect') ||
+    msg.includes('超时') ||
+    msg.includes('连接') ||
+    msg.includes('网络')
+  ) {
+    return {
+      title: '连接云端模型超时或网络受阻',
+      hint: '请检查当前网络、代理或 Base URL 是否可达，也可以先点「重新发送」再试一次。',
+      openCloudSettings: true,
+    };
+  }
+
+  return {
+    title: '消息发送遇到了问题',
+    hint: '可以直接点下方「重新发送」再试一次，或放回输入栏修改后重发。',
+    openCloudSettings: false,
+  };
+}
+
+interface TurnErrorState {
+  userText: string;
+  rawInput: string;
+  message: string;
+  attachment?: Attachment;
+  attachedAt?: number;
+}
+
+const DRAFT_PREFIX = 'xiaohei.chat.draft.';
+const IMAGE_TTL = 10 * 60_000;
+const MAX_INPUT_CHARS = 12_000;
+
+function localDraftKey(id: number | null): string {
+  return DRAFT_PREFIX + (id ?? 'new');
+}
+
+function putDraft(id: number | null, text: string): void {
+  writeLocal(localDraftKey(id), text || null);
+}
+
+function filteredScene(raw: unknown, shareTitles: boolean): unknown {
+  if (shareTitles || !raw || typeof raw !== 'object') return raw;
+  const scene = raw as Record<string, unknown>;
+  if (!Array.isArray(scene.targets)) return undefined;
+  return {
+    ...scene,
+    targets: scene.targets.map(({ id, kind, left, right, y }: Record<string, unknown>) => ({
+      id,
+      kind,
+      left,
+      right,
+      y,
+    })),
+  };
+}
+
+function contextForSharing(
+  raw: Record<string, unknown> | null | undefined,
+  allowed: CompanionSignal[]
+): Record<string, unknown> {
+  if (!raw) return {};
+  const fields: Record<CompanionSignal, string[]> = {
+    focus: ['app_name', 'window_title'],
+    music: ['track', 'music_playing', 'music_position_seconds'],
+    power: ['battery_percent', 'charging'],
+    idle: ['idle_seconds'],
+  };
+  return Object.fromEntries(
+    allowed
+      .flatMap((signal) => fields[signal] || [])
+      .filter((key) => raw[key] != null)
+      .map((key) => [key, raw[key]])
+  );
+}
+
+const ThinkingCard: React.FC<{ text: string; streaming?: boolean }> = ({ text, streaming }) => {
+  const [expanded, setExpanded] = useState(false);
+
+  if (!text) return null;
+
+  return (
+    <div
+      className="xchat-thinking mb-2 overflow-hidden rounded-[10px] border transition-colors"
+      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+    >
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11.5px] font-medium"
+        style={{ color: 'var(--text-secondary)' }}
+      >
+        {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+        <Brain className="h-3 w-3" />
+        <span>{streaming ? '本轮深思中…' : '本轮思考'}</span>
+      </button>
+      {expanded && (
+        <div
+          className="border-t px-2.5 py-2 text-[12px] leading-relaxed whitespace-pre-wrap"
+          style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+        >
+          {text}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const ChatWindowApp: React.FC<{
+  options: ChatWindowOptions;
+  registerCleanup: (fn: () => void) => void;
+}> = ({ options, registerCleanup }) => {
+  const [conversationId, setConversationId] = useState<number | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [cloud, setCloud] = useState<CloudStatus>({
+    chat_configured: false,
+    model: 'deepseek-flash',
+  });
+  const [presence, setPresence] = useState<PresenceState>({
+    focus: 'auto',
+    quiet: false,
+    watch: 'off',
+    scope: 'window',
+    target: '',
+    reason: '',
+    epoch: 0,
+  });
+  const [shortcuts, setShortcuts] = useState<Record<string, string | null>>({});
+
+  const [ready, setReady] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [draftText, setDraftText] = useState('');
+  const [deepThink, setDeepThink] = useState(false);
+  const [attachment, setAttachmentState] = useState<Attachment | undefined>(undefined);
+  const [activeTurn, setActiveTurn] = useState<ActiveTurnState | undefined>(undefined);
+  const [turnError, setTurnError] = useState<TurnErrorState | null>(null);
+  const [stoppedTurn, setStoppedTurn] = useState<StoppedTurnState | null>(null);
+  const [remembered, setRemembered] = useState<SavedMemory[]>([]);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [canRetry, setCanRetry] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [memoryRefreshToken, setMemoryRefreshToken] = useState(0);
+
+  const [openPanel, setOpenPanel] = useState<PanelKind | null>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
+
+  // 使用 refs 保存热路径并发态，消除事件与异步竞态闭包问题
+  const disposedRef = useRef(false);
+  const conversationIdRef = useRef<number | null>(null);
+  const historyVersionRef = useRef(0);
+  const loadingRef = useRef(true);
+  const readyRef = useRef(false);
+  const draftTextRef = useRef('');
+  const activeTurnRef = useRef<ActiveTurnState | undefined>(undefined);
+  const attachmentRef = useRef<Attachment | undefined>(undefined);
+  const attachedAtRef = useRef(0);
+  const expiryTimerRef = useRef<number | undefined>(undefined);
+  const imageGenerationRef = useRef(0);
+  const cachedImagesRef = useRef(new Map<number | null, { value: Attachment; at: number; timer: number }>());
+  const queuedPasteRef = useRef('');
+  const cloudRef = useRef(cloud);
+  const presenceRef = useRef(presence);
+  const feedRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const toolsPopoverRef = useRef<HTMLDivElement>(null);
+
+  conversationIdRef.current = conversationId;
+  loadingRef.current = loading;
+  readyRef.current = ready;
+  draftTextRef.current = draftText;
+  activeTurnRef.current = activeTurn;
+  cloudRef.current = cloud;
+  presenceRef.current = presence;
+
+  const say = useCallback((value: unknown = '') => {
+    if (!disposedRef.current) {
+      setStatusMsg(value instanceof Error ? value.message : String(value ?? ''));
+    }
+  }, []);
+
+  const clearImage = useCallback(() => {
+    imageGenerationRef.current += 1;
+    window.clearTimeout(expiryTimerRef.current);
+    expiryTimerRef.current = undefined;
+    attachmentRef.current = undefined;
+    attachedAtRef.current = 0;
+    setAttachmentState(undefined);
+  }, []);
+
+  const setImage = useCallback(
+    (value: Attachment, at = Date.now()) => {
+      if (
+        !/^data:image\/(jpeg|png|webp);base64,/.test(value.image) ||
+        value.image.length > 4 * 1024 * 1024
+      ) {
+        say('截图格式无效或超过 4 MiB，请重新框选。');
+        return;
+      }
+      clearImage();
+      const remaining = IMAGE_TTL - (Date.now() - at);
+      if (remaining <= 0) return;
+      attachmentRef.current = value;
+      attachedAtRef.current = at;
+      setAttachmentState(value);
+      expiryTimerRef.current = window.setTimeout(() => {
+        clearImage();
+        say('截图草稿已过期。');
+      }, remaining);
+    },
+    [clearImage, say]
+  );
+
+  const pasteText = useCallback((value: string) => {
+    if (!value) return;
+    if (activeTurnRef.current) {
+      queuedPasteRef.current = (queuedPasteRef.current + value).slice(0, MAX_INPUT_CHARS);
+      return;
+    }
+    const el = inputRef.current;
+    const currentText = draftTextRef.current;
+    const start = el?.selectionStart ?? currentText.length;
+    const end = el?.selectionEnd ?? currentText.length;
+    const room = Math.max(0, MAX_INPUT_CHARS - currentText.length + (end - start));
+    const inserted = value.slice(0, room);
+    const next = currentText.slice(0, start) + inserted + currentText.slice(end);
+    draftTextRef.current = next;
+    setDraftText(next);
+    putDraft(conversationIdRef.current, next);
+    window.requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        const caret = start + inserted.length;
+        el.setSelectionRange?.(caret, caret);
+      }
+    });
+  }, []);
+
+  const saveDraft = useCallback(() => {
+    const convId = conversationIdRef.current;
+    putDraft(convId, draftTextRef.current);
+    const existing = cachedImagesRef.current.get(convId);
+    if (existing) {
+      window.clearTimeout(existing.timer);
+      cachedImagesRef.current.delete(convId);
+    }
+    if (attachmentRef.current) {
+      const targetKey = convId;
+      const timer = window.setTimeout(
+        () => cachedImagesRef.current.delete(targetKey),
+        Math.max(0, attachedAtRef.current + IMAGE_TTL - Date.now())
+      );
+      cachedImagesRef.current.set(convId, {
+        value: attachmentRef.current,
+        at: attachedAtRef.current,
+        timer,
+      });
+    }
+  }, []);
+
+  const restoreDraft = useCallback(
+    (convId: number | null) => {
+      const savedText = readLocal(localDraftKey(convId)) || '';
+      draftTextRef.current = savedText;
+      setDraftText(savedText);
+      clearImage();
+      const cachedImg = cachedImagesRef.current.get(convId);
+      if (cachedImg) {
+        window.clearTimeout(cachedImg.timer);
+        cachedImagesRef.current.delete(convId);
+        setImage(cachedImg.value, cachedImg.at);
+      }
+      setCanRetry(false);
+    },
+    [clearImage, setImage]
+  );
+
+  const cancelActiveTurn = useCallback(
+    (restore = true) => {
+      const turn = activeTurnRef.current;
+      if (!turn) return;
+      activeTurnRef.current = undefined;
+      setActiveTurn(undefined);
+      if (restore && !draftTextRef.current) {
+        draftTextRef.current = turn.rawInput;
+        setDraftText(turn.rawInput);
+      }
+      putDraft(conversationIdRef.current, draftTextRef.current);
+      if (queuedPasteRef.current) {
+        pasteText(queuedPasteRef.current);
+        queuedPasteRef.current = '';
+      }
+      void invoke('cmd_chat_cancel', { turnId: turn.id }).catch(say);
+    },
+    [pasteText, say]
+  );
+
+  const refreshConversations = useCallback(async () => {
+    const list = await invoke<Conversation[]>('cmd_chat_conversations');
+    if (!disposedRef.current && Array.isArray(list)) {
+      setConversations(list);
+    }
+  }, []);
+
+  const chooseConversation = useCallback(
+    async (target?: number, initial = false) => {
+      if (!initial) {
+        cancelActiveTurn();
+        saveDraft();
+      }
+      const rev = ++historyVersionRef.current;
+      loadingRef.current = true;
+      setLoading(true);
+      try {
+        const history = await invoke<ChatHistory>(
+          'cmd_chat_history',
+          target === undefined ? undefined : { conversationId: target }
+        );
+        if (rev !== historyVersionRef.current || disposedRef.current) return;
+        conversationIdRef.current = history.conversation_id;
+        setConversationId(history.conversation_id);
+        setMessages(history.messages);
+        restoreDraft(history.conversation_id);
+        setTurnError(null);
+        setStoppedTurn(null);
+        setRemembered([]);
+        say('');
+      } catch (err) {
+        if (rev === historyVersionRef.current) say(err);
+      } finally {
+        if (rev === historyVersionRef.current && !disposedRef.current) {
+          loadingRef.current = false;
+          setLoading(false);
+        }
+      }
+    },
+    [cancelActiveTurn, restoreDraft, saveDraft, say]
+  );
+
+  const handleNewConversation = useCallback(() => {
+    cancelActiveTurn();
+    saveDraft();
+    historyVersionRef.current += 1;
+    loadingRef.current = false;
+    setLoading(false);
+    conversationIdRef.current = null;
+    setConversationId(null);
+    setMessages([]);
+    restoreDraft(null);
+    setTurnError(null);
+    setStoppedTurn(null);
+    setRemembered([]);
+    say('');
+    setOpenPanel(null);
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, [cancelActiveTurn, restoreDraft, saveDraft, say]);
+
+  const showPanel = useCallback((panel: PanelKind, tab?: SettingsTab) => {
+    if (tab) setSettingsTab(tab);
+    setOpenPanel(panel);
+  }, []);
+
+  const handlePresenceUpdate = useCallback((value?: PresenceState) => {
+    if (!value?.watch) return;
+    if (value.epoch >= presenceRef.current.epoch) {
+      presenceRef.current = value;
+      setPresence(value);
+    }
+  }, []);
+
+  const scrollFeedToBottom = useCallback(() => {
+    const feed = feedRef.current;
+    if (feed) {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  }, []);
+
+  // 注册卸载钩子：对齐原生挂载契约，保证退出时不丢草稿与停止流式请求
+  useEffect(() => {
+    registerCleanup(() => {
+      cancelActiveTurn();
+      if (!loadingRef.current) {
+        putDraft(conversationIdRef.current, draftTextRef.current);
+      }
+      disposedRef.current = true;
+      clearImage();
+      for (const entry of cachedImagesRef.current.values()) {
+        window.clearTimeout(entry.timer);
+      }
+      cachedImagesRef.current.clear();
+    });
+  }, [cancelActiveTurn, clearImage, registerCleanup]);
+
+  // 点击外部收起工具气泡菜单
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (toolsPopoverRef.current && !toolsPopoverRef.current.contains(e.target as Node)) {
+        setToolsOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [toolsOpen]);
+
+  // 核心初始化与 Tauri IPC 事件订阅
+  useEffect(() => {
+    let cancelled = false;
+    const unlistenFns: UnlistenFn[] = [];
+    let waitForInit: Promise<unknown> = Promise.resolve();
+
+    const attach = <T,>(name: string, fn: (payload: T) => void) =>
+      listen<T>(name, (evt) => {
+        if (!disposedRef.current && !cancelled) fn(evt.payload);
+      }).then((stop) => {
+        if (disposedRef.current || cancelled) stop();
+        else unlistenFns.push(stop);
+      });
+
+    const takePending = async () => {
+      await waitForInit;
+      if (disposedRef.current || cancelled) return;
+      const pending = await invoke<PendingChatInput[]>('cmd_take_chat_input');
+      if (disposedRef.current || cancelled || !Array.isArray(pending)) return;
+      for (const item of pending) {
+        if (item.kind === 'clipboard') pasteText(item.text);
+        else if (item.kind === 'attachment') setImage(item);
+        else showPanel(item.kind);
+      }
+    };
+
+    waitForInit = Promise.all([
+      invoke<CloudStatus>('cmd_cloud_status').then((v) => {
+        if (!cancelled && v) setCloud(v);
+      }),
+      chooseConversation(undefined, true),
+      refreshConversations(),
+      invoke<PresenceState>('cmd_presence_status')
+        .then((p) => {
+          if (!cancelled && p) handlePresenceUpdate(p);
+        })
+        .catch(() => undefined),
+      invoke<Record<string, string | null>>('cmd_shortcut_status')
+        .then((s) => {
+          if (!cancelled && s) setShortcuts(s);
+        })
+        .catch(() => undefined),
+      attach<StreamChunk>('evt_chat_stream', (chunk) => {
+        const current = activeTurnRef.current;
+        if (!current || chunk.turn_id !== current.id || !chunk.text) return;
+        const feed = feedRef.current;
+        const shouldFollow = feed
+          ? feed.scrollHeight - feed.scrollTop - feed.clientHeight < 70
+          : true;
+        if (chunk.kind === 'reasoning') {
+          current.reasoningText += chunk.text;
+        } else if (chunk.kind === 'speech') {
+          current.speechText += chunk.text;
+          setStatusMsg('');
+        }
+        setActiveTurn({ ...current });
+        if (shouldFollow) {
+          window.requestAnimationFrame(scrollFeedToBottom);
+        }
+      }),
+      attach('evt_chat_input_pending', () => {
+        void takePending().catch(say);
+      }),
+      attach<Attachment>('evt_cloud_attachment', setImage),
+      attach<{ text: string }>('evt_cloud_clipboard', (v) => pasteText(v.text)),
+      attach<PresenceState>('evt_presence_changed', handlePresenceUpdate),
+    ])
+      .catch(say)
+      .finally(() => {
+        if (!cancelled && !disposedRef.current) {
+          readyRef.current = true;
+          setReady(true);
+        }
+      });
+
+    void waitForInit
+      .then(takePending)
+      .then(() => emit('evt_cloud_chat_ready'))
+      .catch(say);
+
+    return () => {
+      cancelled = true;
+      for (const stop of unlistenFns) stop();
+    };
+  }, [
+    chooseConversation,
+    handlePresenceUpdate,
+    pasteText,
+    refreshConversations,
+    say,
+    scrollFeedToBottom,
+    setImage,
+    showPanel,
+  ]);
+
+  // 消息更新时自动滚动到底部
+  useEffect(() => {
+    scrollFeedToBottom();
+  }, [messages.length, scrollFeedToBottom]);
+
+  const sendDisabled = !cloud.chat_configured || !ready || loading || Boolean(activeTurn);
+
+  const submit = async (override?: {
+    rawText: string;
+    attachment?: Attachment;
+    attachedAt?: number;
+  }) => {
+    const raw = override ? override.rawText : draftTextRef.current;
+    const typed = raw.trim();
+    const captured = override ? override.attachment : attachmentRef.current;
+    const captureTime = override ? (override.attachedAt ?? Date.now()) : attachedAtRef.current;
+    if (sendDisabled || (!typed && !captured)) return;
+    if (new TextEncoder().encode(typed).length > 16_000) {
+      say('这条消息超过 16 KB，请缩短后再发送。');
+      return;
+    }
+
+    const userText = typed || '看看这张截图。';
+    const turnId = crypto.randomUUID();
+    const previousConvId = conversationIdRef.current;
+    const isOfficialBase =
+      !cloudRef.current.base_url || cloudRef.current.base_url === DEFAULT_DEEPSEEK_BASE_URL;
+    const flash = Boolean(captured && isOfficialBase && cloudRef.current.model === 'deepseek-v4-pro');
+
+    // 点击发送后立刻清空输入栏并让消息乐观上屏，不再焊死在输入框
+    if (!override) {
+      draftTextRef.current = '';
+      setDraftText('');
+      putDraft(previousConvId, '');
+      clearImage();
+    }
+    setTurnError(null);
+    setStoppedTurn(null);
+    setCanRetry(false);
+    setRemembered([]);
+    setToolsOpen(false);
+
+    const turnState: ActiveTurnState = {
+      id: turnId,
+      userText,
+      rawInput: raw,
+      speechText: '',
+      reasoningText: '',
+      attachment: captured,
+      attachedAt: captureTime,
+    };
+    activeTurnRef.current = turnState;
+    setActiveTurn(turnState);
+    say('');
+    window.requestAnimationFrame(scrollFeedToBottom);
+
+    const isStillCurrent = () =>
+      activeTurnRef.current?.id === turnId && !disposedRef.current;
+    const prefs = readCompanionPreferences();
+    const shared = prefs.sharing ?? ['focus', 'music', 'power', 'idle'];
+
+    try {
+      const [scene, rawContext] = await Promise.all([
+        Promise.resolve()
+          .then(options.getScene)
+          .catch(() => undefined),
+        invoke<Record<string, unknown>>('cmd_desktop_context').catch(() => undefined),
+      ]);
+      if (!isStillCurrent()) return;
+
+      const context = contextForSharing(rawContext, shared);
+      const imageRect: DesktopRect | undefined =
+        captured?.x !== undefined &&
+        captured.y !== undefined &&
+        captured.width &&
+        captured.height &&
+        Date.now() - captureTime <= 60_000
+          ? { x: captured.x, y: captured.y, width: captured.width, height: captured.height }
+          : undefined;
+
+      const rememberEnabled = readLocal(REMEMBER_PREFS_KEY) !== 'false';
+      const payload = {
+        turn_id: turnId,
+        deep_think: deepThink,
+        use_flash_for_image: flash,
+        effects: prefs.effects,
+        remember: rememberEnabled,
+        text: userText,
+        ...(previousConvId === null ? {} : { conversation_id: previousConvId }),
+        ...(captured ? { image: captured.image } : {}),
+        ...(imageRect ? { image_rect: imageRect } : {}),
+        ...(scene ? { scene: filteredScene(scene, shared.includes('focus')) } : {}),
+        ...(Object.keys(context).length ? { context } : {}),
+      };
+
+      const reply = await invoke<ChatReply>('cmd_chat_send', { request: payload });
+      if (!isStillCurrent()) return;
+
+      const latestReasoning = activeTurnRef.current?.reasoningText || undefined;
+      conversationIdRef.current = reply.conversation_id;
+      setConversationId(reply.conversation_id);
+      setMessages((prev) => [
+        ...prev,
+        reply.user,
+        {
+          ...reply.assistant,
+          reasoning: reply.assistant.reasoning || latestReasoning,
+          ...(reply.office_suggestion ? { office_suggestion: reply.office_suggestion } : {}),
+        },
+      ]);
+      say('');
+      setDeepThink(false);
+
+      if (reply.new_memories?.length) {
+        setRemembered(reply.new_memories);
+        setMemoryRefreshToken((n) => n + 1);
+      }
+
+      void refreshConversations().catch(say);
+      if (reply.has_intent) {
+        try {
+          const result = await invoke<string>('cmd_chat_execute_intent', { turnId });
+          if (isStillCurrent()) say(result);
+        } catch (err) {
+          if (isStillCurrent()) say(err);
+        }
+      }
+    } catch (err) {
+      if (isStillCurrent()) {
+        const message = err instanceof Error ? err.message : String(err ?? '请求失败');
+        setTurnError({
+          userText,
+          rawInput: raw,
+          message,
+          attachment: captured,
+          attachedAt: captureTime,
+        });
+        setCanRetry(false);
+        say('');
+        window.requestAnimationFrame(scrollFeedToBottom);
+      }
+    } finally {
+      if (isStillCurrent()) {
+        activeTurnRef.current = undefined;
+        setActiveTurn(undefined);
+        if (queuedPasteRef.current) {
+          pasteText(queuedPasteRef.current);
+          queuedPasteRef.current = '';
+        }
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+      }
+    }
+  };
+
+  const handleUndoMemories = async () => {
+    setUndoBusy(true);
+    let remaining = [...remembered];
+    try {
+      for (const mem of remembered) {
+        await invoke('cmd_delete_chat_memory', { id: mem.id });
+        remaining = remaining.filter((item) => item.id !== mem.id);
+        setRemembered(remaining);
+      }
+      if (!remaining.length) {
+        say('已撤销保存的记忆。');
+        setMemoryRefreshToken((n) => n + 1);
+      }
+    } catch (err) {
+      say(err);
+    } finally {
+      setUndoBusy(false);
+    }
+  };
+
+  const handleImageFile = useCallback(
+    (file: File) => {
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        say('目前仅支持 JPEG、PNG 或 WebP 图片。');
+        return;
+      }
+      if (file.size > 3 * 1024 * 1024) {
+        say('图片原始大小建议不超过 3 MB，以免超出发送限制。');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string' && !disposedRef.current) {
+          setImage({ image: reader.result });
+          say('');
+        }
+      };
+      reader.onerror = () => say('读取图片文件失败。');
+      reader.readAsDataURL(file);
+    },
+    [say, setImage]
+  );
+
+  const handleCopyMessage = useCallback((id: number, text: string) => {
+    void navigator.clipboard?.writeText(text).catch(() => undefined);
+    setCopiedMsgId(id);
+    window.setTimeout(() => {
+      if (!disposedRef.current) {
+        setCopiedMsgId((prev) => (prev === id ? null : prev));
+      }
+    }, 1500);
+  }, []);
+
+  const openOfficeSuggestion = useCallback(
+    (suggestion: OfficeSuggestion) => {
+      writeLocal('xiaohei.office.prefill', suggestion.prompt);
+      void invoke('office_open')
+        .then(() => emit('evt_office_prefill', { prompt: suggestion.prompt }))
+        .catch(say);
+    },
+    [say]
+  );
+
+  const searchConversations = useCallback(
+    async (query: string) => {
+      const trimmed = query.trim();
+      const list = await invoke<Conversation[]>(
+        trimmed ? 'cmd_search_chat_conversations' : 'cmd_chat_conversations',
+        trimmed ? { query: trimmed } : undefined
+      );
+      if (!disposedRef.current && Array.isArray(list)) {
+        setConversations(list);
+      }
+    },
+    []
+  );
+
+  const renameConversationById = useCallback(
+    async (id: number, title: string) => {
+      await invoke('cmd_rename_chat_conversation', { id, title });
+      await refreshConversations();
+    },
+    [refreshConversations]
+  );
+
+  const deleteConversationById = useCallback(
+    async (id: number) => {
+      await invoke('cmd_delete_chat_conversation', { id });
+      writeLocal(localDraftKey(id), null);
+      if (conversationIdRef.current === id) {
+        handleNewConversation();
+      }
+      await refreshConversations();
+    },
+    [handleNewConversation, refreshConversations]
+  );
+
+  const watchLabel = {
+    off: '陪看',
+    active: '陪看中',
+    paused: '陪看已暂停',
+  }[presence.watch ?? 'off'];
+  const watchTone =
+    presence.watch === 'active'
+      ? 'success'
+      : presence.watch === 'paused'
+        ? 'warning'
+        : 'neutral';
+  const showVisionHint = Boolean(
+    attachment &&
+      (!cloud.base_url || cloud.base_url === DEFAULT_DEEPSEEK_BASE_URL) &&
+      cloud.model === 'deepseek-v4-pro'
+  );
+
+  return (
+    <div className="apple-window xchat flex h-screen flex-col overflow-hidden">
+      {/* -------- 顶部磨砂导航栏 -------- */}
+      <header
+        className="apple-frosted xchat-header flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-2.5"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            data-ui="history"
+            onClick={() => showPanel('history')}
+            aria-label="打开对话历史"
+            title="对话历史"
+            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-medium"
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>历史</span>
+          </button>
+          <div className="min-w-0">
+            <h1 className="truncate text-[14px] font-semibold tracking-[-0.01em]">和小黑聊天</h1>
+          </div>
+        </div>
+
+        <nav aria-label="聊天工具" className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            data-ui="watch"
+            aria-pressed={presence.watch === 'active'}
+            title={
+              presence.target
+                ? `${watchLabel} · ${presence.target}`
+                : shortcuts.watch
+                  ? `暂停陪看 · ${shortcuts.watch}`
+                  : '管理陪看'
+            }
+            onClick={() => showPanel('watch')}
+            className="inline-flex h-8 max-w-[200px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors"
+            style={{
+              borderColor:
+                presence.watch === 'active' ? 'var(--success)' : 'var(--border-subtle)',
+              background:
+                presence.watch === 'active'
+                  ? 'var(--success-soft)'
+                  : presence.watch === 'paused'
+                    ? 'var(--warning-soft)'
+                    : 'var(--bg-subtle)',
+              color:
+                presence.watch === 'active'
+                  ? 'var(--success)'
+                  : presence.watch === 'paused'
+                    ? 'var(--warning)'
+                    : 'var(--text-primary)',
+            }}
+          >
+            <StatusDot tone={watchTone} pulse={presence.watch === 'active'} />
+            <span className="truncate">{watchLabel}</span>
+            {presence.watch !== 'off' && presence.target && (
+              <span
+                className="hidden truncate text-[11px] opacity-80 sm:inline"
+                style={{ maxWidth: '72px' }}
+              >
+                · {presence.target}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-ui="settings"
+            onClick={() => showPanel('settings', 'general')}
+            aria-label="打开设置"
+            title="设置与记忆"
+            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-medium"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span>设置</span>
+          </button>
+        </nav>
+      </header>
+
+      {/* -------- 主体区域：消息流 + 悬浮输入 -------- */}
+      <main className="xchat-main flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          ref={feedRef}
+          data-ui="messages"
+          role="log"
+          aria-label="聊天记录"
+          aria-live="polite"
+          className="apple-scroll xchat-messages flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4"
+        >
+          {messages.length === 0 && !activeTurn && !turnError && !stoppedTurn && (
+            <div className="xchat-empty my-auto flex flex-col items-center gap-3 px-4 py-8 text-center">
+              <div
+                className="flex h-11 w-11 items-center justify-center rounded-2xl"
+                style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <h2 className="text-[16px] font-semibold tracking-[-0.01em]">今天想聊些什么？</h2>
+              <p className="max-w-[300px] text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                可以直接聊天、让我跳一段舞，或者把桌面截图丢给我看。
+              </p>
+              {!cloud.chat_configured && ready && (
+                <button
+                  type="button"
+                  onClick={() => showPanel('settings', 'cloud')}
+                  className="apple-btn-primary mt-1 rounded-full px-4 py-2 text-[13px] font-medium"
+                >
+                  连接 DeepSeek
+                </button>
+              )}
+            </div>
+          )}
+
+          {messages.map((msg) => {
+            const isUser = msg.role === 'user';
+            return (
+              <article
+                key={msg.id}
+                data-role={msg.role}
+                className={`xchat-message group flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+              >
+                <div className="mb-1 flex items-center gap-2 px-1">
+                  <small
+                    className="text-[11px] font-medium"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    {isUser ? '你' : '小黑'}
+                  </small>
+                  {msg.text && (
+                    <button
+                      type="button"
+                      data-action={`copy-msg-${msg.id}`}
+                      aria-label="复制消息"
+                      title="复制内容"
+                      onClick={() => handleCopyMessage(msg.id, msg.text)}
+                      className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10.5px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
+                      {copiedMsgId === msg.id ? (
+                        <>
+                          <Check className="h-2.5 w-2.5" style={{ color: 'var(--success)' }} />
+                          <span style={{ color: 'var(--success)' }}>已复制</span>
+                        </>
+                      ) : (
+                        <Copy className="h-2.5 w-2.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
+                <div
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5"
+                  style={{
+                    background: isUser ? 'var(--user-bubble)' : 'var(--assistant-bubble)',
+                    color: isUser ? 'var(--user-bubble-text)' : 'var(--text-primary)',
+                    border: isUser ? 'none' : '1px solid var(--border-subtle)',
+                    boxShadow: 'var(--shadow-sm)',
+                  }}
+                >
+                  {!isUser && msg.reasoning && <ThinkingCard text={msg.reasoning} />}
+                  {isUser ? (
+                    <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">
+                      {msg.text || '截图'}
+                    </p>
+                  ) : (
+                    <MarkdownView content={msg.text || '截图'} />
+                  )}
+                </div>
+                {!isUser && msg.office_suggestion && (
+                  <div
+                    data-ui="office-suggestion"
+                    className="mt-1.5 flex max-w-[88%] flex-col gap-1.5 rounded-[12px] border px-3 py-2 text-[12px]"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      background: 'var(--bg-surface)',
+                      boxShadow: 'var(--shadow-sm)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <Briefcase className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                        <span>{msg.office_suggestion.title}</span>
+                      </span>
+                      <button
+                        type="button"
+                        data-action="open-suggested-office"
+                        onClick={() => openOfficeSuggestion(msg.office_suggestion!)}
+                        className="apple-btn-primary rounded-full px-2.5 py-1 text-[11px] font-medium"
+                      >
+                        交给小黑办公
+                      </button>
+                    </div>
+                    {msg.office_suggestion.reason && (
+                      <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                        {msg.office_suggestion.reason}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+
+          {activeTurn && (
+            <>
+              <article data-role="user" className="xchat-message flex flex-col items-end">
+                <small className="mb-1 px-1 text-[11px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                  你
+                </small>
+                <div
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5"
+                  style={{
+                    background: 'var(--user-bubble)',
+                    color: 'var(--user-bubble-text)',
+                    boxShadow: 'var(--shadow-sm)',
+                  }}
+                >
+                  <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">
+                    {activeTurn.userText}
+                  </p>
+                </div>
+              </article>
+
+              <article data-role="assistant" className="xchat-message flex flex-col items-start">
+                <small className="mb-1 px-1 text-[11px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                  小黑
+                </small>
+                <div
+                  className="max-w-[88%] rounded-[15px] border px-3.5 py-2.5"
+                  style={{
+                    background: 'var(--assistant-bubble)',
+                    borderColor: 'var(--border-subtle)',
+                    boxShadow: 'var(--shadow-sm)',
+                  }}
+                >
+                  {activeTurn.reasoningText && (
+                    <ThinkingCard text={activeTurn.reasoningText} streaming />
+                  )}
+                  {activeTurn.speechText ? (
+                    <MarkdownView content={activeTurn.speechText} />
+                  ) : (
+                    <span className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
+                      正在组织语言…
+                    </span>
+                  )}
+                </div>
+              </article>
+            </>
+          )}
+
+          {stoppedTurn && !activeTurn && (
+            <div data-ui="stopped-turn" className="flex flex-col gap-3">
+              <article data-role="user" className="xchat-message flex flex-col items-end">
+                <small className="mb-1 px-1 text-[11px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                  你 · 已停止
+                </small>
+                <div
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5 opacity-85"
+                  style={{
+                    background: 'var(--user-bubble)',
+                    color: 'var(--user-bubble-text)',
+                    boxShadow: 'var(--shadow-sm)',
+                  }}
+                >
+                  <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">{stoppedTurn.userText}</p>
+                </div>
+              </article>
+              <article data-role="assistant" className="xchat-message flex flex-col items-start">
+                <small className="mb-1 px-1 text-[11px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                  小黑 · 未完成，不会保存到历史
+                </small>
+                <div
+                  className="max-w-[88%] rounded-[15px] border px-3.5 py-2.5 opacity-85"
+                  style={{
+                    background: 'var(--assistant-bubble)',
+                    borderColor: 'var(--border-subtle)',
+                    boxShadow: 'var(--shadow-sm)',
+                  }}
+                >
+                  {stoppedTurn.reasoningText && <ThinkingCard text={stoppedTurn.reasoningText} />}
+                  {stoppedTurn.speechText && <MarkdownView content={stoppedTurn.speechText} />}
+                </div>
+              </article>
+            </div>
+          )}
+
+          {turnError && !activeTurn && (
+            <>
+              <article data-role="user" className="xchat-message flex flex-col items-end">
+                <small className="mb-1 px-1 text-[11px] font-medium" style={{ color: 'var(--danger)' }}>
+                  你 · 未发送成功
+                </small>
+                <div
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5 opacity-85"
+                  style={{
+                    background: 'var(--user-bubble)',
+                    color: 'var(--user-bubble-text)',
+                    boxShadow: 'var(--shadow-sm)',
+                  }}
+                >
+                  <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">
+                    {turnError.userText}
+                  </p>
+                </div>
+              </article>
+
+              <article
+                data-ui="turn-error"
+                role="alert"
+                className="xchat-message flex flex-col items-start"
+              >
+                <div
+                  className="max-w-[92%] min-w-0 rounded-[14px] border px-3.5 py-2.5"
+                  style={{
+                    background: 'var(--danger-soft)',
+                    borderColor: 'var(--danger)',
+                    boxShadow: 'var(--shadow-sm)',
+                  }}
+                >
+                  {(() => {
+                    const diagnosis = diagnoseChatError(turnError.message);
+                    return (
+                      <>
+                        <div className="flex items-start gap-2">
+                          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--danger)' }} />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[12.5px] font-semibold" style={{ color: 'var(--danger)' }}>
+                              {diagnosis.title}
+                            </div>
+                            <p className="mt-0.5 break-words text-[12.5px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                              {diagnosis.hint}
+                            </p>
+                            {turnError.message.trim() && (
+                              <p
+                                data-ui="error-raw-detail"
+                                className="mt-1 break-words text-[11px] leading-snug"
+                                style={{ color: 'var(--text-tertiary)' }}
+                              >
+                                详情：{turnError.message}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-ui="error-resend"
+                            onClick={() => {
+                              const failed = turnError;
+                              void submit({
+                                rawText: failed.rawInput,
+                                attachment: failed.attachment,
+                                attachedAt: failed.attachedAt,
+                              });
+                            }}
+                            className="apple-btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                          >
+                            <RotateCw className="h-3 w-3" />
+                            <span>重新发送</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-ui="error-restore"
+                            onClick={() => {
+                              const failed = turnError;
+                              if (failed.rawInput) {
+                                draftTextRef.current = failed.rawInput;
+                                setDraftText(failed.rawInput);
+                                putDraft(conversationIdRef.current, failed.rawInput);
+                              }
+                              if (failed.attachment) {
+                                setImage(failed.attachment, failed.attachedAt);
+                              }
+                              setTurnError(null);
+                              window.requestAnimationFrame(() => inputRef.current?.focus());
+                            }}
+                            className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>放回输入栏修改</span>
+                          </button>
+                          {diagnosis.openCloudSettings && (
+                            <button
+                              type="button"
+                              data-ui="error-open-cloud"
+                              onClick={() => showPanel('settings', 'cloud')}
+                              className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                            >
+                              <Settings className="h-3 w-3" />
+                              <span>去模型设置检查</span>
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
+              </article>
+            </>
+          )}
+        </div>
+
+        {/* -------- 底部悬浮输入区 -------- */}
+        <form
+          data-ui="compose"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+          className="xchat-compose shrink-0 px-3.5 pb-3 pt-1"
+        >
+          {remembered.length > 0 && (
+            <div
+              data-ui="notice"
+              className="mb-2 flex items-center justify-between gap-2 rounded-[11px] border px-3 py-1.5 text-[12px]"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                background: 'var(--accent-soft)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <span className="min-w-0 truncate">
+                {'已记住 · ' + remembered.map((m) => m.text).join('、')}
+              </span>
+              <button
+                type="button"
+                data-ui="undo"
+                disabled={undoBusy}
+                onClick={() => void handleUndoMemories()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11.5px] font-medium"
+                style={{ color: 'var(--accent)' }}
+              >
+                <Undo2 className="h-3 w-3" />
+                <span>撤销记忆</span>
+              </button>
+            </div>
+          )}
+
+          <div
+            className="rounded-[16px] border p-2.5 transition-shadow"
+            style={{
+              background: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+          >
+            {attachment && (
+              <div
+                data-ui="attachment"
+                className="mb-2 flex items-center justify-between gap-2.5 rounded-[11px] border p-2"
+                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <img
+                    data-ui="image"
+                    src={attachment.image}
+                    alt={
+                      attachment.width && attachment.height
+                        ? `待发送截图，${attachment.width} × ${attachment.height}`
+                        : '待发送的截图'
+                    }
+                    className="h-12 w-16 shrink-0 rounded-[8px] border object-cover"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-[12px] font-medium">
+                      {attachment.width && attachment.height
+                        ? `桌面截图 ${attachment.width} × ${attachment.height}`
+                        : '待发送截图'}
+                    </div>
+                    {showVisionHint && (
+                      <span
+                        data-ui="vision"
+                        className="block truncate text-[11px]"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        本次截图将使用 DeepSeek Flash
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-ui="remove-image"
+                  onClick={clearImage}
+                  aria-label="移除截图"
+                  className="apple-btn-secondary inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <textarea
+              ref={inputRef}
+              data-ui="text"
+              rows={2}
+              maxLength={MAX_INPUT_CHARS}
+              readOnly={loading}
+              value={draftText}
+              aria-label="给小黑的消息"
+              placeholder={activeTurn ? '小黑回答中，可提前输入下一条…' : '想和小黑说什么？（支持粘贴图片）'}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items ?? []);
+                const imgItem = items.find((item) => item.type.startsWith('image/'));
+                const file = imgItem?.getAsFile();
+                if (file) {
+                  e.preventDefault();
+                  handleImageFile(file);
+                }
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                draftTextRef.current = next;
+                setDraftText(next);
+                putDraft(conversationIdRef.current, next);
+                setCanRetry(false);
+                if (turnError) setTurnError(null);
+              }}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing &&
+                  e.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  void submit();
+                }
+              }}
+              className="apple-scroll w-full resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-relaxed focus:outline-none"
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) handleImageFile(file);
+              }}
+            />
+
+            <div className="xchat-actions mt-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-ui="deep"
+                  aria-pressed={deepThink}
+                  disabled={Boolean(activeTurn)}
+                  onClick={() => setDeepThink((v) => !v)}
+                  className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50"
+                  style={{
+                    borderColor: deepThink ? 'var(--accent)' : 'var(--border-subtle)',
+                    background: deepThink ? 'var(--accent-soft)' : 'transparent',
+                    color: deepThink ? 'var(--accent)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <Brain className="h-3.5 w-3.5" />
+                  <span>深思</span>
+                </button>
+
+                <div ref={toolsPopoverRef} className="xchat-tools relative">
+                  <button
+                    type="button"
+                    aria-expanded={toolsOpen}
+                    onClick={() => setToolsOpen((v) => !v)}
+                    className="apple-btn-secondary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium"
+                  >
+                    <ImagePlus className="h-3.5 w-3.5" />
+                    <span>添加内容</span>
+                  </button>
+
+                  {toolsOpen && (
+                    <div
+                      className="apple-animate-sheet absolute bottom-9 left-0 z-20 flex w-44 flex-col gap-1 rounded-[12px] border p-1.5"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        boxShadow: 'var(--shadow-lg)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        data-ui="paste"
+                        title={shortcuts.clipboard || '剪贴板'}
+                        onClick={() => {
+                          setToolsOpen(false);
+                          void invoke<string>('cmd_read_clipboard').then(pasteText).catch(say);
+                        }}
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                      >
+                        <ClipboardPaste className="h-3.5 w-3.5" />
+                        <span>剪贴板</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-ui="pick-image"
+                        onClick={() => {
+                          setToolsOpen(false);
+                          fileInputRef.current?.click();
+                        }}
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                      >
+                        <Image className="h-3.5 w-3.5" />
+                        <span>选择本地图片</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-ui="capture-active"
+                        onClick={() => {
+                          setToolsOpen(false);
+                          const gen = imageGenerationRef.current;
+                          void invoke<Attachment>('cmd_capture_desktop', {
+                            target: { kind: 'active_window' },
+                          })
+                            .then((img) => {
+                              if (gen === imageGenerationRef.current && !disposedRef.current) {
+                                setImage(img);
+                              }
+                            })
+                            .catch(say);
+                        }}
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        <span>截取活动窗口</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-ui="select"
+                        disabled={!options.selectRegion}
+                        title={shortcuts.capture || '框选截图'}
+                        onClick={() => {
+                          setToolsOpen(false);
+                          void Promise.resolve().then(options.selectRegion).catch(say);
+                        }}
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-45"
+                      >
+                        <Crop className="h-3.5 w-3.5" />
+                        <span>框选截图</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {canRetry && !activeTurn && (
+                  <button
+                    type="button"
+                    data-ui="retry"
+                    onClick={() => void submit()}
+                    className="apple-btn-secondary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium"
+                  >
+                    <RotateCw className="h-3 w-3" />
+                    <span>重试</span>
+                  </button>
+                )}
+
+                {activeTurn ? (
+                  <button
+                    type="button"
+                    data-ui="stop"
+                    onClick={() => {
+                      const stopped = activeTurnRef.current;
+                      cancelActiveTurn();
+                      if (stopped) {
+                        // 恢复本轮发送的截图（若用户已在流式期间换了新截图，则保留新的，不覆盖）
+                        if (stopped.attachment && !attachmentRef.current) {
+                          setImage(stopped.attachment, stopped.attachedAt);
+                        }
+                        // 保留已流出的半截回复，供用户参考；不会写入历史
+                        if (stopped.speechText || stopped.reasoningText) {
+                          setStoppedTurn({
+                            userText: stopped.userText,
+                            speechText: stopped.speechText,
+                            reasoningText: stopped.reasoningText,
+                          });
+                        }
+                      }
+                      say('已停止，你可以编辑消息后重试。');
+                      setCanRetry(true);
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium"
+                    style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                  >
+                    <Square className="h-3 w-3" />
+                    <span>停止</span>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={sendDisabled}
+                    className="apple-btn-primary xchat-send inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[12.5px] font-medium"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                    <span>发送</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <p
+            data-ui="status"
+            role="status"
+            className="mt-1.5 min-h-[16px] truncate px-1 text-[11.5px]"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
+            {statusMsg}
+          </p>
+        </form>
+      </main>
+
+      {/* -------- 弹层与抽屉 -------- */}
+      <HistoryDrawer
+        open={openPanel === 'history'}
+        conversations={conversations}
+        activeId={conversationId}
+        onClose={() => setOpenPanel(null)}
+        onNew={handleNewConversation}
+        onSelect={(targetId) => {
+          setOpenPanel(null);
+          void chooseConversation(targetId);
+        }}
+        onSearch={searchConversations}
+        onRename={renameConversationById}
+        onDelete={deleteConversationById}
+      />
+
+      <WatchSheet
+        open={openPanel === 'watch'}
+        presence={presence}
+        onClose={() => setOpenPanel(null)}
+        onPresenceUpdate={handlePresenceUpdate}
+        onContinueInChat={(summary) => {
+          const next = draftTextRef.current ? `${draftTextRef.current}\n${summary}` : summary;
+          draftTextRef.current = next;
+          setDraftText(next);
+          putDraft(conversationIdRef.current, next);
+          window.requestAnimationFrame(() => inputRef.current?.focus());
+        }}
+      />
+
+      <SettingsSheet
+        open={openPanel === 'settings'}
+        activeTab={settingsTab}
+        onTabChange={setSettingsTab}
+        cloud={cloud}
+        onCloudChange={setCloud}
+        presence={presence}
+        onPresenceUpdate={handlePresenceUpdate}
+        shortcuts={shortcuts}
+        onShortcutsUpdate={setShortcuts}
+        memoryRefreshToken={memoryRefreshToken}
+        onClose={() => setOpenPanel(null)}
+        onOpenOnboarding={() => showPanel('onboarding')}
+      />
+
+      <OnboardingSheet
+        open={openPanel === 'onboarding'}
+        onClose={() => setOpenPanel(null)}
+        onOpenCloudSettings={() => showPanel('settings', 'cloud')}
+      />
+    </div>
+  );
+};
+
+export function mountChatWindow(container: HTMLElement, options: ChatWindowOptions = {}): () => void {
+  const root = createRoot(container);
+  let cleanup: () => void = () => {};
+
+  root.render(
+    <ChatWindowApp
+      options={options}
+      registerCleanup={(fn) => {
+        cleanup = fn;
+      }}
+    />
+  );
+
+  return () => {
+    cleanup();
+    root.unmount();
+    container.replaceChildren();
+  };
+}

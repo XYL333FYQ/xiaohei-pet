@@ -1,0 +1,300 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #f5f5f7;
+  --bg-surface: #ffffff;
+  --bg-elevated: rgba(255, 255, 255, 0.8);
+  --bg-subtle: rgba(142, 142, 147, 0.1);
+  --bg-hover: rgba(120, 120, 128, 0.14);
+  --border-subtle: rgba(60, 60, 67, 0.11);
+  --border-strong: rgba(60, 60, 67, 0.22);
+  --text-primary: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --text-tertiary: #8e8e93;
+  --accent: #0071e3;
+  --accent-hover: #0066cc;
+  --accent-soft: rgba(0, 113, 227, 0.12);
+  --success: #248a3d;
+  --success-soft: rgba(52, 199, 89, 0.14);
+  --warning: #b25000;
+  --warning-soft: rgba(255, 159, 10, 0.16);
+  --danger: #d70015;
+  --danger-soft: rgba(255, 59, 48, 0.14);
+  --user-bubble: #0071e3;
+  --user-bubble-text: #ffffff;
+  --assistant-bubble: #ffffff;
+  --code-bg: #f3f4f6;
+  --code-header: #e8eaef;
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 18px 46px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-canvas: #161618;
+    --bg-surface: #222226;
+    --bg-elevated: rgba(34, 34, 38, 0.8);
+    --bg-subtle: rgba(255, 255, 255, 0.07);
+    --bg-hover: rgba(255, 255, 255, 0.12);
+    --border-subtle: rgba(255, 255, 255, 0.11);
+    --border-strong: rgba(255, 255, 255, 0.22);
+    --text-primary: #f5f5f7;
+    --text-secondary: #a1a1a6;
+    --text-tertiary: #8e8e93;
+    --accent: #0a84ff;
+    --accent-hover: #3399ff;
+    --accent-soft: rgba(10, 132, 255, 0.18);
+    --success: #30d158;
+    --success-soft: rgba(48, 209, 88, 0.18);
+    --warning: #ff9f0a;
+    --warning-soft: rgba(255, 159, 10, 0.2);
+    --danger: #ff453a;
+    --danger-soft: rgba(255, 69, 58, 0.18);
+    --user-bubble: #0a84ff;
+    --user-bubble-text: #ffffff;
+    --assistant-bubble: #242429;
+    --code-bg: #18181b;
+    --code-header: #202025;
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+    --shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.52);
+  }
+}
+
+.apple-window {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  user-select: text;
+  -webkit-font-smoothing: antialiased;
+}
+
+.apple-frosted {
+  background: var(--bg-elevated);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+.apple-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.apple-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.apple-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.apple-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+.apple-input {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+
+.apple-input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.apple-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.apple-btn-primary {
+  background: var(--accent);
+  color: #ffffff;
+  transition: background-color 160ms ease, transform 120ms ease, opacity 160ms ease;
+}
+
+.apple-btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.apple-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.apple-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.apple-btn-secondary {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  transition: background-color 160ms ease, border-color 160ms ease, transform 120ms ease, opacity 160ms ease;
+}
+
+.apple-btn-secondary:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.apple-btn-secondary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.apple-btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@keyframes appleSheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes appleDrawerIn {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes appleFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.apple-animate-sheet {
+  animation: appleSheetIn 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.apple-animate-drawer {
+  animation: appleDrawerIn 190ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.apple-animate-fade {
+  animation: appleFadeIn 150ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apple-animate-sheet,
+  .apple-animate-drawer,
+  .apple-animate-fade {
+    animation: none;
+  }
+}
+
+/* Markdown 轻量排版规范 */
+.apple-prose {
+  font-size: 13.75px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.apple-prose > *:first-child {
+  margin-top: 0;
+}
+
+.apple-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.apple-prose p,
+.apple-prose ul,
+.apple-prose ol,
+.apple-prose blockquote,
+.apple-prose pre,
+.apple-prose table {
+  margin: 0.55em 0;
+}
+
+.apple-prose h1,
+.apple-prose h2,
+.apple-prose h3,
+.apple-prose h4,
+.apple-prose h5,
+.apple-prose h6 {
+  margin: 0.85em 0 0.4em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.apple-prose h1 { font-size: 1.24em; }
+.apple-prose h2 { font-size: 1.14em; }
+.apple-prose h3 { font-size: 1.05em; }
+
+.apple-prose ul {
+  list-style: disc;
+  padding-left: 1.35em;
+}
+
+.apple-prose ol {
+  list-style: decimal;
+  padding-left: 1.35em;
+}
+
+.apple-prose li {
+  margin: 0.22em 0;
+}
+
+.apple-prose blockquote {
+  padding: 0.25em 0 0.25em 0.85em;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.apple-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.apple-prose code.apple-inline-code {
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 0.88em;
+  padding: 0.14em 0.42em;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.apple-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.apple-prose th,
+.apple-prose td {
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+}
+
+.apple-prose th {
+  font-weight: 600;
+  background: var(--bg-subtle);
+}
+
+.apple-prose hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 0.9em 0;
+}

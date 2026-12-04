@@ -2,36 +2,58 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   VRM,
-  VRMExpressionPresetName,
   VRMHumanBoneName,
   VRMLoaderPlugin,
   VRMUtils,
 } from '@pixiv/three-vrm';
+import type { VRMAnimation } from '@pixiv/three-vrm-animation';
 import type {
   BaseAnimType,
   EarPresetType,
-  EyeStyleType,
   HumanoidVariant,
   PetRigAdapter,
   ResolvedPose,
   RigMotion,
 } from '../types/protocol';
+import {
+  BASE_ANIM_TO_VRMA,
+  BUILTIN_VRMA_IDS,
+  PRELOAD_VRMA_IDS,
+  getVrmaClip,
+} from './animationRegistry';
 import { disposeObject3DTree, normalizeAndGroundObject } from './rigAdapter';
-
 import { clampPoseInput } from './boneController';
 import { easeMotion, sampleHumanoidMotion } from './humanoidMotion';
+import { buildSafeVrmAnimationClip, parseVrmaBuffer } from './vrmaLoader';
+import { createVrmExpressionDriver, mapEyeStyleToVrmBlink } from './vrmExpressions';
+import { createChairAndMask, parseChairGroup } from './vrmChairAndMask';
+
+export { mapEyeStyleToVrmBlink };
 
 export interface LoadVrmRigOptions {
   targetHeight?: number;
   chairBuffer?: ArrayBuffer;
+  vrmaBuffers?: Record<string, ArrayBuffer>;
+  loadVrma?: (clipId: string) => Promise<VRMAnimation | null>;
 }
 
 const DEFAULT_VRM_TARGET_HEIGHT = 0.99;
 const MAX_FRAME_DT = 0.1;
-const MAX_SPEECH_MOUTH_WEIGHT = 0.85;
+const DEFAULT_CROSSFADE_SEC = 0.3;
+const VRMA_BLEND_DURATION_SEC = 0.28;
+const WALK_CYCLE_PX = 80;
 
 const MAX_EYE_YAW_RAD = THREE.MathUtils.degToRad(14);
 const MAX_EYE_PITCH_RAD = THREE.MathUtils.degToRad(10);
+
+const PHYSICS_LOCKED_ANIMS = new Set<BaseAnimType>([
+  'sit',
+  'drag',
+  'climb',
+  'fall',
+  'jump',
+  'stumble',
+]);
 
 interface VrmBoneSet {
   hips: THREE.Object3D | null;
@@ -63,27 +85,6 @@ interface VrmBoneSet {
   earRight: THREE.Object3D | null;
   earRightTip: THREE.Object3D | null;
   tail: THREE.Object3D[];
-}
-
-/**
- * Maps EyeStyleType to the only reliable eyelid expression (`blink`) on our VRM assets.
- * Never touches empty or miswired presets (Joy/Angry/Sorrow/Fun/I/U/E/O/Blink_L/Blink_R).
- */
-export function mapEyeStyleToVrmBlink(style: EyeStyleType): number {
-  switch (style) {
-    case 'happy_squint':
-      return 0.9;
-    case 'sleepy':
-      return 0.75;
-    case 'half_lidded':
-      return 0.45;
-    case 'normal':
-    case 'star':
-    case 'shock':
-    case 'dizzy':
-    default:
-      return 0;
-  }
 }
 
 function findFirstObject(
@@ -168,24 +169,6 @@ function resolveVrmBones(vrm: VRM): VrmBoneSet {
   };
 }
 
-function resolveMouthExpressionName(vrm: VRM): string | null {
-  const manager = vrm.expressionManager;
-  if (!manager) {
-    return null;
-  }
-  // @pixiv/three-vrm v3 maps VRM 0.x preset `a` -> `VRMExpressionPresetName.Aa` ('aa').
-  if (typeof manager.getExpression === 'function') {
-    if (manager.getExpression(VRMExpressionPresetName.Aa)) {
-      return VRMExpressionPresetName.Aa;
-    }
-    if (manager.getExpression('a')) {
-      return 'a';
-    }
-    return null;
-  }
-  return VRMExpressionPresetName.Aa;
-}
-
 function parseVrmBuffer(buffer: ArrayBuffer): Promise<VRM> {
   if (!buffer || buffer.byteLength === 0) {
     return Promise.reject(new Error('Cannot load VRM rig from an empty ArrayBuffer'));
@@ -252,11 +235,27 @@ function getVrmEarPresetEuler(
   }
 }
 
+function hasExplicitArmOverride(pose: ResolvedPose, side: 'left' | 'right'): boolean {
+  const gesture = side === 'left' ? pose.left_arm : pose.right_arm;
+  if (gesture !== 'relaxed') {
+    return true;
+  }
+  return Boolean(
+    pose[`${side}_shoulder`] || pose[`${side}_elbow`] || pose[`${side}_wrist`]
+  );
+}
+
+interface InternalVrmAdapterOptions {
+  preloadedVrmas?: Map<string, VRMAnimation>;
+  loadVrma?: (clipId: string) => Promise<VRMAnimation | null>;
+}
+
 function createVrmRigAdapter(
   vrm: VRM,
   variant: HumanoidVariant,
   targetHeight: number,
-  chair?: THREE.Group
+  chair?: THREE.Group,
+  internalOptions?: InternalVrmAdapterOptions
 ): PetRigAdapter {
   const root = new THREE.Group();
   root.name = `xiaohei-vrm-${variant}`;
@@ -277,7 +276,7 @@ function createVrmRigAdapter(
   vrm.springBoneManager?.setInitState();
 
   const bones = resolveVrmBones(vrm);
-  const mouthExpressionName = resolveMouthExpressionName(vrm);
+  const expressions = createVrmExpressionDriver(vrm);
 
   const trackedHumanoidBones: THREE.Object3D[] = [];
   for (const candidate of [
@@ -307,12 +306,34 @@ function createVrmRigAdapter(
     }
   }
 
+  const armBoneMap: Record<'left' | 'right', THREE.Object3D[]> = {
+    left: [bones.leftShoulder, bones.leftUpperArm, bones.leftLowerArm, bones.leftHand].filter(
+      (b): b is THREE.Object3D => b !== null
+    ),
+    right: [bones.rightShoulder, bones.rightUpperArm, bones.rightLowerArm, bones.rightHand].filter(
+      (b): b is THREE.Object3D => b !== null
+    ),
+  };
+
   const humanoidRestQuats = new Map<THREE.Object3D, THREE.Quaternion>();
-  const humanoidBaseQuats = new Map<THREE.Object3D, THREE.Quaternion>();
+  const idleRestQuats = new Map<THREE.Object3D, THREE.Quaternion>();
+  const proceduralQuats = new Map<THREE.Object3D, THREE.Quaternion>();
+  const finalBaseQuats = new Map<THREE.Object3D, THREE.Quaternion>();
+  const smoothedOutputQuats = new Map<THREE.Object3D, THREE.Quaternion>();
+  const vrmaQuats = new Map<THREE.Object3D, THREE.Quaternion>();
+  const hipsRestPos = bones.hips?.position.clone() ?? null;
   for (const bone of trackedHumanoidBones) {
     humanoidRestQuats.set(bone, bone.quaternion.clone());
-    humanoidBaseQuats.set(bone, bone.quaternion.clone());
+    idleRestQuats.set(bone, bone.quaternion.clone());
+    proceduralQuats.set(bone, bone.quaternion.clone());
+    finalBaseQuats.set(bone, bone.quaternion.clone());
+    smoothedOutputQuats.set(bone, bone.quaternion.clone());
+    vrmaQuats.set(bone, bone.quaternion.clone());
   }
+
+  const tmpEuler = new THREE.Euler();
+  const tmpQuat = new THREE.Quaternion();
+  const tmpDeltaQuat = new THREE.Quaternion();
 
   const extraBones: THREE.Object3D[] = [];
   for (const candidate of [
@@ -355,79 +376,193 @@ function createVrmRigAdapter(
   const feet = [bones.leftFoot, bones.rightFoot].filter((foot): foot is THREE.Object3D => foot !== null);
   const ankleHeight = () => feet.reduce((height, foot) => Math.min(height, localHeight(foot)), Infinity);
   const restAnkle = ankleHeight();
-  const chairMaterials = new Set<THREE.Material>();
-  let seatSurface = 0;
   const pelvisPadding = 0.031 * targetHeight;
-  if (chair) {
-    chair.name = 'xiaohei-chair';
-    chair.scale.setScalar(targetHeight);
-    chair.visible = false;
-    chair.traverse(object => {
-      if (object.userData.seatSurface === true) {
-        seatSurface = new THREE.Box3().setFromObject(object).max.y;
-      }
-      const mesh = object as THREE.Mesh;
-      if (mesh.isMesh) {
-        for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-          chairMaterials.add(material);
-        }
-      }
-    });
-    root.add(chair);
-  }
-  // Only depth is drawn here. The actual Windows window supplies all color
-  // underneath the overlay, while limbs over its front face remain visible.
-  const ledgeMask = new THREE.Mesh(
-    new THREE.PlaneGeometry(targetHeight * 1.8, targetHeight * 3),
-    new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true, side: THREE.DoubleSide }),
-  );
-  ledgeMask.name = 'window-seat-occlusion';
-  ledgeMask.position.y = -targetHeight * 1.5;
-  ledgeMask.renderOrder = -100;
-  ledgeMask.visible = false;
-  root.add(ledgeMask);
+  const chairAndMask = createChairAndMask(root, targetHeight, chair);
+  const seatSurface = chairAndMask.seatSurface;
   const tailRoot = bones.tail[0];
   const tailRestPosition = tailRoot?.position.clone();
   const tailContact = new THREE.Vector3();
   let tailTuck = 0;
   let motion: RigMotion = { seatSupport: chair ? 'floor' : 'window', progress: 0, airSpeed: 0, impact: 0, facing: 1 };
   let seated = 0;
-  let chairOpacity = 0;
   let walkPosition = 0;
+  let prevWalkPosition = 0;
   let lastTarget = 0;
   let walkTarget = 0;
   let nativeMotion = false;
   let airborneOffset = 0;
 
-
   let currentAnim: BaseAnimType = 'idle';
   let currentPose: ResolvedPose = clampPoseInput();
+
+  // 以自然待机姿态填充 idleRestQuats，防止局部骨骼 VRMA 片段暴露原始 T-pose
+  sampleHumanoidMotion(
+    'idle',
+    0,
+    currentPose,
+    (name, x, y, z) => {
+      const bone = bones[name];
+      if (!bone) return;
+      const rest = humanoidRestQuats.get(bone);
+      const idleQ = idleRestQuats.get(bone);
+      const procQ = proceduralQuats.get(bone);
+      const smoothQ = smoothedOutputQuats.get(bone);
+      if (!rest || !idleQ || !procQ || !smoothQ) return;
+      tmpEuler.set(x, y, z, 'YXZ');
+      tmpQuat.setFromEuler(tmpEuler).premultiply(rest);
+      idleQ.copy(tmpQuat);
+      procQ.copy(tmpQuat);
+      smoothQ.copy(tmpQuat);
+    },
+    0,
+    undefined,
+    motion,
+    0
+  );
 
   let animTime = 0;
   let animElapsed = 0;
   let tailPhase = 0;
-  let blinkTimer = 0;
-  let speechActive = false;
-  let speechTime = 0;
-  let mouthWeight = 0;
   let gazeX = 0;
   let gazeY = 0;
   let disposed = false;
 
-  const tmpEuler = new THREE.Euler();
-  const tmpQuat = new THREE.Quaternion();
-  const tmpDeltaQuat = new THREE.Quaternion();
+  // --- 底层 VRMA AnimationMixer 引擎 ---
+  const mixer = new THREE.AnimationMixer(vrm.scene);
+  const clipCache = new Map<string, THREE.AnimationClip>();
+  const failedClips = new Set<string>();
+  const loadingClips = new Set<string>();
+  let activeAction: THREE.AnimationAction | null = null;
+  let activeClipId: string | null = null;
+  let activeLoop = true;
+  let overrideClipId: string | null = null;
+  let overrideLoop = true;
+  let overrideFadeSec: number | undefined;
+  let vrmaWeight = 0;
+  let vrmaGroundBlend = 1;
+
+  const registerVrmAnimation = (clipId: string, vrmAnimation: VRMAnimation): THREE.AnimationClip => {
+    const existing = clipCache.get(clipId);
+    if (existing) return existing;
+    const clip = buildSafeVrmAnimationClip(vrmAnimation, vrm, {
+      name: clipId,
+      preserveHipsY: true,
+    });
+    clipCache.set(clipId, clip);
+    return clip;
+  };
+
+  if (internalOptions?.preloadedVrmas) {
+    for (const [clipId, vrmAnimation] of internalOptions.preloadedVrmas.entries()) {
+      registerVrmAnimation(clipId, vrmAnimation);
+    }
+  }
+
+  const ensureClipLoaded = (clipId: string): void => {
+    if (
+      disposed ||
+      clipCache.has(clipId) ||
+      loadingClips.has(clipId) ||
+      failedClips.has(clipId) ||
+      !internalOptions?.loadVrma
+    ) {
+      return;
+    }
+    loadingClips.add(clipId);
+    void internalOptions
+      .loadVrma(clipId)
+      .then((vrmAnimation) => {
+        loadingClips.delete(clipId);
+        if (disposed) return;
+        if (!vrmAnimation) {
+          failedClips.add(clipId);
+          return;
+        }
+        registerVrmAnimation(clipId, vrmAnimation);
+      })
+      .catch(() => {
+        loadingClips.delete(clipId);
+        failedClips.add(clipId);
+      });
+  };
+
+  // 非隔离单元测试环境下后台预热核心日常动作
+  if (internalOptions?.loadVrma) {
+    for (const id of PRELOAD_VRMA_IDS) {
+      ensureClipLoaded(id);
+    }
+  }
+
+  const onMixerFinished = (event: { action: THREE.AnimationAction }): void => {
+    if (disposed || !overrideClipId || overrideLoop) return;
+    if (event.action === activeAction) {
+      overrideClipId = null;
+      overrideFadeSec = undefined;
+    }
+  };
+  mixer.addEventListener('finished', onMixerFinished);
+
+  const switchMixerAction = (
+    clipId: string,
+    loop: boolean,
+    fadeSec: number
+  ): void => {
+    const clip = clipCache.get(clipId);
+    if (!clip) return;
+    if (activeClipId === clipId && activeLoop === loop && activeAction) {
+      return;
+    }
+
+    const nextAction = mixer.clipAction(clip);
+    // 清理除即将参与交叉融合的两个动作外其余残余权重极低或旧片段，避免多重轨道互扯四肢
+    for (const [cachedId, cachedClip] of clipCache.entries()) {
+      if (cachedId === clipId || cachedId === activeClipId) continue;
+      const stale = mixer.existingAction(cachedClip);
+      if (stale && stale !== activeAction && stale !== nextAction) {
+        stale.stop();
+      }
+    }
+    nextAction.reset();
+    nextAction.enabled = true;
+    nextAction.setEffectiveWeight(1);
+    nextAction.setEffectiveTimeScale(1);
+    nextAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
+    nextAction.clampWhenFinished = !loop;
+
+    if (clipId === 'walk' && nativeMotion) {
+      const normalized = ((walkPosition % WALK_CYCLE_PX) + WALK_CYCLE_PX) % WALK_CYCLE_PX;
+      nextAction.time = (normalized / WALK_CYCLE_PX) * clip.duration;
+      prevWalkPosition = walkPosition;
+    }
+
+    nextAction.play();
+    if (activeAction && activeAction !== nextAction) {
+      activeAction.crossFadeTo(nextAction, fadeSec, false);
+    }
+    activeAction = nextAction;
+    activeClipId = clipId;
+    activeLoop = loop;
+  };
+
+  const resetHumanoidToIdleRest = (): void => {
+    for (const bone of trackedHumanoidBones) {
+      const rest = idleRestQuats.get(bone);
+      if (rest) bone.quaternion.copy(rest);
+    }
+    if (bones.hips && hipsRestPos) {
+      bones.hips.position.copy(hipsRestPos);
+    }
+  };
 
   let motionAlpha = 1;
   const rotateMotionBone: Parameters<typeof sampleHumanoidMotion>[3] = (name, x, y, z) => {
     const bone = bones[name];
     if (!bone) return;
     const rest = humanoidRestQuats.get(bone)!;
-    const base = humanoidBaseQuats.get(bone)!;
+    const proc = proceduralQuats.get(bone)!;
     tmpEuler.set(x, y, z, 'YXZ');
     tmpQuat.setFromEuler(tmpEuler).premultiply(rest);
-    base.slerp(tmpQuat, motionAlpha);
-    bone.quaternion.copy(base);
+    proc.slerp(tmpQuat, motionAlpha);
   };
 
   const applyHumanoidWithOffset = (
@@ -439,7 +574,7 @@ function createVrmRigAdapter(
     if (!bone) {
       return;
     }
-    const base = humanoidBaseQuats.get(bone);
+    const base = finalBaseQuats.get(bone);
     if (!base) {
       return;
     }
@@ -475,60 +610,6 @@ function createVrmRigAdapter(
     }
   };
 
-  const updateBasePose = (alpha: number, dt = 0): void => {
-    motionAlpha = alpha;
-    const supported = motion.seatSupport === 'window' || (motion.seatSupport === 'floor' && seatSurface > 0);
-    const sitting = currentAnim === 'sit' && supported;
-    const leaving = currentAnim === 'sit' || currentAnim === 'idle';
-    seated = supported && leaving
-      ? THREE.MathUtils.clamp(seated + (sitting ? dt / 0.55 : -dt / 0.58), 0, 1)
-      : 0;
-    const seatBlend = easeMotion(seated);
-    // The chair turns with the body during the approach to the seat.
-    root.rotation.y = seatBlend * (motion.seatSupport === 'floor' ? -0.30 : -0.17) * motion.facing;
-    // A ledge is a horizontal screen edge, so its front stays aligned as the torso turns.
-    ledgeMask.visible = seatBlend > 0.01 && motion.seatSupport === 'window';
-    ledgeMask.rotation.y = -root.rotation.y;
-    tailTuck = ledgeMask.visible ? easeMotion(seatBlend / 0.72) : 0;
-    const anim = currentAnim === 'sit' && !supported ? 'idle' : currentAnim;
-    const progress = anim === 'walk' && nativeMotion ? walkPosition : anim === 'climb' ? motion.progress : undefined;
-    const height = sampleHumanoidMotion(anim, animTime, currentPose, rotateMotionBone, animElapsed,
-      progress, motion, seatBlend);
-    applyHumanoidPoseOffsets();
-
-    const from = vrm.scene.position.y;
-    const floorHeight = restScenePos.y + targetHeight * height;
-    const ankle = ankleHeight();
-    const footAnchor = Number.isFinite(ankle) && Number.isFinite(restAnkle) ? from + restAnkle - ankle : floorHeight;
-    if (seatBlend > 0 && bones.hips) {
-      const seatY = motion.seatSupport === 'floor' ? seatSurface : 0;
-      const pelvis = from + seatY + pelvisPadding - localHeight(bones.hips);
-      const contact = easeMotion((seatBlend - 0.12) / 0.78);
-      // Start by bearing weight through the feet, then transfer onto the seat.
-      vrm.scene.position.y = THREE.MathUtils.lerp(footAnchor, pelvis, contact);
-    } else if (anim === 'walk' || anim === 'stumble' || anim === 'idle') {
-      // Normalized joint trajectories and the support solve share the same frame.
-      vrm.scene.position.y = footAnchor;
-    } else if (anim === 'fall' || anim === 'jump') {
-      vrm.scene.position.y = floorHeight + airborneOffset * (1 - easeMotion(animElapsed / 0.34));
-    } else {
-      vrm.scene.position.y = THREE.MathUtils.lerp(from, floorHeight, alpha);
-    }
-
-    if (chair) {
-      const opacity = motion.seatSupport === 'floor' && leaving ? easeMotion(seated * 3.4) : 0;
-      chair.visible = opacity > 0.001;
-      if (opacity !== chairOpacity) {
-        chairOpacity = opacity;
-        for (const material of chairMaterials) {
-          material.opacity = opacity;
-          material.transparent = opacity < 0.999;
-          material.depthWrite = !material.transparent;
-        }
-      }
-    }
-  };
-
   const applyHumanoidPoseOffsets = (): void => {
     const yawRad = THREE.MathUtils.degToRad(currentPose.head_yaw);
     const nodAngle = currentPose.nod * (0.5 - 0.5 * Math.cos(animTime * 4.6));
@@ -548,9 +629,202 @@ function createVrmRigAdapter(
     applyHumanoidWithOffset(bones.chest, -spineOffset, 0, lean * 0.35);
   };
 
+  const updateBasePose = (alpha: number, dt = 0, immediateVrmaInit = false): void => {
+    const supported = motion.seatSupport === 'window' || (motion.seatSupport === 'floor' && seatSurface > 0);
+    const sitting = currentAnim === 'sit' && supported;
+    const leaving = currentAnim === 'sit' || currentAnim === 'idle';
+    seated = supported && leaving
+      ? THREE.MathUtils.clamp(seated + (sitting ? dt / 0.55 : -dt / 0.58), 0, 1)
+      : 0;
+    const seatBlend = easeMotion(seated);
+    chairAndMask.update(seatBlend, motion, leaving);
+    tailTuck = seatBlend > 0.01 && motion.seatSupport === 'window'
+      ? easeMotion(seatBlend / 0.72)
+      : 0;
+
+    const anim = currentAnim === 'sit' && !supported ? 'idle' : currentAnim;
+    const physicsLocked = PHYSICS_LOCKED_ANIMS.has(anim) || seatBlend > 0.01;
+    if (physicsLocked) {
+      overrideClipId = null;
+      overrideFadeSec = undefined;
+    }
+
+    const desiredClipId = physicsLocked
+      ? null
+      : overrideClipId ?? BASE_ANIM_TO_VRMA[anim] ?? null;
+
+    if (desiredClipId) {
+      ensureClipLoaded(desiredClipId);
+    }
+
+    const clipReady = Boolean(desiredClipId && clipCache.has(desiredClipId));
+    const clipLoading = Boolean(
+      desiredClipId &&
+        !clipReady &&
+        !failedClips.has(desiredClipId) &&
+        internalOptions?.loadVrma
+    );
+    if (desiredClipId && clipReady) {
+      const def = getVrmaClip(desiredClipId);
+      const desiredLoop =
+        overrideClipId === desiredClipId
+          ? overrideLoop
+          : (def?.loop ?? true);
+      const fadeSec =
+        overrideClipId === desiredClipId && overrideFadeSec !== undefined
+          ? overrideFadeSec
+          : (def?.fadeInSec ?? DEFAULT_CROSSFADE_SEC);
+      switchMixerAction(desiredClipId, desiredLoop, fadeSec);
+      vrmaWeight = immediateVrmaInit
+        ? 1
+        : Math.min(1, vrmaWeight + dt / VRMA_BLEND_DURATION_SEC);
+    } else if (clipLoading && activeClipId && clipCache.has(activeClipId)) {
+      // 目标动作仍在异步加载时维持当前 VRMA 片段，避免中间掉回 T-pose 或程序化动作闪烁
+      vrmaWeight = immediateVrmaInit
+        ? 1
+        : Math.min(1, vrmaWeight + dt / VRMA_BLEND_DURATION_SEC);
+    } else {
+      const fadeOutSec =
+        (activeClipId ? getVrmaClip(activeClipId)?.fadeOutSec : undefined) ??
+        VRMA_BLEND_DURATION_SEC;
+      vrmaWeight = immediateVrmaInit
+        ? 0
+        : Math.max(0, vrmaWeight - dt / fadeOutSec);
+      if (vrmaWeight <= 0.001 && activeAction) {
+        mixer.stopAllAction();
+        activeAction = null;
+        activeClipId = null;
+      }
+    }
+
+    const leftOverride = hasExplicitArmOverride(currentPose, 'left');
+    const rightOverride = hasExplicitArmOverride(currentPose, 'right');
+
+    // 1. 采样底层 VRMA 动作（以自然待机姿态填充未包含轨道的骨骼）
+    if (vrmaWeight > 0.001 && activeAction) {
+      resetHumanoidToIdleRest();
+      let mixerDt = dt;
+      if (activeClipId === 'walk' && !overrideClipId && nativeMotion) {
+        const walkDelta = Math.max(0, walkPosition - prevWalkPosition);
+        prevWalkPosition = walkPosition;
+        const clipDur = Math.max(activeAction.getClip().duration, 0.01);
+        mixerDt = walkDelta > 0.01 ? (walkDelta / WALK_CYCLE_PX) * clipDur : dt * 0.45;
+      } else {
+        prevWalkPosition = walkPosition;
+      }
+      mixer.update(Math.max(0, mixerDt));
+      for (const bone of trackedHumanoidBones) {
+        vrmaQuats.get(bone)?.copy(bone.quaternion);
+      }
+    } else if (bones.hips && hipsRestPos) {
+      bones.hips.position.copy(hipsRestPos);
+      prevWalkPosition = walkPosition;
+    }
+
+    // 2. 采样程序化基姿到独立的 proceduralQuats（绝不被 vrmaQuats 脏写）
+    let proceduralHeight = 0;
+    if (vrmaWeight < 0.999 || leftOverride || rightOverride) {
+      motionAlpha = vrmaWeight >= 0.999 ? 1 : alpha;
+      const progress =
+        anim === 'walk' && nativeMotion
+          ? walkPosition
+          : anim === 'climb'
+            ? motion.progress
+            : undefined;
+      proceduralHeight = sampleHumanoidMotion(
+        anim,
+        animTime,
+        currentPose,
+        rotateMotionBone,
+        animElapsed,
+        progress,
+        motion,
+        seatBlend
+      );
+    }
+
+    // 3. 分层合成底部姿态到 finalBaseQuats，并施加自适应平滑阻尼以消除动作切换瞬间的骨骼抽搐
+    const outSpeed = anim === 'walk' || anim === 'stumble' ? 32 : 26;
+    const outAlpha = !immediateVrmaInit && dt > 0 ? 1 - Math.exp(-outSpeed * dt) : 1;
+    for (const bone of trackedHumanoidBones) {
+      const procQ = proceduralQuats.get(bone);
+      const finalQ = finalBaseQuats.get(bone);
+      const smoothQ = smoothedOutputQuats.get(bone);
+      if (!procQ || !finalQ || !smoothQ) continue;
+
+      if (vrmaWeight <= 0.001) {
+        finalQ.copy(procQ);
+      } else {
+        const isLeftArm = armBoneMap.left.includes(bone);
+        const isRightArm = armBoneMap.right.includes(bone);
+        if ((isLeftArm && leftOverride) || (isRightArm && rightOverride)) {
+          finalQ.copy(procQ);
+        } else {
+          const vrmaQ = vrmaQuats.get(bone) ?? procQ;
+          if (vrmaWeight >= 0.999) {
+            finalQ.copy(vrmaQ);
+          } else {
+            finalQ.copy(procQ).slerp(vrmaQ, vrmaWeight);
+          }
+        }
+      }
+
+      if (outAlpha >= 0.999) {
+        smoothQ.copy(finalQ);
+      } else {
+        smoothQ.slerp(finalQ, outAlpha);
+      }
+      finalQ.copy(smoothQ);
+      bone.quaternion.copy(smoothQ);
+    }
+
+    // 4. 顶层叠加头部/躯干眼神倾角姿态偏移
+    applyHumanoidPoseOffsets();
+
+    // 同步矩阵确保下方脚踝与骨盆世界坐标即刻反映本帧骨骼变化
+    root.updateMatrixWorld(true);
+
+    const from = vrm.scene.position.y;
+    const floorHeight = restScenePos.y + targetHeight * proceduralHeight;
+    const ankle = ankleHeight();
+    const footAnchor =
+      Number.isFinite(ankle) && Number.isFinite(restAnkle)
+        ? from + restAnkle - ankle
+        : floorHeight;
+    const dampedFootAnchor =
+      !immediateVrmaInit && dt > 0
+        ? THREE.MathUtils.damp(from, footAnchor, 22, dt)
+        : footAnchor;
+    const activeDef = activeClipId ? getVrmaClip(activeClipId) : undefined;
+    const targetVrmaGround = vrmaWeight > 0.01 ? ((activeDef?.groundFoot ?? true) ? 1 : 0) : 1;
+    const groundBlendAlpha = dt > 0 ? 1 - Math.exp(-16 * dt) : 1;
+    vrmaGroundBlend = immediateVrmaInit
+      ? targetVrmaGround
+      : THREE.MathUtils.lerp(vrmaGroundBlend, targetVrmaGround, groundBlendAlpha);
+
+    if (seatBlend > 0 && bones.hips) {
+      const seatY = motion.seatSupport === 'floor' ? seatSurface : 0;
+      const pelvis = from + seatY + pelvisPadding - localHeight(bones.hips);
+      const contact = easeMotion((seatBlend - 0.12) / 0.78);
+      // 先脚部承重过渡，再将重心平滑移至椅面/窗沿
+      vrm.scene.position.y = THREE.MathUtils.lerp(dampedFootAnchor, pelvis, contact);
+    } else if (anim === 'fall' || anim === 'jump') {
+      vrm.scene.position.y = floorHeight + airborneOffset * (1 - easeMotion(animElapsed / 0.34));
+    } else if (!physicsLocked && vrmaGroundBlend < 0.999) {
+      // 平滑混合 groundFoot，消除跳跃动作起落瞬间的垂直高度阶跃跳变
+      vrm.scene.position.y = THREE.MathUtils.lerp(restScenePos.y, dampedFootAnchor, vrmaGroundBlend);
+    } else if (anim === 'walk' || anim === 'stumble' || anim === 'idle' || vrmaGroundBlend >= 0.999) {
+      vrm.scene.position.y = dampedFootAnchor;
+    } else {
+      vrm.scene.position.y = THREE.MathUtils.lerp(from, floorHeight, alpha);
+    }
+  };
+
   const applyExtraBoneOffsets = (): void => {
-    const earLEuler = getVrmEarPresetEuler(currentPose.ears, 'left', animTime);
-    const earREuler = getVrmEarPresetEuler(currentPose.ears, 'right', animTime);
+    const earPreset: EarPresetType =
+      currentAnim === 'drag' && currentPose.ears === 'neutral' ? 'droop' : currentPose.ears;
+    const earLEuler = getVrmEarPresetEuler(earPreset, 'left', animTime);
+    const earREuler = getVrmEarPresetEuler(earPreset, 'right', animTime);
     applyExtraWithOffset(bones.earLeft, earLEuler.x, earLEuler.y, earLEuler.z);
     applyExtraWithOffset(
       bones.earLeftTip,
@@ -620,59 +894,11 @@ function createVrmRigAdapter(
   };
 
   const applyExpressions = (safeDt: number): void => {
-    const manager = vrm.expressionManager;
-    if (!manager) {
-      return;
-    }
-
-    const styleBlink = mapEyeStyleToVrmBlink(currentPose.eye);
-    let autoBlink = 0;
-    if (currentAnim !== 'sleep' && styleBlink < 0.8) {
-      const cyclePos = blinkTimer % 3.4;
-      if (cyclePos >= 3.24) {
-        const t = (cyclePos - 3.24) / 0.16;
-        autoBlink = Math.sin(Math.min(Math.max(t, 0), 1) * Math.PI);
-      }
-    }
-    const blinkWeight =
-      currentAnim === 'sleep'
-        ? 1.0
-        : THREE.MathUtils.clamp(Math.max(styleBlink, autoBlink), 0, 1);
-
-    manager.setValue(VRMExpressionPresetName.Blink, blinkWeight);
-
-    if (mouthExpressionName) {
-      if (safeDt > 0) {
-        if (speechActive) {
-          speechTime += safeDt;
-          const syllableWave = 0.5 - 0.5 * Math.cos(speechTime * 11.5);
-          const envelope = 0.62 + 0.23 * Math.sin(speechTime * 5.3 + 0.8);
-          const targetMouth = THREE.MathUtils.clamp(
-            syllableWave * envelope,
-            0,
-            MAX_SPEECH_MOUTH_WEIGHT
-          );
-          const alpha = 1 - Math.exp(-18 * safeDt);
-          mouthWeight += (targetMouth - mouthWeight) * alpha;
-        } else if (mouthWeight > 0) {
-          const alpha = 1 - Math.exp(-14 * safeDt);
-          mouthWeight += (0 - mouthWeight) * alpha;
-          if (mouthWeight < 0.001) {
-            mouthWeight = 0;
-          }
-        }
-        mouthWeight = THREE.MathUtils.clamp(
-          mouthWeight,
-          0,
-          MAX_SPEECH_MOUTH_WEIGHT
-        );
-      }
-      manager.setValue(mouthExpressionName, mouthWeight);
-    }
+    expressions.apply(safeDt, currentAnim, currentPose.eye);
   };
 
-  // Initialize into relaxed idle posture immediately so no T-pose frame renders.
-  updateBasePose(1);
+  // 初始化即进入待机姿态，避免首帧出现 T-pose
+  updateBasePose(1, 0, true);
   applyExpressions(0);
   vrm.update(0);
   applyExtraBoneOffsets();
@@ -689,7 +915,6 @@ function createVrmRigAdapter(
       const safeDt = Math.min(dt, MAX_FRAME_DT);
       animTime += safeDt;
       animElapsed += safeDt;
-      blinkTimer += safeDt;
       tailPhase += safeDt * (1.1 + currentPose.tail_speed * 2.5);
 
       walkPosition = THREE.MathUtils.damp(walkPosition, walkTarget, 24, safeDt);
@@ -729,7 +954,7 @@ function createVrmRigAdapter(
       if (currentAnim === 'walk') {
         walkTarget += Math.max(0, Math.min(delta, 140));
       } else {
-        walkPosition = walkTarget = frame.progress;
+        walkPosition = walkTarget = prevWalkPosition = frame.progress;
       }
       lastTarget = frame.progress;
       motion = frame;
@@ -741,6 +966,10 @@ function createVrmRigAdapter(
       if (currentAnim !== anim) {
         if (anim === 'fall' || anim === 'jump') airborneOffset = vrm.scene.position.y - restScenePos.y;
         animElapsed = 0;
+        if (PHYSICS_LOCKED_ANIMS.has(anim)) {
+          overrideClipId = null;
+          overrideFadeSec = undefined;
+        }
       }
       currentAnim = anim;
     },
@@ -769,15 +998,94 @@ function createVrmRigAdapter(
       if (disposed) {
         return;
       }
-      if (speaking && !speechActive) {
-        speechTime = 0;
+      expressions.setSpeechActive(speaking);
+    },
+    setExternalSpeechWeight(weight?: number): void {
+      if (disposed) {
+        return;
       }
-      speechActive = speaking;
+      expressions.setExternalMouthWeight(weight);
+    },
+    playClip(clipId: string, options?: { loop?: boolean; fadeSec?: number }): boolean {
+      if (disposed) {
+        return false;
+      }
+      const def = getVrmaClip(clipId);
+      if (!def && !clipCache.has(clipId)) {
+        return false;
+      }
+      if (PHYSICS_LOCKED_ANIMS.has(currentAnim)) {
+        return false;
+      }
+      overrideClipId = clipId;
+      overrideLoop = options?.loop ?? def?.loop ?? true;
+      overrideFadeSec = options?.fadeSec;
+      ensureClipLoaded(clipId);
+      if (clipCache.has(clipId)) {
+        switchMixerAction(
+          clipId,
+          overrideLoop,
+          overrideFadeSec ?? def?.fadeInSec ?? DEFAULT_CROSSFADE_SEC
+        );
+      }
+      return true;
+    },
+    stopClip(fadeSec?: number): void {
+      if (disposed || !overrideClipId) {
+        return;
+      }
+      overrideClipId = null;
+      overrideFadeSec = undefined;
+      const fallbackId = BASE_ANIM_TO_VRMA[currentAnim];
+      if (fallbackId && clipCache.has(fallbackId)) {
+        const def = getVrmaClip(fallbackId);
+        switchMixerAction(
+          fallbackId,
+          def?.loop ?? true,
+          fadeSec ?? def?.fadeInSec ?? DEFAULT_CROSSFADE_SEC
+        );
+      }
+    },
+    invalidateClips(clipIds?: readonly string[]): void {
+      if (disposed) {
+        return;
+      }
+      const targets = clipIds
+        ? new Set(clipIds)
+        : new Set<string>([
+            ...Array.from(clipCache.keys()).filter((id) => !BUILTIN_VRMA_IDS.has(id)),
+            ...Array.from(failedClips).filter((id) => !BUILTIN_VRMA_IDS.has(id)),
+            ...Array.from(loadingClips).filter((id) => !BUILTIN_VRMA_IDS.has(id)),
+          ]);
+      for (const id of targets) {
+        if (BUILTIN_VRMA_IDS.has(id)) {
+          continue;
+        }
+        loadingClips.delete(id);
+        failedClips.delete(id);
+        if (overrideClipId === id && !getVrmaClip(id)) {
+          overrideClipId = null;
+          overrideFadeSec = undefined;
+        }
+        if (activeClipId === id && activeAction) {
+          activeAction.stop();
+          activeAction = null;
+          activeClipId = null;
+        }
+        const cached = clipCache.get(id);
+        if (cached) {
+          mixer.uncacheClip(cached);
+          clipCache.delete(id);
+        }
+      }
+    },
+    getActiveClip(): string | null {
+      return vrmaWeight > 0.1 ? activeClipId : null;
     },
     getWorldBounds(): THREE.Box3 {
       root.updateWorldMatrix(true, true);
       const bounds = new THREE.Box3().setFromObject(vrm.scene);
-      if (chair?.visible) bounds.expandByObject(chair);
+      chairAndMask.expandBounds(bounds);
       return bounds;
     },
     dispose(): void {
@@ -785,7 +1093,18 @@ function createVrmRigAdapter(
         return;
       }
       disposed = true;
-      vrm.expressionManager?.resetValues();
+      mixer.removeEventListener('finished', onMixerFinished);
+      mixer.stopAllAction();
+      mixer.uncacheRoot(vrm.scene);
+      clipCache.clear();
+      loadingClips.clear();
+      failedClips.clear();
+      vrmaQuats.clear();
+      idleRestQuats.clear();
+      proceduralQuats.clear();
+      finalBaseQuats.clear();
+      smoothedOutputQuats.clear();
+      expressions.reset();
       if (vrm.lookAt) {
         vrm.lookAt.target = null;
       }
@@ -794,7 +1113,6 @@ function createVrmRigAdapter(
       VRMUtils.deepDispose(vrm.scene);
       disposeObject3DTree(root);
       humanoidRestQuats.clear();
-      humanoidBaseQuats.clear();
       extraRestQuats.clear();
       extraBaseQuats.clear();
       sprungExtraBones.clear();
@@ -804,8 +1122,8 @@ function createVrmRigAdapter(
 
 /**
  * Loads a VRM 0.x / 1.0 ArrayBuffer into a normalized, MToon-preserving PetRigAdapter
- * with safe `Blink`/`Aa` expression driving, paired `eye.L`/`eye.R` gaze tracking,
- * procedural humanoid poses, and SpringBone updates.
+ * with layered VRMA motion capture mixing, safe `Blink`/`Aa` expression driving,
+ * paired `eye.L`/`eye.R` gaze tracking, procedural humanoid overlays, and SpringBone updates.
  * Rejects cleanly on invalid or empty VRM buffers so appearance switching can recover.
  */
 export async function loadVrmRig(
@@ -821,8 +1139,24 @@ export async function loadVrmRig(
       : DEFAULT_VRM_TARGET_HEIGHT;
 
   const vrm = await parseVrmBuffer(buffer);
-  const chair = options?.chairBuffer
-    ? (await new GLTFLoader().parseAsync(options.chairBuffer, '').catch(() => undefined))?.scene
-    : undefined;
-  return createVrmRigAdapter(vrm, variant, targetHeight, chair);
+  const chair = await parseChairGroup(options?.chairBuffer);
+
+  const preloadedVrmas = new Map<string, VRMAnimation>();
+  if (options?.vrmaBuffers) {
+    await Promise.all(
+      Object.entries(options.vrmaBuffers).map(async ([clipId, vrmaBuf]) => {
+        try {
+          const anim = await parseVrmaBuffer(vrmaBuf);
+          preloadedVrmas.set(clipId, anim);
+        } catch {
+          // 忽略损坏的预加载片段，交由程序化回退兜底
+        }
+      })
+    );
+  }
+
+  return createVrmRigAdapter(vrm, variant, targetHeight, chair, {
+    preloadedVrmas,
+    loadVrma: options?.loadVrma,
+  });
 }

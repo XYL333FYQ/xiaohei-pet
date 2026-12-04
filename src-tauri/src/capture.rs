@@ -44,7 +44,13 @@ pub struct Screenshot {
 }
 
 #[tauri::command]
-pub fn cmd_desktop_monitors(app: tauri::AppHandle) -> Result<Vec<MonitorRect>, String> {
+pub fn cmd_desktop_monitors(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<Vec<MonitorRect>, String> {
+    if !matches!(window.label(), "main" | "chat" | "capture") {
+        return Err("当前窗口无权获取显示器信息".into());
+    }
     let monitors = app
         .available_monitors()
         .map_err(|_| "无法获取显示器位置".to_string())?;
@@ -61,7 +67,13 @@ pub fn cmd_desktop_monitors(app: tauri::AppHandle) -> Result<Vec<MonitorRect>, S
 }
 
 #[tauri::command]
-pub async fn cmd_capture_desktop(target: CaptureTarget) -> Result<Screenshot, String> {
+pub async fn cmd_capture_desktop(
+    window: tauri::WebviewWindow,
+    target: CaptureTarget,
+) -> Result<Screenshot, String> {
+    if !matches!(window.label(), "chat" | "capture") {
+        return Err("只能在聊天或截图窗口发起截屏".into());
+    }
     bounded_capture(target).await
 }
 

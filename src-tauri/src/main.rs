@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod animations;
 mod capture;
 mod cloud;
 mod desktop_icons;
 mod desktop_runtime;
 mod desktop_world;
+mod diagnostics;
 mod office;
 mod presence;
 mod sensors;
@@ -44,29 +46,50 @@ fn apply_settings(
         app.state::<desktop_runtime::DesktopState>()
             .set_pet_scale(updated.pet_scale);
     }
+    if patch.roam_range.is_some()
+        || patch.roam_frequency.is_some()
+        || patch.window_interaction.is_some()
+    {
+        app.state::<desktop_runtime::DesktopState>()
+            .set_patrol_config(updated.patrol_config());
+    }
     Ok(updated)
 }
 
 #[tauri::command]
-fn cmd_get_settings(store: tauri::State<'_, SettingsStore>) -> Result<AppSettings, String> {
+fn cmd_get_settings(
+    window: tauri::WebviewWindow,
+    store: tauri::State<'_, SettingsStore>,
+) -> Result<AppSettings, String> {
+    if !matches!(window.label(), "main" | "chat") {
+        return Err("当前窗口无权读取配置".into());
+    }
     store.load_settings()
 }
 
 #[tauri::command]
 fn cmd_save_settings(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     settings: SettingsPatch,
     store: tauri::State<'_, SettingsStore>,
 ) -> Result<AppSettings, String> {
+    if !matches!(window.label(), "main" | "chat") {
+        return Err("当前窗口无权修改配置".into());
+    }
     apply_settings(&app, &store, &settings)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 fn cmd_set_variant(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     store: tauri::State<'_, SettingsStore>,
     humanoid_variant: HumanoidVariant,
 ) -> Result<AppSettings, String> {
+    if !matches!(window.label(), "main" | "chat") {
+        return Err("当前窗口无权切换角色外观".into());
+    }
     apply_settings(
         &app,
         &store,
@@ -77,18 +100,39 @@ fn cmd_set_variant(
     )
 }
 
+fn debug_test_data_dir() -> Option<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        std::env::var_os("XIAOHEI_TEST_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
 struct DataDirectory(std::path::PathBuf);
 fn main() {
     tauri::Builder::default()
+        // 单实例插件必须最先注册：重复启动时不再多开桌宠，而是唤出已运行实例的聊天窗口。
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = ui_windows::open_chat(app);
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            // Release acceptance uses an isolated SQLite and Office profile on the same desktop.
-            let app_data_dir = std::env::var_os("XIAOHEI_TEST_DATA_DIR")
-                .map(std::path::PathBuf::from)
-                .filter(|dir| dir.is_absolute())
-                .unwrap_or(app.path().app_data_dir()?);
+            // 仅在开发调试构建允许隔离测试目录，防止 Release 环境下环境变量劫持数据路径。
+            let app_data_dir = match debug_test_data_dir() {
+                Some(dir) => dir,
+                None => app.path().app_data_dir()?,
+            };
             app.manage(DataDirectory(app_data_dir.clone()));
             std::fs::create_dir_all(&app_data_dir)?;
+            diagnostics::install_panic_hook(app_data_dir.clone());
+            app.manage(animations::AnimationLibrary::new(
+                app_data_dir.join("animations"),
+            ));
             let store =
                 SettingsStore::open(app_data_dir.join("xiaohei.db")).map_err(io::Error::other)?;
             let initial = store.load_settings().map_err(io::Error::other)?;
@@ -102,7 +146,10 @@ fn main() {
             app.manage(hitboxes.clone());
             let overlay = win_platform::OverlayState::new(initial.fullscreen_mode);
             app.manage(overlay.clone());
-            app.manage(desktop_runtime::DesktopState::new(initial.pet_scale));
+            app.manage(desktop_runtime::DesktopState::new(
+                initial.pet_scale,
+                initial.patrol_config(),
+            ));
 
             let window = app
                 .get_webview_window("main")
@@ -128,17 +175,20 @@ fn main() {
             presence::cmd_watch_comment,
             shell_preferences::cmd_get_autostart,
             shell_preferences::cmd_set_autostart,
+            shell_preferences::cmd_open_external_url,
             wheel::cmd_forward_wheel,
-            tray::cmd_pet_menu,
+            tray::cmd_pet_menu_action,
             shortcuts::cmd_set_shortcut,
             ui_windows::cmd_open_preferences,
             cmd_save_settings,
             cmd_set_variant,
             office::office_open,
             office::office_pick_folder,
+            office::office_check_binary_status,
             office::office_status,
             office::office_get_provider,
             office::office_save_provider,
+            office::office_test_provider,
             office::office_connect,
             office::office_create_session,
             office::office_view_session,
@@ -148,6 +198,11 @@ fn main() {
             office::office_approve,
             office::office_answer,
             office::office_cancel,
+            office::local_tools::office_local_overview,
+            office::local_tools::office_local_search,
+            office::local_tools::office_local_organize_preview,
+            office::local_tools::office_local_organize_apply,
+            office::local_tools::office_open_workspace_item,
             cloud::cmd_cloud_status,
             cloud::cmd_cloud_configure,
             cloud::cmd_chat_send,
@@ -157,6 +212,9 @@ fn main() {
             tray::cmd_office_badge,
             cloud::cmd_chat_history,
             cloud::cmd_chat_conversations,
+            cloud::cmd_search_chat_conversations,
+            cloud::cmd_rename_chat_conversation,
+            cloud::cmd_delete_chat_conversation,
             cloud::cmd_chat_memories,
             cloud::cmd_save_chat_memory,
             cloud::cmd_delete_chat_memory,
@@ -176,11 +234,14 @@ fn main() {
             desktop_runtime::cmd_desktop_scene,
             desktop_runtime::cmd_desktop_action,
             desktop_runtime::cmd_desktop_cancel,
-            desktop_runtime::cmd_desktop_pause,
             desktop_runtime::cmd_desktop_autonomy,
             win_platform::cmd_begin_window_drag,
             win_platform::cmd_update_hitboxes,
-            win_platform::cmd_adjust_system_volume
+            win_platform::cmd_adjust_system_volume,
+            animations::cmd_list_custom_animations,
+            animations::cmd_read_custom_animation,
+            animations::cmd_open_animations_dir,
+            diagnostics::cmd_open_log_dir
         ])
         .on_window_event(|window, event| {
             if window.label() == "chat" && matches!(event, tauri::WindowEvent::Destroyed) {
@@ -191,6 +252,8 @@ fn main() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                sensors::stop();
+                desktop_icons::stop();
                 office::shutdown(app);
             }
         });

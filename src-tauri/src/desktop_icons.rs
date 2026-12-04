@@ -8,6 +8,7 @@ use std::{
 };
 
 static SAMPLING: AtomicBool = AtomicBool::new(false);
+static RUNNING: AtomicBool = AtomicBool::new(true);
 static ICONS: OnceLock<Mutex<Vec<Surface>>> = OnceLock::new();
 
 pub fn snapshot() -> Vec<Surface> {
@@ -23,12 +24,17 @@ pub fn set_sampling(enabled: bool) {
 }
 
 pub fn start() {
+    RUNNING.store(true, Ordering::Release);
     #[cfg(windows)]
     let _ = std::thread::Builder::new()
         .name("xiaohei-desktop-icons".into())
         .spawn(|| {
             platform::scan_loop();
         });
+}
+
+pub fn stop() {
+    RUNNING.store(false, Ordering::Release);
 }
 
 pub async fn open(id: String) -> Result<(), String> {
@@ -190,9 +196,9 @@ mod platform {
         let Ok(manager) = automation() else {
             return;
         };
-        loop {
+        while RUNNING.load(Ordering::Acquire) {
             if !SAMPLING.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(250));
                 continue;
             }
             let mut current = Vec::new();
@@ -204,7 +210,12 @@ mod platform {
                 .get_or_init(Mutex::default)
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = current;
-            std::thread::sleep(Duration::from_secs(5));
+            for _ in 0..20 {
+                if !RUNNING.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
         }
     }
 

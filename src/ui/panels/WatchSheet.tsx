@@ -1,0 +1,247 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { Eye, MessageSquare, Pause, Play, Square } from 'lucide-react';
+import type { PresenceState, WatchTarget } from '../chatTypes';
+import {
+  AppleSelect,
+  ModalSheet,
+  SegmentedControl,
+  StatusDot,
+} from '../components/ApplePrimitives';
+/* ------------------ 2. 桌面陪看弹层 ------------------ */
+
+interface WatchSheetProps {
+  open: boolean;
+  presence: PresenceState;
+  onClose: () => void;
+  onPresenceUpdate: (state: PresenceState) => void;
+  onContinueInChat?: (summary: string) => void;
+}
+
+export const WatchSheet: React.FC<WatchSheetProps> = ({
+  open,
+  presence,
+  onClose,
+  onPresenceUpdate,
+  onContinueInChat,
+}) => {
+  const [scope, setScope] = useState<'window' | 'app' | 'foreground'>(presence.scope || 'window');
+  const [targets, setTargets] = useState<WatchTarget[]>([]);
+  const [targetId, setTargetId] = useState('');
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState('');
+  const targetVersionRef = useRef(0);
+
+  useEffect(() => {
+    if (!open) return;
+    setStatusMsg('');
+    setScope(presence.scope || 'window');
+  }, [open, presence.scope]);
+
+  useEffect(() => {
+    if (!open || scope === 'foreground') return;
+    const rev = ++targetVersionRef.current;
+    void invoke<WatchTarget[]>('cmd_watch_targets')
+      .then((list) => {
+        if (rev !== targetVersionRef.current || !Array.isArray(list)) return;
+        if (scope === 'app') {
+          const seen = new Set<string>();
+          const deduped: WatchTarget[] = [];
+          for (const item of list) {
+            if (seen.has(item.app)) continue;
+            seen.add(item.app);
+            deduped.push(item);
+          }
+          setTargets(deduped);
+        } else {
+          setTargets(list);
+        }
+      })
+      .catch((err) => {
+        if (rev === targetVersionRef.current) {
+          setStatusMsg(err instanceof Error ? err.message : String(err));
+        }
+      });
+  }, [open, scope]);
+
+  const watchState = presence.watch ?? 'off';
+  const stateLabel = { off: '未开启', active: '陪看中', paused: '陪看已暂停' }[watchState];
+  const tone = watchState === 'active' ? 'success' : watchState === 'paused' ? 'warning' : 'neutral';
+
+  const summary =
+    watchState === 'off'
+      ? '选择想和小黑一起看的窗口或应用。'
+      : [stateLabel, presence.target, presence.reason].filter(Boolean).join(' · ');
+
+  const handleWatch = async (action: 'start' | 'pause' | 'resume' | 'stop') => {
+    setBusyAction(action);
+    setStatusMsg('');
+    try {
+      const next = await invoke<PresenceState>('cmd_watch_control', {
+        action,
+        ...(action === 'start'
+          ? { scope, ...(targetId && scope !== 'foreground' ? { targetId } : {}) }
+          : {}),
+      });
+      onPresenceUpdate(next);
+      if (action === 'start') {
+        onClose();
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <ModalSheet
+      open={open}
+      onClose={onClose}
+      panelName="watch"
+      title="桌面陪看"
+      subtitle="低打扰隔时看屏陪伴"
+    >
+      <div className="flex flex-col gap-3.5">
+        <div
+          className="flex items-center gap-2.5 rounded-[12px] border px-3.5 py-2.5"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+        >
+          <StatusDot tone={tone} pulse={watchState === 'active'} />
+          <p data-field="watch-state" className="min-w-0 flex-1 text-[13px] font-medium">
+            {summary}
+          </p>
+        </div>
+
+        {watchState !== 'off' && presence.comment?.trim() && (
+          <section
+            data-field="watch-comment"
+            className="rounded-[12px] border px-3.5 py-2.5"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              background: 'var(--accent-soft)',
+            }}
+          >
+            <h3 className="flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--accent)' }}>
+              <Eye className="h-3.5 w-3.5" />
+              <span>最近的陪看回应</span>
+            </h3>
+            <p className="mt-1 text-[13px] leading-relaxed">{presence.comment}</p>
+            {onContinueInChat && (
+              <button
+                type="button"
+                data-action="watch-continue-chat"
+                onClick={() => {
+                  const target = presence.target ? `（${presence.target}）` : '';
+                  onContinueInChat(`关于你刚才陪我看的画面${target}：「${presence.comment}」\n我想继续聊聊：`);
+                  onClose();
+                }}
+                className="apple-btn-secondary mt-2 inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium"
+              >
+                <MessageSquare className="h-3 w-3" />
+                <span>在对话中继续聊</span>
+              </button>
+            )}
+          </section>
+        )}
+
+        <div className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+          <span style={{ color: 'var(--text-secondary)' }}>陪看范围</span>
+          <SegmentedControl
+            ariaLabel="陪看范围"
+            dataPrefix="scope"
+            disabled={watchState !== 'off'}
+            value={scope}
+            onChange={(nextScope) => {
+              setScope(nextScope);
+              setTargetId('');
+            }}
+            options={[
+              { value: 'window', label: '锁定窗口' },
+              { value: 'app', label: '跟随应用' },
+              { value: 'foreground', label: '跟随前台' },
+            ]}
+          />
+        </div>
+
+        {scope !== 'foreground' && (
+          <div data-field="target-label" className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+            <span style={{ color: 'var(--text-secondary)' }}>选择目标</span>
+            <AppleSelect
+              ariaLabel="选择目标"
+              dataField="target"
+              disabled={watchState !== 'off'}
+              value={targetId}
+              onChange={setTargetId}
+              options={[
+                { value: '', label: '最近使用的窗口' },
+                ...targets.map((item) => ({
+                  value: item.id,
+                  label: scope === 'app' ? item.app || item.title : item.title || item.app,
+                })),
+              ]}
+            />
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {watchState === 'off' && (
+            <button
+              type="button"
+              data-watch="start"
+              disabled={busyAction !== null}
+              onClick={() => void handleWatch('start')}
+              className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[11px] px-3.5 py-2 text-[13px] font-medium"
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>开始陪看</span>
+            </button>
+          )}
+          {watchState === 'active' && (
+            <button
+              type="button"
+              data-watch="pause"
+              disabled={busyAction !== null}
+              onClick={() => void handleWatch('pause')}
+              className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[11px] px-3.5 py-2 text-[13px] font-medium"
+            >
+              <Pause className="h-3.5 w-3.5" />
+              <span>暂停</span>
+            </button>
+          )}
+          {watchState === 'paused' && (
+            <button
+              type="button"
+              data-watch="resume"
+              disabled={busyAction !== null}
+              onClick={() => void handleWatch('resume')}
+              className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[11px] px-3.5 py-2 text-[13px] font-medium"
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>恢复</span>
+            </button>
+          )}
+          {watchState !== 'off' && (
+            <button
+              type="button"
+              data-watch="stop"
+              disabled={busyAction !== null}
+              onClick={() => void handleWatch('stop')}
+              className="inline-flex items-center justify-center gap-1.5 rounded-[11px] px-3.5 py-2 text-[13px] font-medium transition-colors"
+              style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+            >
+              <Square className="h-3.5 w-3.5" />
+              <span>结束陪看</span>
+            </button>
+          )}
+        </div>
+
+        {statusMsg && (
+          <p role="status" className="text-[12px]" style={{ color: 'var(--danger)' }}>
+            {statusMsg}
+          </p>
+        )}
+      </div>
+    </ModalSheet>
+  );
+};

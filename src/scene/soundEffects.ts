@@ -1,0 +1,140 @@
+import { readLocal, writeLocal } from '../ui/localPreferences';
+
+export const SOUND_MUTED_STORAGE_KEY = 'xiaohei.sound.muted';
+
+export type InteractionSoundKind = 'greet' | 'pet' | 'portal';
+
+const MIN_INTERVAL_MS: Record<InteractionSoundKind, number> = {
+  greet: 180,
+  pet: 450,
+  portal: 280,
+};
+
+let audioContext: AudioContext | null = null;
+const lastPlayedAt: Partial<Record<InteractionSoundKind, number>> = {};
+
+type AudioContextCtor = typeof AudioContext;
+
+function getAudioContextConstructor(): AudioContextCtor | undefined {
+  if (typeof window === 'undefined') {
+    return undefined;
+  }
+  const win = window as Window & {
+    AudioContext?: AudioContextCtor;
+    webkitAudioContext?: AudioContextCtor;
+  };
+  return win.AudioContext ?? win.webkitAudioContext;
+}
+
+function getOrCreateContext(): AudioContext | null {
+  if (audioContext && audioContext.state !== 'closed') {
+    return audioContext;
+  }
+  const Ctor = getAudioContextConstructor();
+  if (!Ctor) {
+    return null;
+  }
+  try {
+    audioContext = new Ctor();
+    return audioContext;
+  } catch {
+    return null;
+  }
+}
+
+export function isSoundMuted(): boolean {
+  return readLocal(SOUND_MUTED_STORAGE_KEY) === 'true';
+}
+
+export function setSoundMuted(muted: boolean): void {
+  writeLocal(SOUND_MUTED_STORAGE_KEY, muted ? 'true' : 'false');
+}
+
+function scheduleTone(
+  ctx: AudioContext,
+  startTime: number,
+  durationSec: number,
+  fromHz: number,
+  toHz: number,
+  peakGain: number,
+  type: OscillatorType = 'sine'
+): void {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(fromHz, startTime);
+  if (toHz !== fromHz) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, toHz), startTime + durationSec);
+  }
+
+  gain.gain.setValueAtTime(0.0001, startTime);
+  gain.gain.linearRampToValueAtTime(peakGain, startTime + Math.min(0.014, durationSec * 0.25));
+  gain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.onended = () => {
+    osc.disconnect();
+    gain.disconnect();
+  };
+  osc.start(startTime);
+  osc.stop(startTime + durationSec + 0.005);
+}
+
+/**
+ * 播放克制的 Web Audio 合成短音效，静音或无音频上下文时安全跳过。
+ */
+export function playInteractionSound(kind: InteractionSoundKind): boolean {
+  if (isSoundMuted()) {
+    return false;
+  }
+  const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const previous = lastPlayedAt[kind];
+  if (previous !== undefined && nowMs - previous < MIN_INTERVAL_MS[kind]) {
+    return false;
+  }
+
+  const ctx = getOrCreateContext();
+  if (!ctx) {
+    return false;
+  }
+
+  try {
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      void ctx.resume().catch(() => undefined);
+    }
+    const base = ctx.currentTime;
+    if (kind === 'greet') {
+      scheduleTone(ctx, base, 0.065, 1046.5, 1174.66, 0.036, 'sine');
+      scheduleTone(ctx, base + 0.055, 0.085, 1318.51, 1318.51, 0.032, 'sine');
+    } else if (kind === 'pet') {
+      scheduleTone(ctx, base, 0.08, 392.0, 440.0, 0.028, 'triangle');
+      scheduleTone(ctx, base + 0.06, 0.095, 493.88, 523.25, 0.024, 'sine');
+    } else {
+      scheduleTone(ctx, base, 0.14, 320.0, 640.0, 0.032, 'sine');
+      scheduleTone(ctx, base + 0.09, 0.13, 640.0, 440.0, 0.024, 'triangle');
+    }
+    lastPlayedAt[kind] = nowMs;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function disposeSoundEffects(): void {
+  lastPlayedAt.greet = undefined;
+  lastPlayedAt.pet = undefined;
+  lastPlayedAt.portal = undefined;
+  if (!audioContext) {
+    return;
+  }
+  const current = audioContext;
+  audioContext = null;
+  try {
+    if (current.state !== 'closed' && typeof current.close === 'function') {
+      void current.close().catch(() => undefined);
+    }
+  } catch {
+    // 忽略关闭音频上下文时的环境异常
+  }
+}

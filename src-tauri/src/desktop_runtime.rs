@@ -1,4 +1,4 @@
-use crate::desktop_world::{Action, MotionEvent, Surface, SurfaceKind, World};
+use crate::desktop_world::{Action, MotionEvent, PatrolConfig, Surface, SurfaceKind, World};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -27,6 +27,7 @@ struct Runtime {
     world: Option<World>,
     scale: f64,
     pet_scale: f32,
+    patrol_config: PatrolConfig,
     paused: bool,
     autonomy_disabled: bool,
     surfaces: Vec<Surface>,
@@ -51,15 +52,24 @@ struct NativeRect {
 }
 
 impl DesktopState {
-    pub fn new(pet_scale: f32) -> Self {
+    pub fn new(pet_scale: f32, patrol_config: PatrolConfig) -> Self {
         Self(Mutex::new(Runtime {
             pet_scale,
+            patrol_config,
             ..Runtime::default()
         }))
     }
 
     pub fn set_pet_scale(&self, pet_scale: f32) {
         self.guard().pet_scale = pet_scale;
+    }
+
+    pub fn set_patrol_config(&self, config: PatrolConfig) {
+        let mut state = self.guard();
+        state.patrol_config = config;
+        if let Some(world) = state.world.as_mut() {
+            world.set_patrol_config(config);
+        }
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, Runtime> {
@@ -92,19 +102,28 @@ impl DesktopState {
             .current_monitor()
             .ok()
             .flatten()
-            .map(|m| m.work_area().position.x);
+            .map(|m| {
+                let area = m.work_area();
+                (area.position.x, area.position.y)
+            });
         let half_width = 180.0 * window.scale_factor().unwrap_or(1.0);
         let mut state = self.guard();
         if state.world.is_none() {
             if let Some(floor) = current
-                .and_then(|left| floors.iter().find(|(floor, _)| floor.left == left))
+                .and_then(|(left, top)| {
+                    floors
+                        .iter()
+                        .find(|(floor, _)| floor.left == left && floor.monitor_top == top)
+                })
                 .or_else(|| floors.first())
                 .map(|(floor, _)| floor)
             {
-                state.world = Some(World::new(
+                let mut world = World::new(
                     f64::from(floor.right) - half_width - 12.0,
                     floor,
-                ));
+                );
+                world.set_patrol_config(state.patrol_config);
+                state.world = Some(world);
             }
         }
         state
@@ -349,8 +368,7 @@ fn visible_windows() -> Vec<NativeRect> {
     Vec::new()
 }
 
-#[tauri::command]
-pub fn cmd_desktop_scene(state: tauri::State<'_, DesktopState>) -> Option<DesktopScene> {
+pub fn desktop_scene(state: &DesktopState) -> Option<DesktopScene> {
     let state = state.guard();
     let world = state.world.as_ref()?;
     Some(DesktopScene {
@@ -360,6 +378,17 @@ pub fn cmd_desktop_scene(state: tauri::State<'_, DesktopState>) -> Option<Deskto
         phase: world.phase,
         support_id: world.support_id().map(str::to_owned),
     })
+}
+
+#[tauri::command]
+pub fn cmd_desktop_scene(
+    window: WebviewWindow,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<Option<DesktopScene>, String> {
+    if !matches!(window.label(), "main" | "chat" | "capture") {
+        return Err("当前窗口无权读取桌面场景".into());
+    }
+    Ok(desktop_scene(&state))
 }
 
 #[tauri::command]
@@ -431,19 +460,7 @@ pub fn cmd_desktop_autonomy(
     }
 }
 
-#[tauri::command]
-pub fn cmd_desktop_pause(
-    window: WebviewWindow,
-    state: tauri::State<'_, DesktopState>,
-    paused: bool,
-) {
-    if window.label() == "main" {
-        state.guard().paused = paused;
-    }
-}
-
-#[tauri::command]
-pub fn cmd_desktop_focus(
+pub fn focus_desktop_target(
     window: WebviewWindow,
     state: tauri::State<'_, DesktopState>,
     target_id: String,
@@ -465,8 +482,7 @@ pub fn cmd_desktop_focus(
     focus_window(hwnd)
 }
 
-#[tauri::command]
-pub async fn cmd_desktop_open(
+pub async fn open_desktop_target(
     window: WebviewWindow,
     state: tauri::State<'_, DesktopState>,
     target_id: String,
@@ -482,7 +498,7 @@ pub async fn cmd_desktop_open(
     if icon_is_visible {
         crate::desktop_icons::open(target_id).await
     } else {
-        cmd_desktop_focus(window, state, target_id)
+        focus_desktop_target(window, state, target_id)
     }
 }
 

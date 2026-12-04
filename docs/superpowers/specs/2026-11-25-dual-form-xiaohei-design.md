@@ -1,3 +1,6 @@
+> [!WARNING]
+> **本文档已归档（旧版“猫+人双形态”设计）**，请以 [docs/xiaohei_frontend_v2_spec.md](../../xiaohei_frontend_v2_spec.md) 为唯一权威基准。
+
 # Project Xiaohei 双形态桌宠架构设计文档
 
 > **状态**：定稿（待用户最终批准后进入施工计划）  

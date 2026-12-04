@@ -59,11 +59,15 @@ pub struct Target {
 impl Target {
     fn new(hwnd: HWND, pid: u32) -> Option<Self> {
         let executable = crate::sensors::executable_path(pid)?;
+        let title = crate::sensors::window_title(hwnd)?;
+        if crate::sensors::is_sensitive_window(&executable, &title) {
+            return None;
+        }
         Some(Self {
             id: format!("{:x}-{}", hwnd.0 as usize, pid),
             raw: hwnd.0 as isize,
             pid,
-            title: crate::sensors::window_title(hwnd)?,
+            title,
             app: std::path::Path::new(&executable)
                 .file_stem()?
                 .to_string_lossy()
@@ -120,7 +124,8 @@ impl Session {
         if changed {
             self.foreground = raw.map(|id| (id, now));
         }
-        let auto = if changed || idle >= 40 || raw.is_none() {
+        let auto = if self.status.watch == Watch::Active || changed || idle >= 40 || raw.is_none()
+        {
             false
         } else if self.status.quiet {
             true
@@ -176,8 +181,7 @@ fn unlocked() -> bool {
             .eq_ignore_ascii_case("default")
     }
 }
-#[tauri::command]
-pub fn cmd_watch_targets() -> Vec<Target> {
+pub fn collect_watch_targets() -> Vec<Target> {
     unsafe extern "system" fn collect(hwnd: HWND, param: LPARAM) -> BOOL {
         if let Some(t) =
             crate::sensors::external_window(hwnd).and_then(|pid| Target::new(hwnd, pid))
@@ -194,6 +198,14 @@ pub fn cmd_watch_targets() -> Vec<Target> {
         )
     };
     targets
+}
+
+#[tauri::command]
+pub fn cmd_watch_targets(window: WebviewWindow) -> Result<Vec<Target>, String> {
+    if window.label() != "chat" {
+        return Err("只能在聊天设置中读取陪看窗口列表".into());
+    }
+    Ok(collect_watch_targets())
 }
 fn lock_or_boss(s: &Session) -> bool {
     s.locked || s.boss || s.status.quiet
@@ -257,7 +269,7 @@ pub fn tick(app: &AppHandle) {
                 if let Some(target) = chosen {
                     s.choose(target);
                 } else if by_app && current.as_ref().is_some_and(|t| !t.live()) {
-                    let next = cmd_watch_targets().into_iter().find(|t| {
+                    let next = collect_watch_targets().into_iter().find(|t| {
                         current
                             .as_ref()
                             .is_some_and(|old| old.executable.eq_ignore_ascii_case(&t.executable))
@@ -283,8 +295,11 @@ pub fn tick(app: &AppHandle) {
     }
 }
 #[tauri::command]
-pub fn cmd_presence_status(app: AppHandle) -> Status {
-    lock(&app).status.clone()
+pub fn cmd_presence_status(window: WebviewWindow, app: AppHandle) -> Result<Status, String> {
+    if !matches!(window.label(), "main" | "chat") {
+        return Err("当前窗口无权读取陪伴状态".into());
+    }
+    Ok(lock(&app).status.clone())
 }
 pub fn toggle_focus(app: &AppHandle) -> Result<(), String> {
     let mode = if lock(app).status.quiet {
@@ -292,19 +307,29 @@ pub fn toggle_focus(app: &AppHandle) -> Result<(), String> {
     } else {
         Focus::Quiet
     };
-    cmd_set_focus(app.clone(), mode).map(|_| ())
+    set_focus_mode(app, mode).map(|_| ())
 }
-#[tauri::command]
-pub fn cmd_set_focus(app: AppHandle, mode: Focus) -> Result<Status, String> {
-    let mut s = lock(&app);
+fn set_focus_mode(app: &AppHandle, mode: Focus) -> Result<Status, String> {
+    let mut s = lock(app);
     s.status.focus = mode;
     s.status.quiet = false;
     let raw = crate::sensors::current_external().map(|(h, _)| h.0 as isize);
     s.focus(raw, crate::sensors::input_idle(), Instant::now());
     let status = s.status.clone();
     drop(s);
-    publish(&app, &status);
+    publish(app, &status);
     Ok(status)
+}
+#[tauri::command]
+pub fn cmd_set_focus(
+    window: WebviewWindow,
+    app: AppHandle,
+    mode: Focus,
+) -> Result<Status, String> {
+    if !matches!(window.label(), "main" | "chat") {
+        return Err("当前窗口无权更改专注模式".into());
+    }
+    set_focus_mode(&app, mode)
 }
 pub fn toggle_watch(app: &AppHandle) -> Result<(), String> {
     let action = match lock(app).status.watch {
@@ -332,7 +357,7 @@ fn control(
             if action == "start" {
                 let scope = scope.unwrap_or_default();
                 let target = match target_id.filter(|id| !id.is_empty()) {
-                    Some(id) => cmd_watch_targets().into_iter().find(|t| t.id == id),
+                    Some(id) => collect_watch_targets().into_iter().find(|t| t.id == id),
                     None => crate::sensors::capture_window().and_then(|h| {
                         crate::sensors::external_window(h).and_then(|p| Target::new(h, p))
                     }),
@@ -361,11 +386,15 @@ fn control(
 }
 #[tauri::command]
 pub fn cmd_watch_control(
+    window: WebviewWindow,
     app: AppHandle,
     action: String,
     scope: Option<Scope>,
     target_id: Option<String>,
 ) -> Result<Status, String> {
+    if !matches!(window.label(), "main" | "chat") {
+        return Err("当前窗口无权控制陪看状态".into());
+    }
     control(&app, &action, scope, target_id)
 }
 
@@ -415,6 +444,9 @@ pub async fn cmd_watch_frame(
             return Ok(None);
         }
         let t = s.target.as_ref().ok_or("陪看窗口已关闭")?;
+        if crate::sensors::is_sensitive_window(&t.executable, &t.title) {
+            return Ok(None);
+        }
         (t.raw, t.pid)
     };
     let frame = crate::capture::capture_watch(raw, pid).await?;
@@ -438,16 +470,27 @@ pub async fn cmd_watch_frame(
 mod tests {
     use super::*;
     #[test]
-    fn activity_enters_quiet_and_pauses_until_explicit_resume() {
+    fn activity_enters_quiet_when_not_watching_and_never_kills_active_watch() {
         let mut s = Session::default();
-        s.status.watch = Watch::Active;
         let now = Instant::now();
+        // 未开启陪看时，45s 自动进入专注；闲置 >= 40s 自动退出
         s.focus(Some(3), 2, now);
         s.focus(Some(3), 3, now + Duration::from_secs(45));
         assert!(s.status.quiet);
-        assert_eq!(s.status.watch, Watch::Paused);
         s.focus(Some(3), 40, now + Duration::from_secs(90));
         assert!(!s.status.quiet);
+
+        // 陪看活跃时，Focus::Auto 不会误杀陪看
+        s.status.watch = Watch::Active;
+        s.focus(Some(3), 2, now + Duration::from_secs(100));
+        s.focus(Some(3), 3, now + Duration::from_secs(160));
+        assert!(!s.status.quiet);
+        assert_eq!(s.status.watch, Watch::Active);
+
+        // 显式手动 Focus::Quiet 才会暂停陪看
+        s.status.focus = Focus::Quiet;
+        s.focus(Some(3), 3, now + Duration::from_secs(165));
+        assert!(s.status.quiet);
         assert_eq!(s.status.watch, Watch::Paused);
     }
     #[test]

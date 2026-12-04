@@ -7,9 +7,9 @@ const settle = () => Promise.resolve();
 afterEach(() => vi.useRealTimers());
 
 describe('desktop companion', () => {
-  it('loads event-only defaults and permits choosing the behavior locally', () => {
+  it('defaults to manual mode to protect privacy unless explicitly opted in', () => {
     expect(normalizeCompanionPreferences({ mode: 'nonsense', watching: true, capture: 'continuous' }))
-      .toEqual({ mode: 'events', watching: false, sharing: ['music','focus','power','idle'], capture: 'continuous', effects: 'performance', signals: ['music', 'focus', 'power', 'idle'] });
+      .toEqual({ mode: 'manual', watching: false, sharing: ['music','focus','power','idle'], capture: 'continuous', effects: 'performance', signals: ['music', 'focus', 'power', 'idle'] });
   });
 
   it('merges events, respects cooldown and ignores a result after hiding', async () => {
@@ -21,6 +21,7 @@ describe('desktop companion', () => {
     const controller = new CompanionController({
       isVisible: () => visible, getScene: () => ({ targets: [] }), onReply, request,
     });
+    controller.configure(normalizeCompanionPreferences({ mode: 'events' }));
     controller.observe(BASE);
     controller.observe({ ...BASE, music_playing: true, track: '曲' });
     controller.observe({ ...BASE, music_playing: true, track: '曲', window_title: '文档' });
@@ -50,6 +51,7 @@ describe('desktop companion', () => {
     const controller = new CompanionController({
       isVisible: () => true, getScene: () => ({}), onReply, onError, request,
     });
+    controller.configure(normalizeCompanionPreferences({ mode: 'events' }));
     controller.observe(BASE);
     controller.observe({ ...BASE, music_playing: true, track: '本地播放' });
     await vi.advanceTimersByTimeAsync(1500);
@@ -70,6 +72,7 @@ describe('desktop companion', () => {
     const controller = new CompanionController({
       isVisible: () => true, getScene: () => ({}), onReply, request, capture,
     });
+    controller.configure(normalizeCompanionPreferences({ mode: 'events' }));
     controller.observe(BASE);
     controller.observe({ ...BASE, music_playing: true });
     await vi.advanceTimersByTimeAsync(4000);

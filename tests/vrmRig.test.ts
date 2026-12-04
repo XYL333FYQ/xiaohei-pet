@@ -80,6 +80,22 @@ function readRealVrm(filename: 'xiaohei-black.vrm' | 'xiaohei-white.vrm' | 'xiao
   return new Uint8Array(bytes).slice().buffer;
 }
 
+function readRealVrma(filename: string): ArrayBuffer {
+  const nodeProcess = (
+    globalThis as unknown as {
+      process: {
+        cwd(): string;
+        getBuiltinModule(name: 'node:fs'): {
+          readFileSync(path: string): Uint8Array;
+        };
+      };
+    }
+  ).process;
+  const fs = nodeProcess.getBuiltinModule('node:fs');
+  const bytes = fs.readFileSync(`${nodeProcess.cwd()}/public/animations/${filename}`);
+  return new Uint8Array(bytes).slice().buffer;
+}
+
 const originalCreateObjectURL = URL.createObjectURL;
 const originalRevokeObjectURL = URL.revokeObjectURL;
 
@@ -1042,6 +1058,148 @@ describe('loadVrmRig', () => {
     expect(vrmChestUp.z).toBeGreaterThan(0.1);
 
     vrmAdapter.dispose();
+  });
+
+  it('plays and cross-fades real public/animations VRMA clips on both VRM rigs without touching forbidden expressions', async () => {
+    stubImageLoaderForHeadlessJsdom();
+    const setValueSpy = vi.spyOn(VRMExpressionManager.prototype, 'setValue');
+
+    const vrmaBuffers = {
+      idle: readRealVrma('idle.vrma'),
+      walk: readRealVrma('walk.vrma'),
+      thinking: readRealVrma('thinking.vrma'),
+      dance_step: readRealVrma('dance_step.vrma'),
+      greet: readRealVrma('greet.vrma'),
+    };
+    const chairBuffer = readRealVrm('xiaohei-chair.glb');
+
+    for (const [variant, modelFile] of [
+      ['black', 'xiaohei-black.vrm'],
+      ['white', 'xiaohei-white.vrm'],
+    ] as const) {
+      const rig = await loadVrmRig(readRealVrm(modelFile), variant, {
+        chairBuffer,
+        vrmaBuffers,
+      });
+
+      expect(rig.getActiveClip?.()).toBe('idle');
+
+      // 触发未知片段应被安全拒绝
+      expect(rig.playClip?.('nonexistent_clip')).toBe(false);
+
+      // 点播舞蹈 VRMA 片段，并验证顶层眼神/姿态叠加与骨骼有限性
+      expect(rig.playClip?.('dance_step', { loop: true })).toBe(true);
+      rig.applyPose(createPose({ head_yaw: 18, ears: 'twitch', eye: 'happy_squint' }));
+      rig.setGazeTarget(0.8, 0.35);
+      for (let i = 0; i < 30; i++) {
+        rig.update(1 / 60);
+      }
+      expect(rig.getActiveClip?.()).toBe('dance_step');
+
+      const eyeL = rig.root.getObjectByName('eyeL')!;
+      const eyeR = rig.root.getObjectByName('eyeR')!;
+      expect(eyeR.quaternion.angleTo(eyeL.quaternion)).toBeLessThan(0.01);
+
+      const bounds = rig.getWorldBounds();
+      expect(Number.isFinite(bounds.min.y)).toBe(true);
+      expect(Number.isFinite(bounds.max.y)).toBe(true);
+      expect(bounds.min.y).toBeGreaterThan(-0.08);
+      expect(bounds.min.y).toBeLessThan(0.08);
+
+      // 切到 thinking 持续思考态
+      rig.stopClip?.();
+      rig.setBaseAnim('thinking');
+      for (let i = 0; i < 20; i++) {
+        rig.update(1 / 60);
+      }
+      expect(rig.getActiveClip?.()).toBe('thinking');
+
+      // 切回行走态，验证原生步进进度驱动混合不报错且双脚接地
+      rig.setBaseAnim('walk');
+      rig.setDesktopMotion?.({
+        progress: 10,
+        seatSupport: null,
+        airSpeed: 0,
+        impact: 0,
+        facing: 1,
+      });
+      rig.setDesktopMotion?.({
+        progress: 50,
+        seatSupport: null,
+        airSpeed: 0,
+        impact: 0,
+        facing: 1,
+      });
+      for (let i = 0; i < 20; i++) {
+        rig.update(1 / 60);
+      }
+      expect(rig.getActiveClip?.()).toBe('walk');
+
+      // 切换到 sit 物理阶段时应退出 VRMA 并平滑启用椅子遮罩物理坐姿
+      rig.setDesktopMotion?.({
+        progress: 50,
+        seatSupport: 'floor',
+        airSpeed: 0,
+        impact: 0,
+        facing: 1,
+      });
+      rig.setBaseAnim('sit');
+      for (let i = 0; i < 45; i++) {
+        rig.update(1 / 60);
+      }
+      expect(rig.root.getObjectByName('xiaohei-chair')!.visible).toBe(true);
+      expect(rig.getActiveClip?.()).toBeNull();
+
+      // 严格校验全程只操作 safe 的 blink/aa/a，绝未触碰空绑定表情预设
+      const writtenExprs = setValueSpy.mock.calls.map(([name]) => String(name).toLowerCase());
+      for (const expr of writtenExprs) {
+        expect(FORBIDDEN_VRM_EXPRESSION_NAMES.has(expr)).toBe(false);
+      }
+
+      rig.dispose();
+    }
+  });
+
+  it('smoothly damps limb transitions without sudden frame-to-frame jerks across pose and clip switches', async () => {
+    const vrmBuffer = createSyntheticVrm0Buffer();
+    const rig = await loadVrmRig(vrmBuffer, 'black');
+    const upperArm = rig.root.getObjectByName('leftUpperArm');
+    const upperLeg = rig.root.getObjectByName('leftUpperLeg');
+
+    rig.update(1 / 60);
+    const prevArmQ = upperArm?.quaternion.clone();
+
+    // 突变输入极限手势与姿态，单帧阻尼输出应循序渐进过渡而不产生瞬时极大阶跃跳变
+    rig.setBaseAnim('walk');
+    rig.applyPose({
+      head_yaw: 0,
+      head_pitch: 0,
+      head_roll: 0,
+      ears: 'neutral',
+      spine_arch: 0,
+      tail_speed: 1,
+      eye: 'normal',
+      left_arm: 'wave',
+      right_arm: 'salute',
+      body_yaw: 0,
+      body_lean: 0,
+      nod: 0,
+    });
+    rig.update(1 / 60);
+
+    if (upperArm && prevArmQ) {
+      const stepAngle = prevArmQ.angleTo(upperArm.quaternion);
+      expect(Number.isFinite(stepAngle)).toBe(true);
+      // 阻尼层限制单帧（16.6ms）内摆幅平稳收敛，杜绝全幅度硬切抽搐
+      expect(stepAngle).toBeGreaterThan(0);
+      expect(stepAngle).toBeLessThan(1.2);
+    }
+    if (upperLeg) {
+      expect(Number.isFinite(upperLeg.quaternion.x)).toBe(true);
+      expect(Number.isFinite(upperLeg.quaternion.w)).toBe(true);
+    }
+
+    rig.dispose();
   });
 });
 

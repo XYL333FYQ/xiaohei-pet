@@ -171,6 +171,8 @@ export class BoneController {
   };
 
   private targets = clampPoseInput();
+  private gazeYaw = 0;
+  private gazePitch = 0;
   private readonly numericKeys = Object.keys(POSE_LIMITS) as (keyof typeof POSE_LIMITS)[];
 
   constructor() {
@@ -181,16 +183,37 @@ export class BoneController {
     this.targets = clampPoseInput(pose);
   }
 
+  setGaze(headYaw: number, headPitch: number): void {
+    this.gazeYaw = Number.isFinite(headYaw) ? headYaw : 0;
+    this.gazePitch = Number.isFinite(headPitch) ? headPitch : 0;
+  }
+
+  clearGaze(): void {
+    this.gazeYaw = 0;
+    this.gazePitch = 0;
+  }
+
+  getCurrentEye(): EyeStyleType {
+    return this.targets.eye;
+  }
+
   reset(pose?: PetActionPayload['pose']): void {
     this.setTargetPose(pose);
+    this.clearGaze();
     for (const key of this.numericKeys) this.springs[key].reset(this.targets[key]);
   }
 
   update(dt: number, adapter: PetRigAdapter): void {
     const pose = { ...this.targets };
     for (const key of this.numericKeys) {
-      const value = this.springs[key].step(this.targets[key], dt);
-      pose[key] = clampFinite(value, POSE_LIMITS[key], this.targets[key]);
+      let desired = this.targets[key];
+      if (key === 'head_yaw') {
+        desired = clampFinite(desired + this.gazeYaw, POSE_LIMITS.head_yaw, desired);
+      } else if (key === 'head_pitch') {
+        desired = clampFinite(desired + this.gazePitch, POSE_LIMITS.head_pitch, desired);
+      }
+      const value = this.springs[key].step(desired, dt);
+      pose[key] = clampFinite(value, POSE_LIMITS[key], desired);
     }
     adapter.applyPose(pose);
   }

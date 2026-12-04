@@ -1,0 +1,197 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
+import { BoneController } from '../src/scene/boneController';
+import { FormCoordinator } from '../src/scene/formCoordinator';
+import { HeixiuEffect } from '../src/scene/heixiuEffect';
+import { PetFSM } from '../src/scene/petFSM';
+import { PetDirector } from '../src/scene/petDirector';
+
+const tauri = vi.hoisted(() => {
+  const listeners = new Map<string, (e: { payload: unknown }) => void>();
+  return {
+    listeners,
+    invoke: vi.fn(async (cmd: string) => {
+      if (cmd === 'cmd_presence_status') return { quiet: false };
+      if (cmd === 'cmd_desktop_scene') return { targets: [], x: 600, y: 800, phase: 'idle', support_id: 'floor-1' };
+      return '';
+    }),
+    listen: vi.fn(async (event: string, fn: (e: { payload: unknown }) => void) => {
+      listeners.set(event, fn);
+      return () => listeners.delete(event);
+    }),
+  };
+});
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: tauri.listen }));
+
+afterEach(() => {
+  tauri.listeners.clear();
+  vi.clearAllMocks();
+  document.body.innerHTML = '';
+});
+
+describe('PetDirector adaptive clickable bubble', () => {
+  it('adapts height without a 112px cap, truncates long text gracefully, reports hitbox, and opens chat on click', async () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const scene = new THREE.Scene();
+    const heixiu = new HeixiuEffect({ transitionDurationSec: 0 });
+    scene.add(heixiu.group);
+    const bones = new BoneController();
+    const model = new FormCoordinator({
+      scene,
+      heixiu,
+      fetchBuffer: async () => new ArrayBuffer(8),
+      loadAdapter: async () => ({
+        kind: 'humanoid',
+        root: new THREE.Group(),
+        update: vi.fn(),
+        setBaseAnim: vi.fn(),
+        applyPose: vi.fn(),
+        setGazeTarget: vi.fn(),
+        setSpeechActive: vi.fn(),
+        getWorldBounds: () => new THREE.Box3(),
+        dispose: vi.fn(),
+      }),
+    });
+    const pet = new PetFSM({ formCoordinator: model, boneController: bones, heixiu });
+    const onOpenChat = vi.fn().mockResolvedValue(undefined);
+    const onHitboxChange = vi.fn();
+
+    const director = new PetDirector({
+      root,
+      pet,
+      bones,
+      model,
+      heixiu,
+      isAvailable: () => true,
+      onOpenChat,
+      onHitboxChange,
+    });
+    await director.start();
+
+    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement | null;
+    expect(bubble).not.toBeNull();
+    expect(bubble!.style.maxHeight).toBe('');
+    expect(bubble!.style.display).toBe('none');
+    expect(director.bubbleHitbox()).toBeNull();
+
+    // 模拟气泡真实渲染尺寸
+    vi.spyOn(bubble!, 'getBoundingClientRect').mockImplementation(() => {
+      if (bubble!.style.display === 'none') {
+        return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return { x: 40, y: 12, width: 280, height: 136, top: 12, left: 40, right: 320, bottom: 148, toJSON: () => ({}) } as DOMRect;
+    });
+
+    // 触发超长回复气泡
+    const longReply = '这是一段超过九十六个字的完整回复内容，用来验证头顶气泡不会写死在112px高度并会在末尾优雅展示省略号以及引导用户点击打开聊天大窗查看完整历史消息。'.repeat(2);
+    tauri.listeners.get('evt_pet_welcome')?.({ payload: longReply });
+
+    expect(bubble!.style.display).toBe('flex');
+    expect(bubble!.textContent).toContain('…');
+    expect(bubble!.textContent).toContain('点击查看完整回复');
+    expect(onHitboxChange).toHaveBeenCalled();
+    expect(director.bubbleHitbox()).toEqual({
+      id: 'pet-bubble',
+      x: 40,
+      y: 12,
+      w: 280,
+      h: 136,
+    });
+
+    // pointerdown 不冒泡到舞台，click 触发打开聊天
+    const parentDown = vi.fn();
+    root.addEventListener('pointerdown', parentDown);
+    bubble!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(parentDown).not.toHaveBeenCalled();
+
+    bubble!.click();
+    expect(onOpenChat).toHaveBeenCalledOnce();
+
+    // 超过气泡显示时长后隐藏并刷新 hitbox
+    onHitboxChange.mockClear();
+    director.step(0.016, performance.now() + 10_000);
+    expect(bubble!.style.display).toBe('none');
+    expect(director.bubbleHitbox()).toBeNull();
+    expect(onHitboxChange).toHaveBeenCalledOnce();
+
+    director.dispose();
+    pet.dispose();
+    model.dispose();
+    heixiu.dispose();
+  });
+
+  it('positions the frosted office micro-bubble right above Xiaohei head with pointer and dodges speech bubbles', async () => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 440 });
+    const root = document.body.appendChild(document.createElement('div'));
+    const scene = new THREE.Scene();
+    const heixiu = new HeixiuEffect({ transitionDurationSec: 0 });
+    scene.add(heixiu.group);
+    const bones = new BoneController();
+    const model = new FormCoordinator({
+      scene,
+      heixiu,
+      fetchBuffer: async () => new ArrayBuffer(8),
+      loadAdapter: async () => ({
+        kind: 'humanoid',
+        root: new THREE.Group(),
+        update: vi.fn(),
+        setBaseAnim: vi.fn(),
+        applyPose: vi.fn(),
+        setGazeTarget: vi.fn(),
+        setSpeechActive: vi.fn(),
+        getWorldBounds: () => new THREE.Box3(),
+        dispose: vi.fn(),
+      }),
+    });
+    const pet = new PetFSM({ formCoordinator: model, boneController: bones, heixiu });
+
+    const director = new PetDirector({
+      root,
+      pet,
+      bones,
+      model,
+      heixiu,
+      isAvailable: () => true,
+    });
+    await director.start();
+
+    const buttons = root.querySelectorAll<HTMLButtonElement>('button');
+    const speechBubble = buttons[0];
+    const officeBadge = buttons[1];
+    expect(officeBadge.title).toContain('办公');
+
+    vi.spyOn(speechBubble, 'getBoundingClientRect').mockImplementation(() =>
+      speechBubble.style.display === 'none'
+        ? ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) } as DOMRect)
+        : ({ x: 40, y: 12, width: 280, height: 220, top: 12, left: 40, right: 320, bottom: 232, toJSON: () => ({}) } as DOMRect),
+    );
+    vi.spyOn(officeBadge, 'getBoundingClientRect').mockImplementation(() => ({
+      x: 100,
+      y: 200,
+      width: 140,
+      height: 28,
+      top: 200,
+      left: 100,
+      right: 240,
+      bottom: 228,
+      toJSON: () => ({}),
+    } as DOMRect));
+
+    tauri.listeners.get('evt_office_badge')?.({ payload: 'waiting' });
+    expect(officeBadge.style.display).toBe('inline-flex');
+    expect(officeBadge.textContent).toContain('办公待确认');
+    expect(officeBadge.style.bottom).toBe('212px');
+
+    // 当超高发言气泡占据顶部 12..232px 时，officeBadge 自动降位避让至发言气泡下方安全位置
+    tauri.listeners.get('evt_pet_welcome')?.({ payload: '这是一段很长的说话内容测试避让逻辑' });
+    expect(parseInt(officeBadge.style.bottom, 10)).toBeLessThan(212);
+
+    director.dispose();
+    pet.dispose();
+    model.dispose();
+    heixiu.dispose();
+    root.remove();
+  });
+});

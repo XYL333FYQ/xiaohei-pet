@@ -35,4 +35,24 @@ describe('humanoid choreography rig', () => {
     expect(sample('stumble', undefined, 0.22).height).toBeLessThan(-0.18);
     expect(sample('stumble', undefined, 0.8).height).toBeCloseTo(0);
   });
+
+  it('uses a calm suspended drag pose distinct from falling struggle', () => {
+    const idle = sample('idle').rotations;
+    const fall = sample('fall').rotations;
+    const drag = sample('drag');
+
+    expect(drag.height).toBeGreaterThan(0);
+    expect(drag.rotations.get('leftUpperArm')).not.toEqual(fall.get('leftUpperArm'));
+    expect(drag.rotations.get('leftUpperArm')).not.toEqual(idle.get('leftUpperArm'));
+    expect(drag.rotations.get('leftLowerLeg')?.[0]).toBeLessThan(-0.2);
+  });
+
+  it('uses an asymmetrical hand-on-chin fallback pose when thinking', () => {
+    const idle = sample('idle').rotations;
+    const thinking = sample('thinking').rotations;
+
+    expect(thinking.get('rightUpperArm')).not.toEqual(idle.get('rightUpperArm'));
+    expect(thinking.get('rightLowerArm')).not.toEqual(thinking.get('leftLowerArm'));
+    expect(thinking.get('head')).not.toEqual(idle.get('head'));
+  });
 });

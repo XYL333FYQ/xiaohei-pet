@@ -136,56 +136,48 @@ describe('computeTargetFps', () => {
 });
 
 describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
-  it('protects dragging state from autonomous patrol and AI action overrides', async () => {
-    const { fsm, adapters } = await createHarness('black');
+  it('protects thinking state from petting, keeps active states at 60 FPS, triggers sleepy eye on sleep, and aligns greet duration', async () => {
+    const { fsm, boneController, adapters } = await createHarness('black');
     const pet = adapters.get('black')!;
+    const initialPos = fsm.getPosition();
 
-    fsm.startDrag(640, 360);
-    expect(fsm.getState()).toBe('dragging');
-
-    // Simulate > 10s passing during drag; patrol must not take over
+    // 空闲超过 10s 应仅降帧至 24 FPS，不会自发位移
     for (let i = 0; i < 120; i++) {
       fsm.step(0.1);
     }
-    expect(fsm.getState()).toBe('dragging');
+    expect(fsm.getState()).toBe('idle');
+    expect(fsm.getTargetFps()).toBe(24);
+    expect(fsm.getPosition()).toEqual(initialPos);
 
-    // External AI action must not override active drag
-    fsm.applyAiAction({
-      speech: '让我看看',
-      base_anim: 'sit',
-      pose: { eye: 'star', head_yaw: 35, ears: 'alert' },
-    });
-    expect(fsm.getState()).toBe('dragging');
-    expect(pet.animHistory).not.toContain('sit');
+    // 思考中受保护：摸头不会打断 thinking，且不累计 idleSec 降帧
+    fsm.setThinkingActive(true);
+    expect(fsm.getTargetFps()).toBe(60);
+    fsm.onPetHead();
+    expect(fsm.getState()).toBe('idle');
+    for (let i = 0; i < 120; i++) {
+      fsm.step(0.1);
+    }
+    expect(fsm.getTargetFps()).toBe(60);
+    fsm.setThinkingActive(false);
 
-    // Horizontal drag produces finite opposite tilt and endDrag rebounds cleanly
-    fsm.dragMove(760, 280, 0.05);
-    expect(Number.isFinite(fsm.getDragTilt())).toBe(true);
-    expect(Math.abs(fsm.getDragTilt())).toBeGreaterThan(0);
+    // 进入 sleep 态应自动赋予 sleepy 眼型，醒来后恢复 normal
+    fsm.setManualBaseAnim('sleep');
+    expect(boneController.getCurrentEye()).toBe('sleepy');
+    fsm.setCursorPosition(300, 200);
+    expect(boneController.getCurrentEye()).toBe('sleepy');
+    fsm.setManualBaseAnim('idle');
+    expect(boneController.getCurrentEye()).toBe('normal');
 
-    fsm.endDrag();
-    expect(fsm.getState()).not.toBe('dragging');
+    // 单击挥手时长对齐 greet.vrma (3.93s)，不强制叠加 right_arm: 'wave'
+    fsm.onClick();
+    expect(fsm.getState()).toBe('greeting');
+    fsm.step(0.05);
+    expect(pet.lastPose()?.right_arm).toBe('relaxed');
+    for (let i = 0; i < 20; i++) fsm.step(0.1);
+    expect(fsm.getState()).toBe('greeting');
+    for (let i = 0; i < 25; i++) fsm.step(0.1);
+    expect(fsm.getState()).toBe('idle');
 
-    fsm.dispose();
-  });
-
-  it('preserves grab offset on startDrag without teleporting pet to pointer coordinates', async () => {
-    const { fsm } = await createHarness('black');
-    const initialPos = fsm.getPosition();
-
-    // Grabbing the head (120px above groundY and 20px left of center) must not teleport pet
-    const grabX = initialPos.x - 20;
-    const grabY = initialPos.y - 120;
-    fsm.startDrag(grabX, grabY);
-    expect(fsm.getPosition().x).toBeCloseTo(initialPos.x, 5);
-    expect(fsm.getPosition().y).toBeCloseTo(initialPos.y, 5);
-
-    // Moving pointer by (+60, -40) shifts pet by (+60, -40) relative to its initial anchor
-    fsm.dragMove(grabX + 60, grabY - 40, 0.05);
-    expect(fsm.getPosition().x).toBeCloseTo(initialPos.x + 60, 5);
-    expect(fsm.getPosition().y).toBeCloseTo(initialPos.y - 40, 5);
-
-    fsm.endDrag();
     fsm.dispose();
   });
 
@@ -212,13 +204,13 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     const { fsm, adapters } = await createHarness('black');
     const pet = adapters.get('black')!;
 
-    // 3 clicks should not yet trigger startled
+    // 3 次点击尚未触发惊吓
     fsm.onClick();
     fsm.onClick();
     fsm.onClick();
     expect(fsm.getState()).not.toBe('startled');
 
-    // 4th rapid click triggers startled reaction
+    // 第 4 次快速连点触发惊吓反馈
     fsm.onClick();
     expect(fsm.getState()).toBe('startled');
 
@@ -232,7 +224,7 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     expect(pose!.ears).toBe('airplane_angry');
     expect(pose!.spine_arch).toBeGreaterThan(0.2);
 
-    // Spaced-out clicks after recovery do not false-trigger startled
+    // 恢复后间隔较长的点击不会误触发惊吓
     for (let i = 0; i < 30; i++) {
       fsm.step(0.1);
     }
@@ -241,7 +233,7 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     for (let i = 0; i < 4; i++) {
       fsm.onClick();
       for (let t = 0; t < 15; t++) {
-        fsm.step(0.1); // 1.5s apart
+        fsm.step(0.1);
       }
     }
     expect(fsm.getState()).not.toBe('startled');
@@ -257,7 +249,6 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     const boneSpy = vi.spyOn(boneController, 'update');
     const heixiuSpy = vi.spyOn(heixiu, 'update');
 
-    // Idle accumulation transitions target FPS from 60 to 24 at 10s
     expect(fsm.getTargetFps()).toBe(60);
     for (let i = 0; i < 105; i++) {
       fsm.step(0.1);
@@ -265,7 +256,6 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     expect(fsm.getIdleSec()).toBeGreaterThanOrEqual(10);
     expect(fsm.getTargetFps()).toBe(24);
 
-    // Hiding sets target FPS to 0 and skips step updates while hidden
     fsm.setHidden(true);
     expect(fsm.getTargetFps()).toBe(0);
     expect(fsm.computeTargetFps(0, true)).toBe(0);
@@ -274,7 +264,6 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     fsm.step(2.0);
     expect(pet.updateDts.length).toBe(updatesBeforeHide);
 
-    // Resuming from hidden with rawDt = 2.0s clamps internal dt <= 0.1s everywhere
     boneSpy.mockClear();
     heixiuSpy.mockClear();
 
@@ -290,34 +279,7 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     fsm.dispose();
   });
 
-  it('aborts portal reposition midpoint teleport if user grabs humanoid during portal closing', async () => {
-    const humanHarness = await createHarness('black', 0.4);
-
-    humanHarness.fsm.startDrag(640, 620);
-    humanHarness.fsm.dragMove(10, 620, 0.05);
-    humanHarness.fsm.endDrag();
-
-    // Step 0.1s (before 0.2s midpoint), then user grabs humanoid again and drags to (520, 310)
-    humanHarness.fsm.step(0.1);
-    humanHarness.fsm.startDrag(10, 620);
-    humanHarness.fsm.dragMove(520, 310, 0.05);
-    const draggedPos = humanHarness.fsm.getPosition();
-
-    // Advance past 0.2s midpoint -> midpoint callback must NOT overwrite dragged coordinates
-    for (let i = 0; i < 6; i++) {
-      humanHarness.fsm.step(0.1);
-      await Promise.resolve();
-    }
-
-    expect(humanHarness.fsm.getState()).toBe('dragging');
-    expect(humanHarness.fsm.getPosition().x).toBeCloseTo(draggedPos.x, 5);
-    expect(humanHarness.fsm.getPosition().y).toBeCloseTo(draggedPos.y, 5);
-
-    humanHarness.fsm.endDrag();
-    humanHarness.fsm.dispose();
-  });
-
-  it('keeps PetFSM seated and pauses autonomous patrol when cornerMini is active', async () => {
+  it('keeps PetFSM seated when cornerMini is active and restores base pose on exit', async () => {
     const { fsm, adapters } = await createHarness('black');
     const pet = adapters.get('black')!;
 
@@ -326,7 +288,6 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     expect(fsm.getBaseAnim()).toBe('sit');
     expect(pet.lastAnim()).toBe('sit');
 
-    // Advance well past patrolIntervalSec (7.5s): must stay idle/sit in the corner, never patrol
     for (let i = 0; i < 120; i++) {
       fsm.step(0.1);
     }
@@ -335,7 +296,6 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     expect(fsm.getPosition().x).toBeCloseTo(1184, 5);
     expect(fsm.getPosition().y).toBeCloseTo(688, 5);
 
-    // Exiting cornerMini restores idle and allows normal patrol again
     fsm.setCornerMini(false);
     expect(fsm.getBaseAnim()).toBe('idle');
 
@@ -353,7 +313,6 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     fsm.syncMountedAdapter(humanoid.adapter);
     expect(humanoid.lastAnim()).toBe('sleep');
 
-
     await formCoordinator.setVariant('white');
     const humanoidWhite = adapters.get('white')!;
     fsm.syncMountedAdapter(humanoidWhite.adapter);
@@ -362,8 +321,34 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     fsm.dispose();
   });
 
-  it('captures pointer, expands drag hitbox on dragStarted, and cleans up dragging on pointercancel and window.blur', async () => {
-    const { fsm } = await createHarness('black');
+  it('supports hover head rubbing, drag anywhere on the body (>5px), and instant progressive playful left-clicks', async () => {
+    const onSound = vi.fn();
+    const scene = new THREE.Scene();
+    const heixiu = new HeixiuEffect({ transitionDurationSec: 0 });
+    scene.add(heixiu.group);
+    const spyAdapter = createSpyAdapter('black');
+    const playClip = vi.fn(() => true);
+    const stopClip = vi.fn();
+    spyAdapter.adapter.playClip = playClip;
+    spyAdapter.adapter.stopClip = stopClip;
+
+    const formCoordinator = new FormCoordinator({
+      scene,
+      heixiu,
+      fetchBuffer: async () => new ArrayBuffer(8),
+      loadAdapter: async () => spyAdapter.adapter,
+    });
+    await formCoordinator.setVariant('black');
+    const boneController = new BoneController();
+    const fsm = new PetFSM({
+      formCoordinator,
+      boneController,
+      heixiu,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      onSound,
+    });
+
     const canvas = document.createElement('canvas');
     const captured = new Set<number>();
     const setPointerCapture = vi.fn((id: number) => {
@@ -381,8 +366,9 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     document.body.appendChild(canvas);
 
     const petHitbox = { id: 'pet', x: 600, y: 500, w: 100, h: 150 };
-    const dragEvents: boolean[] = [];
+    const nativeDrags: Array<{ x: number; y: number }> = [];
     const clickSpy = vi.spyOn(fsm, 'onClick');
+    let mockNow = 1000;
 
     const controller = new PetPointerController({
       domElement: canvas,
@@ -394,15 +380,16 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
         x <= petHitbox.x + petHitbox.w &&
         y >= petHitbox.y &&
         y <= petHitbox.y + petHitbox.h,
-      onDragStateChange: (dragging) => {
-        dragEvents.push(dragging);
+      onNativeDrag: (x, y) => {
+        nativeDrags.push({ x, y });
       },
+      now: () => mockNow,
     });
 
     const emitPointer = (
       target: EventTarget,
       type: string,
-      opts: { pointerId?: number; clientX: number; clientY: number }
+      opts: { pointerId?: number; clientX: number; clientY: number; buttons?: number }
     ) => {
       const evt = new Event(type, { bubbles: true, cancelable: true }) as Event & {
         pointerId: number;
@@ -415,48 +402,129 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
       evt.clientX = opts.clientX;
       evt.clientY = opts.clientY;
       evt.button = 0;
-      evt.buttons = type === 'pointerup' ? 0 : 1;
+      evt.buttons = opts.buttons ?? (type === 'pointerup' ? 0 : 1);
       target.dispatchEvent(evt);
     };
 
+    // 1. 鼠标未按下时在头部区域来回擦动触发摸头反馈与轻音效
     const stroke = vi.spyOn(fsm, 'onPetHead');
-    for (const x of [640, 655, 638, 654]) emitPointer(window, 'pointermove', { clientX: x, clientY: 526 });
-    expect(stroke).not.toHaveBeenCalled();
-    emitPointer(canvas, 'pointerdown', { pointerId: 5, clientX: 640, clientY: 526 });
-    for (const x of [655, 638, 654]) emitPointer(window, 'pointermove', { pointerId: 5, clientX: x, clientY: 526 });
-    emitPointer(window, 'pointerup', { pointerId: 5, clientX: 654, clientY: 526 });
+    for (const x of [640, 658, 636, 656]) {
+      mockNow += 20;
+      emitPointer(window, 'pointermove', { clientX: x, clientY: 526, buttons: 0 });
+    }
     expect(stroke).toHaveBeenCalledOnce();
-    expect(dragEvents).toEqual([]);
+    expect(onSound).toHaveBeenCalledWith('pet');
+    expect(nativeDrags).toEqual([]);
 
-    // 1. pointerdown -> drag move > 4px -> pointercancel cleans up without triggering click
-    emitPointer(canvas, 'pointerdown', { pointerId: 7, clientX: 640, clientY: 580 });
-    expect(setPointerCapture).toHaveBeenCalledWith(7);
-    expect(dragEvents).toEqual([]);
+    // 2. 在头部及全身任意位置按下并移动 >5px 立刻触发原生拖拽且不误触摸头
+    stroke.mockClear();
+    emitPointer(canvas, 'pointerdown', { pointerId: 5, clientX: 640, clientY: 526 });
+    expect(setPointerCapture).toHaveBeenCalledWith(5);
+    emitPointer(window, 'pointermove', { pointerId: 5, clientX: 644, clientY: 528 });
+    expect(nativeDrags).toEqual([]);
+    emitPointer(window, 'pointermove', { pointerId: 5, clientX: 648, clientY: 526 });
+    expect(nativeDrags).toEqual([{ x: 640, y: 526 }]);
+    expect(releasePointerCapture).toHaveBeenCalledWith(5);
+    expect(stroke).not.toHaveBeenCalled();
 
-    emitPointer(window, 'pointermove', { pointerId: 7, clientX: 720, clientY: 420 });
-    expect(fsm.getState()).toBe('dragging');
-    expect(dragEvents).toEqual([true]);
+    // 3. 摸头恢复后，左键完全归还逗小黑玩：零延迟即时触发，按 1/2/3/4 连点呈现分级趣味互动
+    for (let i = 0; i < 20; i++) fsm.step(0.1);
+    expect(fsm.getState()).toBe('idle');
 
-    emitPointer(window, 'pointercancel', { pointerId: 7, clientX: 720, clientY: 420 });
-    expect(fsm.getState()).not.toBe('dragging');
-    expect(releasePointerCapture).toHaveBeenCalledWith(7);
-    expect(dragEvents).toEqual([true, false]);
+    const leftTap = (pointerId: number) => {
+      emitPointer(canvas, 'pointerdown', { pointerId, clientX: 640, clientY: 580 });
+      emitPointer(window, 'pointerup', { pointerId, clientX: 640, clientY: 580 });
+    };
+
+    // 第 1 次点击：立刻打招呼
+    mockNow += 2000;
+    leftTap(6);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(fsm.getState()).toBe('greeting');
+    expect(playClip).toHaveBeenCalledWith('greet', { loop: false });
+    expect(heixiu.getSignText()).toBe('你好呀');
+
+    // 第 2 次连击：进入 playful 鼓掌 + 星星眼
+    mockNow += 180;
+    leftTap(6);
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+    expect(fsm.getState()).toBe('playful');
+    expect(playClip).toHaveBeenCalledWith('clap', { loop: true });
+    expect(boneController.getCurrentEye()).toBe('star');
+    expect(heixiu.getSignText()).toBe('好开心！');
+
+    // 第 3 次连击：playful 开心小跳 + 眯眼笑
+    mockNow += 180;
+    leftTap(6);
+    expect(clickSpy).toHaveBeenCalledTimes(3);
+    expect(fsm.getState()).toBe('playful');
+    expect(playClip).toHaveBeenCalledWith('happy_jump', { loop: false });
+    expect(boneController.getCurrentEye()).toBe('happy_squint');
+    expect(heixiu.getSignText()).toBe('再来一次♪');
+
+    // 第 4 次狂戳：触发惊吓炸毛并中止趣味动作
+    mockNow += 180;
+    leftTap(6);
+    expect(clickSpy).toHaveBeenCalledTimes(4);
+    expect(fsm.getState()).toBe('startled');
+    expect(stopClip).toHaveBeenCalled();
+    expect(boneController.getCurrentEye()).toBe('shock');
+    expect(heixiu.getSignText()).toBe('吓了一跳！');
+
+    // 4. pointercancel 与 window.blur 清理捕获，不误触 onClick
+    clickSpy.mockClear();
+    emitPointer(canvas, 'pointerdown', { pointerId: 8, clientX: 640, clientY: 580 });
+    emitPointer(window, 'pointercancel', { pointerId: 8, clientX: 640, clientY: 580 });
+    expect(releasePointerCapture).toHaveBeenCalledWith(8);
     expect(clickSpy).not.toHaveBeenCalled();
 
-    // 2. pointerdown -> drag move > 4px -> window.blur cleans up without triggering click
     emitPointer(canvas, 'pointerdown', { pointerId: 9, clientX: 640, clientY: 580 });
-    emitPointer(window, 'pointermove', { pointerId: 9, clientX: 700, clientY: 460 });
-    expect(fsm.getState()).toBe('dragging');
-
     window.dispatchEvent(new Event('blur'));
-    expect(fsm.getState()).not.toBe('dragging');
     expect(releasePointerCapture).toHaveBeenCalledWith(9);
-    expect(dragEvents).toEqual([true, false, true, false]);
     expect(clickSpy).not.toHaveBeenCalled();
+
+    // 5. 双击宠物打开聊天窗口，若紧接着第 3 次连点则取消打开（不抢连击逗宠焦点）
+    vi.useFakeTimers();
+    const onDoubleClick = vi.fn();
+    let dblNow = 1000;
+    const dblController = new PetPointerController({
+      domElement: canvas,
+      petFSM: fsm,
+      headRubDetector: new HeadRubDetector(),
+      getPetHitbox: () => ({ id: 'pet', x: 560, y: 460, w: 160, h: 220 }),
+      isPointInPetHitbox: (x, y) => x >= 560 && x <= 720 && y >= 460 && y <= 680,
+      onPetDoubleClick: onDoubleClick,
+      doubleClickDelayMs: 260,
+      now: () => dblNow,
+    });
+    emitPointer(canvas, 'pointerdown', { pointerId: 10, clientX: 640, clientY: 580 });
+    emitPointer(window, 'pointerup', { pointerId: 10, clientX: 640, clientY: 580 });
+    dblNow += 150;
+    emitPointer(canvas, 'pointerdown', { pointerId: 10, clientX: 642, clientY: 580 });
+    emitPointer(window, 'pointerup', { pointerId: 10, clientX: 642, clientY: 580 });
+    vi.advanceTimersByTime(300);
+    expect(onDoubleClick).toHaveBeenCalledTimes(1);
+
+    // 三连击时应取消双击回调
+    dblNow += 1000;
+    emitPointer(canvas, 'pointerdown', { pointerId: 11, clientX: 640, clientY: 580 });
+    emitPointer(window, 'pointerup', { pointerId: 11, clientX: 640, clientY: 580 });
+    dblNow += 120;
+    emitPointer(canvas, 'pointerdown', { pointerId: 11, clientX: 640, clientY: 580 });
+    emitPointer(window, 'pointerup', { pointerId: 11, clientX: 640, clientY: 580 });
+    dblNow += 120;
+    emitPointer(canvas, 'pointerdown', { pointerId: 11, clientX: 640, clientY: 580 });
+    emitPointer(window, 'pointerup', { pointerId: 11, clientX: 640, clientY: 580 });
+    vi.advanceTimersByTime(300);
+    expect(onDoubleClick).toHaveBeenCalledTimes(1);
+    dblController.dispose();
+    vi.useRealTimers();
 
     controller.dispose();
     canvas.remove();
     fsm.dispose();
+    formCoordinator.dispose();
+    heixiu.dispose();
   });
 });
 
@@ -482,13 +550,11 @@ describe('projectScreenHitbox', () => {
     expect(rect.x + rect.w).toBeLessThan(1280);
     expect(rect.y + rect.h).toBeLessThan(720);
 
-    // Centered mesh projects symmetrically around viewport center
     const centerX = rect.x + rect.w * 0.5;
     const centerY = rect.y + rect.h * 0.5;
     expect(centerX).toBeCloseTo(640, 0);
     expect(centerY).toBeCloseTo(360, 0);
 
-    // Closer camera yields a larger hitbox
     camera.position.set(0, 0.5, 2.5);
     camera.updateMatrixWorld();
     const closerRect = projectScreenHitbox(mesh, camera, 1280, 720);
@@ -496,7 +562,6 @@ describe('projectScreenHitbox', () => {
     expect(closerRect.w).toBeGreaterThan(rect.w * 1.5);
     expect(closerRect.h).toBeGreaterThan(rect.h * 1.5);
 
-    // Empty Object3D returns zero-sized rect
     const empty = new THREE.Group();
     expect(projectScreenHitbox(empty, camera, 1280, 720, 'empty')).toEqual({
       id: 'empty',
@@ -518,7 +583,6 @@ describe('unprojectNdcToZ0, HeadRubDetector, and pointer interactions', () => {
     camera.lookAt(0, 0.22, 0);
     camera.updateMatrixWorld();
 
-    // groundRatioY = 0.86 corresponds to ndcY = -(0.86 * 2 - 1) = -0.72
     const worldPos = unprojectNdcToZ0(0.25, -0.72, camera);
     expect(worldPos.z).toBeCloseTo(0, 6);
 
@@ -526,7 +590,6 @@ describe('unprojectNdcToZ0, HeadRubDetector, and pointer interactions', () => {
     expect(reprojected.x).toBeCloseTo(0.25, 4);
     expect(reprojected.y).toBeCloseTo(-0.72, 4);
 
-    // A 0.45m tall grounded pet placed at unprojected ground position stays inside [0, 720]
     const catBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.4, 0.45, 0.4),
       new THREE.MeshBasicMaterial()
@@ -546,23 +609,17 @@ describe('unprojectNdcToZ0, HeadRubDetector, and pointer interactions', () => {
     const detector = new HeadRubDetector();
     const box = { id: 'pet', x: 500, y: 400, w: 200, h: 200 };
 
-    // Smooth slow 4px steps left (4+4+4 = 12px, 0 reversals) -> false
     expect(detector.update(596, 430, -4, box, 100)).toBe(false);
     expect(detector.update(592, 430, -4, box, 116)).toBe(false);
     expect(detector.update(588, 430, -4, box, 132)).toBe(false);
 
-    // Reverse smoothly right (4+4+4 = 12px, 1 reversal, total 24px) -> still < 2 reversals -> false
     expect(detector.update(592, 430, 4, box, 148)).toBe(false);
     expect(detector.update(596, 430, 4, box, 164)).toBe(false);
     expect(detector.update(600, 430, 4, box, 180)).toBe(false);
 
-    // Second reversal back left -> triggers petting!
     expect(detector.update(596, 430, -4, box, 196)).toBe(true);
 
-    // Leaving head zone resets state
     expect(detector.update(450, 430, -10, box, 212)).toBe(false);
     expect(detector.update(590, 430, 4, box, 600)).toBe(false);
   });
-
-
 });

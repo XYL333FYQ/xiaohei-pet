@@ -1,0 +1,305 @@
+import React from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HistoryDrawer, SettingsSheet, WatchSheet } from '../src/ui/ChatPanels';
+import { TTS_STORAGE_KEY } from '../src/scene/tts';
+
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  emit: vi.fn().mockResolvedValue(undefined),
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }));
+vi.mock('@tauri-apps/api/event', () => ({ emit: tauri.emit, listen: tauri.listen }));
+
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+function mount(element: React.ReactElement): HTMLDivElement {
+  container = document.body.appendChild(document.createElement('div'));
+  root = createRoot(container);
+  React.act(() => {
+    root!.render(element);
+  });
+  return container;
+}
+
+function setInputValue(el: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+const storage = new Map<string, string>();
+
+beforeEach(() => {
+  storage.clear();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+  });
+  vi.stubGlobal('SpeechSynthesisUtterance', class {});
+  Object.defineProperty(window, 'speechSynthesis', {
+    configurable: true,
+    value: {
+      getVoices: () => [],
+      speak: vi.fn(),
+      cancel: vi.fn(),
+    },
+  });
+});
+
+afterEach(() => {
+  if (root) {
+    React.act(() => {
+      root!.unmount();
+    });
+    root = null;
+  }
+  container?.remove();
+  container = null;
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  delete (window as unknown as Record<string, unknown>).speechSynthesis;
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  document.body.innerHTML = '';
+});
+
+describe('ChatPanels modules', () => {
+  it('HistoryDrawer handles search, inline rename, and two-step delete', async () => {
+    const onSearch = vi.fn();
+    const onRename = vi.fn().mockResolvedValue(undefined);
+    const onDelete = vi.fn().mockResolvedValue(undefined);
+
+    const host = mount(
+      React.createElement(HistoryDrawer, {
+        open: true,
+        activeId: 1,
+        conversations: [
+          { id: 1, title: '早安聊天' },
+          { id: 2, title: '临时测试' },
+        ],
+        onClose: vi.fn(),
+        onNew: vi.fn(),
+        onSelect: vi.fn(),
+        onSearch,
+        onRename,
+        onDelete,
+      }),
+    );
+
+    const search = host.querySelector<HTMLInputElement>('input[data-ui="history-search"]')!;
+    React.act(() => {
+      setInputValue(search, '早安');
+    });
+    expect(onSearch).toHaveBeenCalledWith('早安');
+
+    const renameBtn = host.querySelector<HTMLButtonElement>('[data-action="rename-conv-1"]')!;
+    React.act(() => {
+      renameBtn.click();
+    });
+    const titleInput = host.querySelector<HTMLInputElement>('input[aria-label="新对话标题"]')!;
+    React.act(() => {
+      setInputValue(titleInput, '重构复盘');
+      titleInput.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => expect(onRename).toHaveBeenCalledWith(1, '重构复盘'));
+
+    const delBtn = host.querySelector<HTMLButtonElement>('[data-action="delete-conv-2"]')!;
+    React.act(() => {
+      delBtn.click();
+    });
+    expect(onDelete).not.toHaveBeenCalled();
+
+    const confirmBtn = host.querySelector<HTMLButtonElement>('[data-action="confirm-delete-conv-2"]')!;
+    React.act(() => {
+      confirmBtn.click();
+    });
+    await vi.waitFor(() => expect(onDelete).toHaveBeenCalledWith(2));
+  });
+
+  it('WatchSheet passes latest watch comment to chat via onContinueInChat', () => {
+    tauri.invoke.mockResolvedValue([]);
+    const onClose = vi.fn();
+    const onContinueInChat = vi.fn();
+
+    const host = mount(
+      React.createElement(WatchSheet, {
+        open: true,
+        presence: {
+          focus: 'auto',
+          quiet: false,
+          watch: 'active',
+          scope: 'window',
+          target: 'VS Code',
+          reason: 'watching',
+          epoch: 1,
+          comment: '这段测试写得很规整。',
+        },
+        onClose,
+        onPresenceUpdate: vi.fn(),
+        onContinueInChat,
+      }),
+    );
+
+    const continueBtn = host.querySelector<HTMLButtonElement>('[data-action="watch-continue-chat"]')!;
+    expect(continueBtn).not.toBeNull();
+    React.act(() => {
+      continueBtn.click();
+    });
+
+    expect(onContinueInChat).toHaveBeenCalledTimes(1);
+    expect(onContinueInChat.mock.calls[0][0]).toContain('VS Code');
+    expect(onContinueInChat.mock.calls[0][0]).toContain('这段测试写得很规整。');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('SettingsSheet renders default-off TTS toggle and emits preview event for custom animation', async () => {
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_get_autostart') return false;
+      if (cmd === 'cmd_presence_status') return { quiet: false, watch: 'off', focus: 'auto' };
+      if (cmd === 'cmd_list_custom_animations') {
+        return [
+          {
+            id: 'happy_hop',
+            label: '开心跳',
+            description: '轻快原地小跳',
+            loop_clip: false,
+            file_name: 'happy_hop.vrma',
+            file_size: 2048,
+          },
+        ];
+      }
+      if (cmd === 'cmd_get_settings') {
+        return { humanoid_variant: 'black', fullscreen_mode: 'hide', pet_scale: 1 };
+      }
+      return [];
+    });
+
+    const host = mount(
+      React.createElement(SettingsSheet, {
+        open: true,
+        activeTab: 'general',
+        onTabChange: vi.fn(),
+        cloud: { chat_configured: false, model: 'deepseek-flash', base_url: 'https://api.deepseek.com' },
+        onCloudChange: vi.fn(),
+        presence: {
+          quiet: false,
+          watch: 'off',
+          focus: 'auto',
+          scope: 'window',
+          target: '',
+          reason: '',
+          epoch: 1,
+        },
+        onPresenceUpdate: vi.fn(),
+        shortcuts: {},
+        onShortcutsUpdate: vi.fn(),
+        memoryRefreshToken: 0,
+        onClose: vi.fn(),
+        onOpenOnboarding: vi.fn(),
+      }),
+    );
+
+    const ttsToggle = host.querySelector<HTMLInputElement>('input[data-field="tts-enabled"]')!;
+    expect(ttsToggle).not.toBeNull();
+    expect(ttsToggle.disabled).toBe(false);
+    expect(ttsToggle.checked).toBe(false);
+
+    React.act(() => {
+      ttsToggle.click();
+    });
+    expect(storage.get(TTS_STORAGE_KEY)).toBe('true');
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-action="preview-anim-happy_hop"]')).not.toBeNull();
+    });
+
+    const previewBtn = host.querySelector<HTMLButtonElement>('[data-action="preview-anim-happy_hop"]')!;
+    React.act(() => {
+      previewBtn.click();
+    });
+    expect(tauri.emit).toHaveBeenCalledWith('evt_preview_animation', { clipId: 'happy_hop' });
+  });
+
+  it('SettingsSheet supports behavior presets and fine-grained desktop freedom controls', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    tauri.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'cmd_get_autostart') return false;
+      if (cmd === 'cmd_presence_status') return { quiet: false, watch: 'off', focus: 'auto' };
+      if (cmd === 'cmd_list_custom_animations') return [];
+      if (cmd === 'cmd_get_settings') {
+        return {
+          humanoid_variant: 'black',
+          fullscreen_mode: 'hide',
+          pet_scale: 1,
+          roam_range: 'normal',
+          roam_frequency: 'medium',
+          window_interaction: true,
+        };
+      }
+      if (cmd === 'cmd_save_settings') {
+        return {
+          humanoid_variant: 'black',
+          fullscreen_mode: 'hide',
+          pet_scale: 1,
+          ...(args?.settings as Record<string, unknown>),
+        };
+      }
+      return [];
+    });
+
+    const host = mount(
+      React.createElement(SettingsSheet, {
+        open: true,
+        activeTab: 'general',
+        onTabChange: vi.fn(),
+        cloud: { chat_configured: false, model: 'deepseek-flash', base_url: 'https://api.deepseek.com' },
+        onCloudChange: vi.fn(),
+        presence: {
+          quiet: false,
+          watch: 'off',
+          focus: 'auto',
+          scope: 'window',
+          target: '',
+          reason: '',
+          epoch: 1,
+        },
+        onPresenceUpdate: vi.fn(),
+        shortcuts: {},
+        onShortcutsUpdate: vi.fn(),
+        memoryRefreshToken: 0,
+        onClose: vi.fn(),
+        onOpenOnboarding: vi.fn(),
+      }),
+    );
+
+    const freedomSection = host.querySelector('[data-section="behavior-freedom"]')!;
+    expect(freedomSection).not.toBeNull();
+
+    // 点击“活泼探索”预设
+    const livelyBtn = host.querySelector<HTMLButtonElement>('[data-preset="lively"]')!;
+    await React.act(async () => {
+      livelyBtn.click();
+      await Promise.resolve();
+    });
+    expect(tauri.invoke).toHaveBeenCalledWith('cmd_save_settings', {
+      settings: { roam_range: 'wide', roam_frequency: 'high', window_interaction: true },
+    });
+
+    // 关闭“爬上/跳上桌面窗口”开关，状态应切换为自定义
+    const winSwitch = host.querySelector<HTMLInputElement>('input[data-field="window-interaction"]')!;
+    await React.act(async () => {
+      winSwitch.click();
+      await Promise.resolve();
+    });
+    expect(tauri.invoke).toHaveBeenCalledWith('cmd_save_settings', {
+      settings: { window_interaction: false },
+    });
+    await vi.waitFor(() => {
+      expect(freedomSection.textContent).toContain('自定义');
+    });
+  });
+});

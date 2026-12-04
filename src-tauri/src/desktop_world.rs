@@ -1,5 +1,74 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoamRange {
+    Compact,
+    #[default]
+    Normal,
+    Wide,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoamFrequency {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PatrolConfig {
+    pub roam_range: RoamRange,
+    pub roam_frequency: RoamFrequency,
+    pub window_interaction: bool,
+}
+
+impl Default for PatrolConfig {
+    fn default() -> Self {
+        Self {
+            roam_range: RoamRange::Normal,
+            roam_frequency: RoamFrequency::Medium,
+            window_interaction: true,
+        }
+    }
+}
+
+impl PatrolConfig {
+    pub fn visit_interval_bounds(self) -> (f64, f64) {
+        match self.roam_frequency {
+            RoamFrequency::Low => (50.0, 90.0),
+            RoamFrequency::Medium => (20.0, 45.0),
+            RoamFrequency::High => (9.0, 22.0),
+        }
+    }
+
+    fn walk_distance_bounds(self) -> (f64, f64) {
+        match self.roam_range {
+            RoamRange::Compact => (60.0, 220.0),
+            RoamRange::Normal => (130.0, 560.0),
+            RoamRange::Wide => (240.0, 1150.0),
+        }
+    }
+
+    fn climb_limits(self) -> (f64, f64) {
+        match self.roam_range {
+            RoamRange::Compact => (520.0, 320.0),
+            RoamRange::Normal => (760.0, 520.0),
+            RoamRange::Wide => (780.0, 540.0),
+        }
+    }
+
+    fn jump_reach_limit(self) -> f64 {
+        match self.roam_range {
+            RoamRange::Compact => 250.0,
+            RoamRange::Normal => 410.0,
+            RoamRange::Wide => 420.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceKind {
@@ -157,7 +226,9 @@ pub struct World {
     pub y: f64,
     pub phase: Phase,
     facing: i8,
+    vx: f64,
     vy: f64,
+    fall_start_y: f64,
     impact: u8,
     visual_scale: f64,
     seat_support: Option<SurfaceKind>,
@@ -171,17 +242,27 @@ pub struct World {
     next_visit: f64,
     look_then_sit: bool,
     gait_distance: f64,
+    patrol_config: PatrolConfig,
 }
 
 impl World {
     pub fn new(x: f64, floor: &Surface) -> Self {
         let x = floor.closest(x).unwrap_or(x);
+        let time_entropy = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0u32, |d| {
+                (d.subsec_nanos() ^ (d.as_secs() as u32)).wrapping_mul(2_654_435_761)
+            });
+        let patrol_config = PatrolConfig::default();
+        let (min_visit, _) = patrol_config.visit_interval_bounds();
         Self {
             x,
             y: f64::from(floor.y),
             phase: Phase::Idle,
             facing: 1,
+            vx: 0.0,
             vy: 0.0,
+            fall_start_y: f64::from(floor.y),
             impact: 0,
             visual_scale: 1.0,
             seat_support: Some(SurfaceKind::Floor),
@@ -195,10 +276,21 @@ impl World {
             }),
             result: None,
             serial: 0,
-            seed: 17 ^ x.to_bits() as u32 ^ x.abs() as u32,
-            next_visit: 8.5,
+            seed: (17 ^ x.to_bits() as u32 ^ x.abs() as u32 ^ time_entropy).max(1),
+            next_visit: min_visit + 2.0,
             look_then_sit: false,
             gait_distance: 0.0,
+            patrol_config,
+        }
+    }
+
+    pub fn set_patrol_config(&mut self, config: PatrolConfig) {
+        self.patrol_config = config;
+        let (min_v, max_v) = config.visit_interval_bounds();
+        if self.next_visit > max_v {
+            self.next_visit = max_v;
+        } else if self.next_visit < min_v {
+            self.next_visit = min_v;
         }
     }
 
@@ -304,7 +396,7 @@ impl World {
             {
                 (0.58 + rise / (850.0 * scale) + distance / (1050.0 * scale)).clamp(0.65, 1.8)
             }
-            Action::Portal => 0.48,
+            Action::Portal => 0.44,
             _ => return Err("这个动作够不到目标"),
         };
         if matches!(action, Action::Walk)
@@ -338,14 +430,24 @@ impl World {
             Action::Walk => Phase::Walk,
             Action::Jump => {
                 self.support = None;
-                self.vy = -(2.0 * 1900.0 * scale * (rise.max(0.0) + 135.0 * scale)).sqrt();
+                let g = 1900.0 * scale;
+                let vy0 = -(2.0 * g * (rise.max(0.0) + 135.0 * scale)).sqrt();
+                self.vy = vy0;
+                let flight_time =
+                    ((-vy0 + (vy0 * vy0 - 2.0 * g * rise).max(0.0).sqrt()) / g).max(0.16);
+                self.vx = (dx / flight_time).clamp(-680.0 * scale, 680.0 * scale);
+                self.fall_start_y = self.y;
                 Phase::Jump
             }
             Action::Climb => {
                 self.support = None;
+                self.vx = 0.0;
                 Phase::Climb
             }
-            Action::Portal => Phase::Portal,
+            Action::Portal => {
+                self.vx = 0.0;
+                Phase::Portal
+            }
         };
         Ok(self.serial)
     }
@@ -353,7 +455,9 @@ impl World {
     pub fn drag_to(&mut self, x: f64, y: f64) {
         self.finish(Outcome::Cancelled);
         self.support = None;
+        self.vx = 0.0;
         self.vy = 0.0;
+        self.fall_start_y = y;
         self.x = x;
         self.y = y;
         self.phase = Phase::Drag;
@@ -361,6 +465,8 @@ impl World {
 
     pub fn release(&mut self) {
         if self.phase == Phase::Drag {
+            self.vx = 0.0;
+            self.fall_start_y = self.y;
             self.phase = Phase::Fall;
         }
     }
@@ -375,7 +481,9 @@ impl World {
             id: surface.id.clone(),
             left: surface.origin_left,
         });
+        self.vx = 0.0;
         self.vy = 0.0;
+        self.fall_start_y = f64::from(surface.y);
         self.impact = impact;
         self.phase = if impact > 0 {
             Phase::Stumble
@@ -423,6 +531,8 @@ impl World {
                 support.left = surface.origin_left;
             } else {
                 self.support = None;
+                self.vx = 0.0;
+                self.fall_start_y = self.y;
                 self.finish(Outcome::TargetLost);
                 self.phase = Phase::Fall;
             }
@@ -478,8 +588,17 @@ impl World {
                         self.land(target, 0);
                         self.finish(Outcome::Arrived);
                     }
+                    Action::Portal if route.elapsed >= route.duration * 0.5 => {
+                        self.x = aim_x;
+                        self.y = f64::from(target.y);
+                    }
                     Action::Jump => {
-                        self.x += dx.clamp(-540.0 * scale * dt, 540.0 * scale * dt);
+                        let step_x = self.vx * dt;
+                        if (aim_x - self.x).abs() <= step_x.abs() && self.vy > 0.0 {
+                            self.x = aim_x;
+                        } else {
+                            self.x += step_x;
+                        }
                         if route.elapsed >= route.duration {
                             self.finish(Outcome::Blocked);
                             self.phase = Phase::Fall;
@@ -492,12 +611,14 @@ impl World {
                 self.phase = if self.support.is_some() {
                     Phase::Idle
                 } else {
+                    self.fall_start_y = self.y;
                     Phase::Fall
                 };
             }
         }
 
         if matches!(self.phase, Phase::Jump | Phase::Fall) {
+            self.fall_start_y = self.fall_start_y.min(self.y);
             self.vy += 1900.0 * scale * dt;
             let next_y = self.y + self.vy * dt;
             if let Some(index) = self.find_landing(surfaces, next_y) {
@@ -506,7 +627,12 @@ impl World {
                     .route
                     .as_ref()
                     .is_some_and(|route| route.target_id == surface.id);
-                let impact = (self.vy / (19.0 * scale)).clamp(12.0, 100.0) as u8;
+                let drop_dist = (f64::from(surface.y) - self.fall_start_y).max(0.0);
+                let impact = if drop_dist < 60.0 * scale {
+                    0
+                } else {
+                    (self.vy / (19.0 * scale)).clamp(12.0, 100.0) as u8
+                };
                 self.land(surface, impact);
                 self.finish(if ok {
                     Outcome::Arrived
@@ -610,17 +736,23 @@ impl World {
             return;
         }
         self.idle = 0.0;
-        self.next_visit = 4.0 + self.random() * 9.0;
+        let (min_visit, max_visit) = self.patrol_config.visit_interval_bounds();
+        self.next_visit = min_visit + self.random() * (max_visit - min_visit);
         let Some(support) = surfaces.iter().find(|s| self.support_id() == Some(&s.id)) else {
             return;
         };
         let choice = self.random();
         self.look_then_sit = choice > 0.23;
         let mut candidates = Vec::new();
+        let (climb_rise_max, climb_reach_max) = self.patrol_config.climb_limits();
+        let jump_reach_max = self.patrol_config.jump_reach_limit();
         for target in surfaces
             .iter()
             .filter(|s| s.id != support.id && s.kind != SurfaceKind::Icon)
         {
+            if !self.patrol_config.window_interaction {
+                continue;
+            }
             let rise = (self.y - f64::from(target.y)) / scale;
             let aim = if rise < -30.0 && support.kind == SurfaceKind::Window {
                 [support.left - 58, support.right + 58]
@@ -635,14 +767,20 @@ impl World {
                 continue;
             };
             let reach = (x - self.x).abs() / scale;
-            let action = if rise > 55.0 && rise < 720.0 && reach < 400.0 {
+            let action = if rise > 55.0 && rise < climb_rise_max && reach < climb_reach_max {
                 Action::Climb
-            } else if rise < -30.0 && reach < 320.0 {
+            } else if rise < -30.0 && reach < jump_reach_max {
                 Action::Jump
+            } else if self.patrol_config.roam_range == RoamRange::Wide
+                && target.kind == SurfaceKind::Window
+                && reach <= 1500.0
+            {
+                // 全屏漫游模式下，够不着的高窗或远窗允许黑咻空间传送过去落脚
+                Action::Portal
             } else {
                 continue;
             };
-            let x = if matches!(action, Action::Climb) {
+            let x = if matches!(action, Action::Climb | Action::Portal) {
                 // Leave room on both sides of the hips when a climb leads to a rest.
                 let margin = 28.0 * scale;
                 target
@@ -660,12 +798,22 @@ impl World {
             };
             candidates.push((action, target, x));
         }
-        let planned = if choice > 0.40 && !candidates.is_empty() {
+        let window_bias = if self.patrol_config.window_interaction {
+            match self.patrol_config.roam_range {
+                RoamRange::Wide => 0.28,
+                RoamRange::Normal => 0.40,
+                RoamRange::Compact => 0.55,
+            }
+        } else {
+            1.1
+        };
+        let planned = if choice > window_bias && !candidates.is_empty() {
             let idx = (self.random() * candidates.len() as f64) as usize;
             candidates.get(idx.min(candidates.len() - 1)).copied()
         } else if choice > 0.12 {
+            let (walk_min, walk_max) = self.patrol_config.walk_distance_bounds();
             let direction = if self.random() > 0.5 { 1.0 } else { -1.0 };
-            let distance = (65.0 + self.random() * 250.0) * scale;
+            let distance = (walk_min + self.random() * (walk_max - walk_min)) * scale;
             let x = support
                 .closest(self.x + direction * distance)
                 .unwrap_or(self.x);
@@ -816,5 +964,116 @@ mod tests {
         let result = world.event().result.unwrap();
         assert_eq!(result.id, id);
         assert!(result.ok);
+    }
+
+    #[test]
+    fn ambient_patrol_respects_frequency_range_and_window_interaction() {
+        let floor = floor();
+        let surfaces = [floor.clone()];
+        let mut world = World::new(700.0, &floor);
+        assert!((world.next_visit - 22.0).abs() < 1e-9);
+
+        // 默认中频（20~45 秒）：前 20 秒内不应触发自主巡逻
+        for _ in 0..(20 * 60) {
+            world.step(&surfaces, 1.0 / 60.0, 1.0);
+            world.patrol(&surfaces, 1.0 / 60.0, 1.0);
+        }
+        assert_eq!(world.phase, Phase::Idle);
+        assert!(world.route.is_none());
+
+        // 跨越 22 秒阈值后的半秒内应触发一次巡逻或观察（不会提前走完 1.25s 回 Idle），且下次间隔落在 [20, 45] 秒
+        for _ in 0..(2 * 60 + 30) {
+            world.step(&surfaces, 1.0 / 60.0, 1.0);
+            world.patrol(&surfaces, 1.0 / 60.0, 1.0);
+        }
+        assert_ne!(world.phase, Phase::Idle);
+        assert!((20.0..=45.0).contains(&world.next_visit));
+
+        // 切换为高频（9~22 秒）与低频（50~90 秒）均严格落在区间内
+        for (freq, lo, hi) in [
+            (RoamFrequency::High, 9.0, 22.0),
+            (RoamFrequency::Medium, 20.0, 45.0),
+            (RoamFrequency::Low, 50.0, 90.0),
+        ] {
+            world.set_patrol_config(PatrolConfig {
+                roam_range: RoamRange::Wide,
+                roam_frequency: freq,
+                window_interaction: true,
+            });
+            for _ in 0..25 {
+                world.route = None;
+                world.phase = Phase::Idle;
+                world.idle = world.next_visit;
+                world.patrol(&surfaces, 0.016, 1.0);
+                assert!((lo..=hi).contains(&world.next_visit));
+            }
+        }
+
+        // 关闭窗口互动时，即使存在可攀爬窗口，小黑也不会主动上窗
+        let with_window = [floor.clone(), ledge(620, 520)];
+        world.set_patrol_config(PatrolConfig {
+            roam_range: RoamRange::Wide,
+            roam_frequency: RoamFrequency::High,
+            window_interaction: false,
+        });
+        for _ in 0..40 {
+            world.route = None;
+            world.phase = Phase::Idle;
+            world.idle = world.next_visit;
+            world.patrol(&with_window, 0.016, 1.0);
+            assert!(
+                !matches!(world.phase, Phase::Climb | Phase::Jump | Phase::Portal),
+                "关闭窗口互动后不应主动跳爬或传送至窗口"
+            );
+        }
+    }
+
+    #[test]
+    fn short_drop_below_60px_lands_without_stumble_or_impact() {
+        let mut world = World::new(400.0, &floor());
+        let surfaces = [floor()];
+        // floor y=900，从 855.0（仅 45px 高度）松手下落
+        world.drag_to(400.0, 855.0);
+        world.release();
+        advance(&mut world, &surfaces, 30);
+
+        assert_eq!(world.y, 900.0);
+        assert_eq!(world.event().impact, 0);
+        assert_ne!(world.phase, Phase::Stumble);
+    }
+
+    #[test]
+    fn portal_duration_matches_044s_and_shifts_position_at_midpoint() {
+        let floor = floor();
+        let target = ledge(600, 460);
+        let surfaces = [floor.clone(), target.clone()];
+        let mut world = World::new(200.0, &floor);
+
+        let id = world.action(Action::Portal, &target, Some(720.0), 1.0).unwrap();
+        assert_eq!(world.phase, Phase::Portal);
+
+        // step() 内部每帧钳位 dt <= 0.05s，分步推进 0.20s（< 0.22s 中点）：仍在起点附近
+        for _ in 0..5 {
+            world.step(&surfaces, 0.04, 1.0);
+        }
+        assert_eq!(world.phase, Phase::Portal);
+        assert!((world.x - 200.0).abs() < 1e-6);
+        assert!((world.y - 900.0).abs() < 1e-6);
+
+        // 累计 0.24s >= 0.22s 中点：坐标瞬移至目标表面且仍处于 Portal 收尾期
+        world.step(&surfaces, 0.04, 1.0);
+        assert_eq!(world.phase, Phase::Portal);
+        assert!((world.x - 720.0).abs() < 1e-6);
+        assert!((world.y - 460.0).abs() < 1e-6);
+
+        // 继续推进 6 * 0.04s（累计 0.48s >= 0.44s）：Portal 结束，报告 Arrived
+        for _ in 0..6 {
+            world.step(&surfaces, 0.04, 1.0);
+        }
+        assert_ne!(world.phase, Phase::Portal);
+        let result = world.event().result.expect("应产出 Portal 到达结果");
+        assert_eq!(result.id, id);
+        assert!(result.ok);
+        assert_eq!(result.outcome, Outcome::Arrived);
     }
 }

@@ -6,12 +6,13 @@ import type {
   PetHeixiuInput,
   PetPoseInput,
 } from '../types/protocol';
+import { isKnownVrmaClipId } from './animationRegistry';
 import { clampPoseInput } from './boneController';
 
 const MAX_STEPS = 12;
 const MAX_PLAN_DURATION = 35;
 const MAX_SPEECH_CHARS = 320;
-const ANIMATIONS = new Set<BaseAnimType>(['idle', 'walk', 'sit', 'sleep', 'stretch', 'stumble']);
+const ANIMATIONS = new Set<BaseAnimType>(['idle', 'walk', 'sit', 'sleep', 'stretch', 'thinking', 'stumble']);
 const GESTURES = new Set<ArmGesture>(['relaxed', 'wave', 'reach', 'hand_on_hip', 'salute']);
 const MOVEMENTS = new Set<DesktopMovement>(['walk', 'jump', 'climb', 'portal', 'look']);
 const TARGET_ID = /^[A-Za-z0-9_.:-]{1,96}$/;
@@ -24,6 +25,7 @@ type MotionStep = { seconds: number } & (
   | { kind: 'wait' }
   | { kind: 'pose'; pose: PetPoseInput }
   | { kind: 'play'; anim: BaseAnimType }
+  | { kind: 'clip'; clip: string; loop?: boolean }
   | { kind: 'say'; text: string }
   | { kind: 'heixiu'; input: PetHeixiuInput }
   | { kind: ImageAttention; point: ScreenPoint }
@@ -33,6 +35,7 @@ type MotionStep = { seconds: number } & (
 export interface MotionPlan {
   speech?: string;
   initialAnimation?: BaseAnimType;
+  initialClip?: string;
   initialPose?: PetPoseInput;
   heixiu?: PetHeixiuInput;
   steps: MotionStep[];
@@ -49,9 +52,9 @@ function cleanText(value: unknown, max = MAX_SPEECH_CHARS): string | undefined {
   return typeof value === 'string' ? value.trim().slice(0, max) || undefined : undefined;
 }
 
-function seconds(value: unknown, fallback: number): number {
+function seconds(value: unknown, fallback: number, maxSeconds = 6): number {
   return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(0.1, Math.min(6, value))
+    ? Math.max(0.1, Math.min(maxSeconds, value))
     : fallback;
 }
 
@@ -67,14 +70,33 @@ function parseAnimation(value: unknown): BaseAnimType | undefined {
   return ANIMATIONS.has(value as BaseAnimType) ? value as BaseAnimType : undefined;
 }
 
+function parseClipId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return isKnownVrmaClipId(trimmed) ? trimmed : undefined;
+}
+
 function parseStep(value: unknown): MotionStep | undefined {
   const step = record(value);
   if (!step || typeof step.kind !== 'string') return;
   const kind = step.kind;
   if (kind === 'wait') return { kind, seconds: seconds(step.seconds, 0.5) };
+  if (kind === 'clip') {
+    const clip = parseClipId(step.clip ?? step.anim);
+    return clip
+      ? {
+          kind,
+          clip,
+          loop: typeof step.loop === 'boolean' ? step.loop : undefined,
+          seconds: seconds(step.seconds, 4, 35),
+        }
+      : undefined;
+  }
   if (kind === 'play') {
     const anim = parseAnimation(step.anim ?? step.base_anim);
-    return anim ? { kind, anim, seconds: seconds(step.seconds, 1) } : undefined;
+    if (anim) return { kind, anim, seconds: seconds(step.seconds, 1) };
+    const clip = parseClipId(step.anim ?? step.clip);
+    return clip ? { kind: 'clip', clip, seconds: seconds(step.seconds, 4, 35) } : undefined;
   }
   if (kind === 'pose' && record(step.pose)) {
     return { kind, pose: clampPoseInput(step.pose as PetPoseInput), seconds: seconds(step.seconds, 0.7) };
@@ -117,6 +139,7 @@ export function parseMotionPlan(value: unknown): MotionPlan | undefined {
   if (!data) return;
   const speech = cleanText(data.speech);
   const initialAnimation = parseAnimation(data.base_anim);
+  const initialClip = parseClipId(data.clip);
   const initialPose = record(data.pose) ? clampPoseInput(data.pose as PetPoseInput) : undefined;
   const rawHeixiu = record(data.heixiu);
   const heixiu = rawHeixiu && typeof rawHeixiu.count === 'number' && Number.isFinite(rawHeixiu.count)
@@ -152,8 +175,8 @@ export function parseMotionPlan(value: unknown): MotionPlan | undefined {
       cues.push({ id, step, start: start / 1000, after: cue.after as string | undefined });
     }
   }
-  if (!speech && !initialAnimation && !initialPose && !heixiu && !steps.length && !cues.length) return;
-  return { speech, initialAnimation, initialPose, heixiu, steps, cues: cues.length ? cues : undefined };
+  if (!speech && !initialAnimation && !initialClip && !initialPose && !heixiu && !steps.length && !cues.length) return;
+  return { speech, initialAnimation, initialClip, initialPose, heixiu, steps, cues: cues.length ? cues : undefined };
 }
 
 type Outcome = boolean | MotionResult;
@@ -169,7 +192,7 @@ interface Cue {
 function trackOf(step: MotionStep): Track {
   if (step.kind === 'look' || 'point' in step) return 'gaze';
   if ('targetId' in step) return 'movement';
-  if (step.kind === 'play') return 'base';
+  if (step.kind === 'play' || step.kind === 'clip') return 'base';
   if (step.kind === 'say') return 'speech';
   return step.kind;
 }
@@ -177,6 +200,7 @@ function trackOf(step: MotionStep): Track {
 export interface ChoreographyOptions {
   applyPose(pose: PetPoseInput): void;
   playAnimation(anim: BaseAnimType): void;
+  playClip?(clipId: string, options?: { loop?: boolean }): void;
   speak(text: string, seconds: number): void;
   move(kind: DesktopMovement, targetId: string, signal: AbortSignal): Outcome | Promise<Outcome>;
   attendImage?(kind: ImageAttention, point: ScreenPoint, signal: AbortSignal): boolean | Promise<boolean>;
@@ -214,6 +238,7 @@ export class Choreography {
     this.timedTracks = Boolean(plan.cues);
     this.speechEnd = plan.speech ? speechDuration(plan.speech) : 0;
     if (plan.initialAnimation) this.options.playAnimation(plan.initialAnimation);
+    if (plan.initialClip) this.options.playClip?.(plan.initialClip);
     if (plan.initialPose) this.options.applyPose(plan.initialPose);
     if (plan.heixiu) this.options.heixiu?.(plan.heixiu);
     if (plan.speech) this.options.speak(plan.speech, this.speechEnd);
@@ -294,6 +319,7 @@ export class Choreography {
       if ('point' in step) return this.options.attendImage?.(step.kind, step.point, signal) ?? false;
       if (step.kind === 'pose') this.options.applyPose(step.pose);
       if (step.kind === 'play') this.options.playAnimation(step.anim);
+      if (step.kind === 'clip') this.options.playClip?.(step.clip, { loop: step.loop });
       if (step.kind === 'say') {
         this.speechEnd = this.elapsed + step.seconds;
         this.options.speak(step.text, step.seconds);

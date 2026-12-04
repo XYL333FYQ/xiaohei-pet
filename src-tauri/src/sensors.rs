@@ -21,6 +21,7 @@ pub struct DesktopContext {
 }
 
 static SAMPLING: AtomicBool = AtomicBool::new(false);
+static RUNNING: AtomicBool = AtomicBool::new(true);
 static CONTEXT: RwLock<DesktopContext> = RwLock::new(DesktopContext {
     app_name: None,
     window_title: None,
@@ -33,15 +34,72 @@ static CONTEXT: RwLock<DesktopContext> = RwLock::new(DesktopContext {
 });
 
 #[tauri::command]
-pub fn cmd_desktop_context() -> DesktopContext {
-    CONTEXT
+pub fn cmd_desktop_context(window: tauri::WebviewWindow) -> Result<DesktopContext, String> {
+    if !matches!(window.label(), "main" | "chat") {
+        return Err("当前窗口无权读取桌面上下文".into());
+    }
+    Ok(CONTEXT
         .read()
         .map(|value| value.clone())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 pub fn set_sampling(enabled: bool) {
     SAMPLING.store(enabled, Ordering::Relaxed);
+}
+
+pub fn stop() {
+    RUNNING.store(false, Ordering::Release);
+}
+
+pub fn is_sensitive_window(app_or_exe: &str, title: &str) -> bool {
+    let app_lower = app_or_exe.to_ascii_lowercase();
+    let title_lower = title.to_ascii_lowercase();
+    const SENSITIVE_APPS: &[&str] = &[
+        "1password",
+        "bitwarden",
+        "keepass",
+        "keepassxc",
+        "enpass",
+        "lastpass",
+        "dashlane",
+        "authy",
+        "roboform",
+        "nordpass",
+        "protonpass",
+    ];
+    if SENSITIVE_APPS.iter().any(|name| app_lower.contains(name)) {
+        return true;
+    }
+    const SENSITIVE_TITLES: &[&str] = &[
+        "inprivate",
+        "incognito",
+        "无痕",
+        "隐私浏览",
+        "私人浏览",
+        "密码管理器",
+        "凭据管理器",
+        "credential manager",
+        "1password",
+        "bitwarden",
+        "keepass",
+        "网上银行",
+        "网银",
+        "internet banking",
+    ];
+    SENSITIVE_TITLES
+        .iter()
+        .any(|kw| title_lower.contains(kw))
+}
+
+fn context_changed_significantly(prev: &DesktopContext, next: &DesktopContext) -> bool {
+    prev.app_name != next.app_name
+        || prev.window_title != next.window_title
+        || prev.track != next.track
+        || prev.music_playing != next.music_playing
+        || prev.battery_percent != next.battery_percent
+        || prev.charging != next.charging
+        || (prev.idle_seconds >= 900) != (next.idle_seconds >= 900)
 }
 
 pub fn remember_active_window() {
@@ -50,32 +108,38 @@ pub fn remember_active_window() {
 }
 
 pub fn start(app: tauri::AppHandle) {
+    RUNNING.store(true, Ordering::Release);
     platform::start_media();
     let _ = std::thread::Builder::new()
         .name("xiaohei-desktop-context".into())
         .spawn(move || {
             let mut prev = DesktopContext::default();
-            while app.get_webview_window("main").is_some() {
+            while RUNNING.load(Ordering::Acquire) && app.get_webview_window("main").is_some() {
                 crate::presence::tick(&app);
                 if !SAMPLING.load(Ordering::Relaxed) && !crate::presence::watching(&app) {
                     std::thread::sleep(Duration::from_secs(1));
                     continue;
                 }
                 let context = platform::sample();
-                if context != prev {
-                    if let Ok(mut slot) = CONTEXT.write() {
-                        *slot = context.clone();
-                    }
+                let significant = context_changed_significantly(&prev, &context);
+                if let Ok(mut slot) = CONTEXT.write() {
+                    *slot = context.clone();
+                }
+                if significant {
                     let _ = app.emit("evt_desktop_context", &context);
                     prev = context;
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
+            RUNNING.store(false, Ordering::Release);
         });
 }
 
 #[tauri::command]
-pub fn cmd_read_clipboard() -> Result<String, String> {
+pub fn cmd_read_clipboard(window: tauri::WebviewWindow) -> Result<String, String> {
+    if window.label() != "chat" {
+        return Err("只能在聊天窗口读取剪贴板".into());
+    }
     platform::clipboard_text()
 }
 
@@ -219,9 +283,17 @@ mod platform {
             && power.BatteryFlag & 128 == 0;
         let (music_playing, track, music_position_seconds) =
             MEDIA.read().map(|state| state.clone()).unwrap_or_default();
+        let app_name = foreground.and_then(|(_, pid)| app_name(pid));
+        let raw_title = foreground.and_then(|(hwnd, _)| window_title(hwnd));
+        let window_title = match (app_name.as_deref(), raw_title) {
+            (app, Some(title)) if super::is_sensitive_window(app.unwrap_or_default(), &title) => {
+                None
+            }
+            (_, title) => title,
+        };
         DesktopContext {
-            app_name: foreground.and_then(|(_, pid)| app_name(pid)),
-            window_title: foreground.and_then(|(hwnd, _)| window_title(hwnd)),
+            app_name,
+            window_title,
             track,
             music_playing,
             music_position_seconds,
@@ -241,50 +313,67 @@ mod platform {
                 }
                 let manager = MediaManager::RequestAsync().and_then(|request| request.get());
                 match manager {
-                    Ok(manager) => loop {
-                        if !SAMPLING.load(Ordering::Relaxed) {
-                            std::thread::sleep(Duration::from_secs(1));
-                            continue;
-                        }
-                        let (playing, title, position) = manager.GetCurrentSession().ok().map_or(
-                            (false, None, None),
-                            |session| {
-                                let playing = session
-                                    .GetPlaybackInfo()
-                                    .and_then(|info| info.PlaybackStatus())
-                                    .is_ok_and(|status| status == PlaybackStatus::Playing);
-                                let title = if playing {
-                                    session
-                                        .TryGetMediaPropertiesAsync()
-                                        .and_then(|request| request.get())
-                                        .and_then(|props| props.Title())
+                    Ok(manager) => {
+                        while super::RUNNING.load(Ordering::Acquire) {
+                            if !SAMPLING.load(Ordering::Relaxed) {
+                                std::thread::sleep(Duration::from_secs(1));
+                                continue;
+                            }
+                            let (playing, title, position) = manager
+                                .GetCurrentSession()
+                                .ok()
+                                .map_or((false, None, None), |session| {
+                                    let playing = session
+                                        .GetPlaybackInfo()
+                                        .and_then(|info| info.PlaybackStatus())
+                                        .is_ok_and(|status| status == PlaybackStatus::Playing);
+                                    let title = if playing {
+                                        session
+                                            .TryGetMediaPropertiesAsync()
+                                            .and_then(|request| request.get())
+                                            .ok()
+                                            .and_then(|props| {
+                                                let title = props
+                                                    .Title()
+                                                    .ok()
+                                                    .map(|t| t.to_string_lossy())
+                                                    .unwrap_or_default();
+                                                let title = title.trim();
+                                                if title.is_empty() {
+                                                    return None;
+                                                }
+                                                let artist = props
+                                                    .Artist()
+                                                    .ok()
+                                                    .map(|a| a.to_string_lossy())
+                                                    .unwrap_or_default();
+                                                let artist = artist.trim();
+                                                let combined = if artist.is_empty() {
+                                                    title.to_owned()
+                                                } else {
+                                                    format!("{title} - {artist}")
+                                                };
+                                                Some(combined.chars().take(240).collect::<String>())
+                                            })
+                                    } else {
+                                        None
+                                    };
+                                    let position = session
+                                        .GetTimelineProperties()
+                                        .and_then(|line| line.Position())
                                         .ok()
-                                        .map(|title| {
-                                            title
-                                                .to_string_lossy()
-                                                .chars()
-                                                .take(240)
-                                                .collect::<String>()
-                                        })
-                                        .filter(|text| !text.is_empty())
-                                } else {
-                                    None
-                                };
-                                let position = session
-                                    .GetTimelineProperties()
-                                    .and_then(|line| line.Position())
-                                    .ok()
-                                    .and_then(|time| {
-                                        u32::try_from(time.Duration / 10_000_000).ok()
-                                    });
-                                (playing, title, position)
-                            },
-                        );
-                        if let Ok(mut item) = MEDIA.write() {
-                            *item = (playing, title, position);
+                                        .and_then(|time| {
+                                            u32::try_from(time.Duration / 10_000_000).ok()
+                                        });
+                                    (playing, title, position)
+                                });
+                            if let Ok(mut item) = MEDIA.write() {
+                                *item = (playing, title, position);
+                            }
+                            std::thread::sleep(Duration::from_secs(2));
                         }
-                        std::thread::sleep(Duration::from_secs(2));
-                    },
+                        unsafe { RoUninitialize() };
+                    }
                     Err(_) => unsafe { RoUninitialize() },
                 }
             });
@@ -326,6 +415,17 @@ mod platform {
     }
 }
 
+pub(crate) fn clipboard_text_internal() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        platform::clipboard_text()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("此功能仅支持 Windows".into())
+    }
+}
+
 #[cfg(not(windows))]
 mod platform {
     use super::DesktopContext;
@@ -340,3 +440,25 @@ mod platform {
 }
 
 pub(crate) use platform::idle_seconds as input_idle;
+
+#[cfg(test)]
+mod tests {
+    use super::is_sensitive_window;
+
+    #[test]
+    fn redacts_password_managers_private_browsers_and_banking_windows() {
+        assert!(is_sensitive_window("1Password.exe", "Vault"));
+        assert!(is_sensitive_window("Bitwarden", "Unlocked"));
+        assert!(is_sensitive_window("KeePassXC.exe", "Passwords.kdbx"));
+        assert!(is_sensitive_window("msedge.exe", "新建 InPrivate 标签页 - Microsoft Edge"));
+        assert!(is_sensitive_window("chrome.exe", "无痕浏览窗口"));
+        assert!(is_sensitive_window("explorer.exe", "Windows 凭据管理器"));
+        assert!(is_sensitive_window("chrome.exe", "某银行个人网上银行登录"));
+    }
+
+    #[test]
+    fn allows_ordinary_workspace_and_coding_windows() {
+        assert!(!is_sensitive_window("Code.exe", "petDirector.ts - xiaohei-pet - Visual Studio Code"));
+        assert!(!is_sensitive_window("explorer.exe", "工作区文件管理器"));
+    }
+}

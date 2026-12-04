@@ -1,8 +1,14 @@
 import * as THREE from 'three';
 import type { HumanoidVariant, PetRigAdapter } from '../types/protocol';
+import { getVrmaClip } from './animationRegistry';
 import type { HeixiuEffect } from './heixiuEffect';
 import { disposeObject3DTree } from './rigAdapter';
 import { loadVrmRig } from './vrmRig';
+import {
+  clearCustomVrmaCache,
+  loadCustomVrmaAnimation,
+  loadVrmaAnimation,
+} from './vrmaLoader';
 
 let chairBytes: Promise<ArrayBuffer | undefined> | undefined;
 function fetchChair(): Promise<ArrayBuffer | undefined> {
@@ -25,7 +31,8 @@ async function fetchModel(variant: HumanoidVariant, signal: AbortSignal): Promis
 
 interface FormCoordinatorDeps {
   scene?: THREE.Object3D;
-  heixiu?: Pick<HeixiuEffect, 'playPortalTransition' | 'isTransitionActive'>;
+  heixiu?: Pick<HeixiuEffect, 'playPortalTransition' | 'isTransitionActive'> &
+    Partial<Pick<HeixiuEffect, 'playTransformTransition'>>;
   isRenderingPaused?: () => boolean;
   fetchBuffer?: typeof fetchModel;
   loadAdapter?: (variant: HumanoidVariant, buffer: ArrayBuffer) => Promise<PetRigAdapter>;
@@ -79,6 +86,12 @@ export class FormCoordinator {
     return this.active?.adapter ?? null;
   }
 
+  /** 热更新自定义动作列表后清理底层二进制与 AnimationClip 缓存，确保立即重加载生效。 */
+  invalidateCustomClips(clipIds?: readonly string[]): void {
+    clearCustomVrmaCache(clipIds);
+    this.active?.adapter.invalidateClips?.(clipIds);
+  }
+
   private detach(): void {
     const previous = this.active;
     this.active = null;
@@ -114,31 +127,72 @@ export class FormCoordinator {
 
     const mount = this.decoding.then(async () => {
       if (signal.aborted) return;
-      const { heixiu } = this.deps;
-      if (this.active && heixiu && !heixiu.isTransitionActive() && !this.deps.isRenderingPaused?.()) {
-        // Keep model availability independent of a paused or interrupted portal animation.
-        void heixiu.playPortalTransition(() => {});
-      }
-      this.detach();
       let adapter: PetRigAdapter | undefined;
       if (buffer) {
         try {
-          adapter = this.deps.loadAdapter
-            ? await this.deps.loadAdapter(variant, buffer)
-            : await loadVrmRig(buffer, variant, { chairBuffer: await fetchChair() });
+          if (this.deps.loadAdapter) {
+            adapter = await this.deps.loadAdapter(variant, buffer);
+          } else {
+            adapter = await loadVrmRig(buffer, variant, {
+              chairBuffer: await fetchChair(),
+              loadVrma: (clipId) => {
+                const def = getVrmaClip(clipId);
+                if (!def) return Promise.resolve(null);
+                return def.sourceKind === 'custom'
+                  ? loadCustomVrmaAnimation(clipId)
+                  : loadVrmaAnimation(def.url);
+              },
+            });
+          }
         } catch (error) {
           if (!signal.aborted) console.warn(`Could not decode ${variant} VRM`, error);
         } finally {
           buffer = undefined;
         }
       }
-      if (signal.aborted) {
+      if (signal.aborted || this.disposed) {
         adapter?.dispose();
         return;
       }
-      this.active = { variant, adapter: adapter ?? makePlaceholder(variant), placeholder: !adapter };
-      this.deps.scene?.add(this.active.adapter.root);
-      this.deps.onVariantChanged?.(variant);
+
+      const mountResolved = () => {
+        this.detach();
+        this.active = {
+          variant,
+          adapter: adapter ?? makePlaceholder(variant),
+          placeholder: !adapter,
+        };
+        this.deps.scene?.add(this.active.adapter.root);
+        this.deps.onVariantChanged?.(variant);
+      };
+
+      const { heixiu } = this.deps;
+      if (
+        this.active &&
+        heixiu &&
+        !heixiu.isTransitionActive() &&
+        !this.deps.isRenderingPaused?.()
+      ) {
+        if (typeof heixiu.playTransformTransition === 'function') {
+          await heixiu.playTransformTransition(mountResolved, {
+            toVariant: variant,
+            onScale: (scale, spinY) => {
+              const root = this.active?.adapter.root;
+              if (!root) return;
+              root.scale.setScalar(scale);
+              root.rotation.y = spinY;
+            },
+          });
+          if (this.active?.adapter.root) {
+            this.active.adapter.root.scale.setScalar(1);
+            this.active.adapter.root.rotation.y = 0;
+          }
+        } else {
+          await heixiu.playPortalTransition(mountResolved);
+        }
+      } else {
+        mountResolved();
+      }
     });
     this.decoding = mount.catch(() => {});
     await mount;

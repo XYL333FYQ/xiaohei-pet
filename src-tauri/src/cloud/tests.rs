@@ -249,3 +249,346 @@ fn completes_a_multimodal_turn_through_the_http_wire() {
         assert_eq!(action["steps"][1]["screen_y"], 139);
     });
 }
+
+#[test]
+fn migrates_legacy_profile_table_and_preserves_existing_data() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE profile (id INTEGER PRIMARY KEY CHECK(id=1), model TEXT NOT NULL);
+         INSERT INTO profile(id, model) VALUES (1, 'deepseek-v4-pro');
+         CREATE TABLE conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, updated INTEGER NOT NULL);
+         INSERT INTO conversations(id, title, updated) VALUES (10, '老对话', 1700000000);
+         CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, role TEXT NOT NULL, text TEXT NOT NULL, had_image INTEGER NOT NULL);
+         INSERT INTO messages(conversation, role, text, had_image) VALUES (10, 'user', '早上好', 0);
+         CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL UNIQUE);
+         INSERT INTO memories(id, text) VALUES (5, '喜欢喝乌龙茶');",
+    )
+    .unwrap();
+
+    // 重复执行 init_db 必须保持幂等并平滑补全 base_url
+    init_db(&db).unwrap();
+    init_db(&db).unwrap();
+
+    let current = profile(&db).unwrap();
+    assert_eq!(current.model, "deepseek-v4-pro");
+    assert_eq!(current.base_url, DEFAULT_BASE_URL);
+    assert_eq!(load_messages(&db, 10, 20).unwrap().len(), 1);
+    assert_eq!(list_memories(&db).unwrap()[0].text, "喜欢喝乌龙茶");
+}
+
+#[test]
+fn normalizes_custom_base_url_and_validates_arbitrary_model_ids() {
+    assert_eq!(normalize_base_url("").unwrap(), DEFAULT_BASE_URL);
+    assert_eq!(normalize_base_url("   ").unwrap(), DEFAULT_BASE_URL);
+    assert_eq!(
+        normalize_base_url("https://api.deepseek.com/").unwrap(),
+        "https://api.deepseek.com"
+    );
+    assert_eq!(
+        normalize_base_url("https://api.deepseek.com/chat/completions").unwrap(),
+        "https://api.deepseek.com"
+    );
+    assert_eq!(
+        normalize_base_url("https://openrouter.ai/api/v1/chat/completions/").unwrap(),
+        "https://openrouter.ai/api/v1"
+    );
+    assert_eq!(
+        normalize_base_url("http://127.0.0.1:11434/v1/").unwrap(),
+        "http://127.0.0.1:11434/v1"
+    );
+    assert_eq!(
+        normalize_base_url("http://localhost:8000/v1").unwrap(),
+        "http://localhost:8000/v1"
+    );
+    assert_eq!(
+        completions_endpoint("https://openrouter.ai/api/v1"),
+        "https://openrouter.ai/api/v1/chat/completions"
+    );
+    assert_eq!(
+        models_endpoint("https://openrouter.ai/api/v1"),
+        "https://openrouter.ai/api/v1/models"
+    );
+
+    // 非本机 HTTP、带凭据、带 query/fragment、无效协议均拒绝
+    assert!(normalize_base_url("http://example.com/v1").is_err());
+    assert!(normalize_base_url("https://user:pass@example.com/v1").is_err());
+    assert!(normalize_base_url("https://example.com/v1?a=1").is_err());
+    assert!(normalize_base_url("https://example.com/v1#frag").is_err());
+    assert!(normalize_base_url("/chat/completions").is_err());
+    assert!(normalize_base_url("ftp://example.com/v1").is_err());
+
+    // 自定义模型 ID 支持任意非空无控制字符，拒绝空串/超长/控制字符
+    assert_eq!(check_model("  gpt-4o-mini  ").unwrap(), "gpt-4o-mini");
+    assert_eq!(
+        check_model("anthropic/claude-3.7-sonnet").unwrap(),
+        "anthropic/claude-3.7-sonnet"
+    );
+    assert!(check_model("   ").is_err());
+    assert!(check_model("bad\nmodel").is_err());
+    assert!(check_model(&"a".repeat(161)).is_err());
+}
+
+#[test]
+fn validates_registered_vrma_clips_and_rejects_unknown_clip_ids() {
+    let reply = r#"{
+        "speech":"跳一段舞给你看~",
+        "action":{
+            "clip":"dance_step",
+            "motion_plan":{
+                "version":2,
+                "cues":[
+                    {"id":"d1","kind":"clip","clip":"dance_step","start_ms":0,"duration_ms":3600},
+                    {"id":"d2","after":"d1","kind":"clip","clip":"dance_cheer","start_ms":3600,"duration_ms":4200},
+                    {"id":"bad_clip","kind":"clip","clip":"../evil_clip","start_ms":0,"duration_ms":1000},
+                    {"id":"bad_dep","after":"bad_clip","kind":"say","text":"should drop","start_ms":1000,"duration_ms":1000},
+                    {"id":"think_base","kind":"play","anim":"thinking","start_ms":0,"duration_ms":1200}
+                ]
+            }
+        }
+    }"#;
+
+    let parsed = parse_reply(reply, ReplyContext::default()).unwrap();
+    let action = parsed.action.unwrap();
+    assert_eq!(action["clip"], "dance_step");
+    let cues = action["motion_plan"]["cues"].as_array().unwrap();
+    let ids: Vec<&str> = cues.iter().filter_map(|c| c["id"].as_str()).collect();
+    assert_eq!(ids, vec!["d1", "d2", "think_base"]);
+
+    let invalid_top = r#"{"speech":"hi","action":{"clip":"not_registered"}}"#;
+    let parsed_invalid = parse_reply(invalid_top, ReplyContext::default()).unwrap();
+    assert!(parsed_invalid.action.unwrap().get("clip").is_none());
+}
+
+#[test]
+fn director_system_prompt_documents_vrma_clips() {
+    assert!(SYSTEM.contains("kind:\"clip\""));
+    for clip in [
+        "dance_step",
+        "dance_groove",
+        "dance_cheer",
+        "clap",
+        "happy_jump",
+        "greet",
+        "thinking",
+    ] {
+        assert!(SYSTEM.contains(clip), "SYSTEM 提示词缺少注册动作 {clip}");
+    }
+}
+
+#[test]
+fn dynamic_director_prompt_and_reply_validator_allow_installed_custom_clips() {
+    let custom = vec![CustomAnimationInfo {
+        id: "cool_moonwalk".into(),
+        label: "太空步".into(),
+        description: "舞台\n反重力`滑步".into(),
+        loop_clip: false,
+        file_name: "moonwalk.vrma".into(),
+        file_size: 4096,
+    }];
+
+    let prompt = build_director_system_prompt(&custom, "", "Follow up safely.");
+    assert!(prompt.contains("- `cool_moonwalk`: 太空步 — 舞台 反重力 滑步 (loop: false)"));
+    assert!(prompt.contains("Follow up safely."));
+
+    let reply = r#"{
+        "speech":"来一段太空步！",
+        "action":{
+            "clip":"cool_moonwalk",
+            "steps":[{"kind":"clip","clip":"cool_moonwalk"},{"kind":"clip","clip":"unregistered_clip"}],
+            "motion_plan":{
+                "version":2,
+                "cues":[
+                    {"id":"c1","kind":"clip","clip":"cool_moonwalk","start_ms":0,"duration_ms":3000},
+                    {"id":"c2","kind":"clip","clip":"still_unknown","start_ms":0,"duration_ms":1000}
+                ]
+            }
+        }
+    }"#;
+
+    let custom_ids = vec!["cool_moonwalk".to_string()];
+    let allowed = parse_reply(
+        reply,
+        ReplyContext {
+            custom_clips: &custom_ids,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let action = allowed.action.unwrap();
+    assert_eq!(action["clip"], "cool_moonwalk");
+    assert_eq!(action["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(action["steps"][0]["clip"], "cool_moonwalk");
+    let cue_ids: Vec<&str> = action["motion_plan"]["cues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert_eq!(cue_ids, vec!["c1"]);
+
+    // 若当前列表未包含该自定义动作，则顶层 clip 与步骤均应被拦截
+    let disallowed = parse_reply(reply, ReplyContext::default()).unwrap();
+    let blocked_action = disallowed.action.unwrap();
+    assert!(blocked_action.get("clip").is_none());
+    assert!(blocked_action["steps"].as_array().unwrap().is_empty());
+    assert!(blocked_action["motion_plan"]["cues"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn enforces_300_memory_cap_and_evicts_low_priority_lru() {
+    let db = Connection::open_in_memory().unwrap();
+    init_db(&db).unwrap();
+
+    // 先写入 1 条低优先级与 1 条高优先级记忆，再批量补到超过 300 条上限
+    let low = store_memory_with_meta(&db, "最早的低重要度日常记录", Some("habit"), Some(1)).unwrap();
+    let vip = store_memory_with_meta(&db, "用户对猫毛轻微过敏但喜欢黑猫", Some("health"), Some(5))
+        .unwrap();
+
+    for i in 0..(MAX_STORED_MEMORIES + 4) {
+        store_memory_with_meta(
+            &db,
+            &format!("测试记忆条目 #{i:03}：今天整理了第 {i} 份桌宠脚本"),
+            Some("note"),
+            Some(2),
+        )
+        .unwrap();
+    }
+
+    let all = list_memories(&db).unwrap();
+    assert_eq!(all.len(), MAX_STORED_MEMORIES);
+    assert!(
+        !all.iter().any(|m| m.id == low.id),
+        "超出 300 条上限后，最早且重要度最低的记忆应被 LRU 淘汰"
+    );
+    assert!(
+        all.iter().any(|m| m.id == vip.id),
+        "高重要度记忆在容量淘汰时应被优先保留"
+    );
+}
+
+#[test]
+fn relevant_memories_filters_chinese_stopwords_and_increments_hit_count() {
+    let db = Connection::open_in_memory().unwrap();
+    init_db(&db).unwrap();
+
+    let target = store_memory_with_meta(
+        &db,
+        "深夜写 Rust 代码时喜欢循环播放爵士钢琴曲",
+        Some("preference"),
+        Some(4),
+    )
+    .unwrap();
+    store_memory_with_meta(&db, "周末通常会去公园散步晒太阳", Some("habit"), Some(3)).unwrap();
+
+    // 查询包含大量高频停用词“我的这个那个时候觉得什么比较适合”，核心词在后半句
+    let hits = relevant_memories(&db, "我的这个那个时候觉得什么爵士钢琴比较适合 Rust 编码").unwrap();
+    assert!(!hits.is_empty());
+    assert_eq!(hits[0].id, target.id);
+
+    let refreshed = list_memories(&db).unwrap();
+    let updated = refreshed.into_iter().find(|m| m.id == target.id).unwrap();
+    assert!(updated.hit_count >= 1);
+}
+
+#[test]
+fn parse_reply_strips_code_fences_and_preserves_advisory_office_suggestion() {
+    let fenced = r#"```json
+{
+  "speech": "我可以把零散笔记先按项目归类，你要交给我处理吗？",
+  "office_suggestion": {
+    "title": "  整理项目笔记  ",
+    "prompt": "请扫描 workspace/notes 并生成按主题归类的索引清单",
+    "reason": "检测到多个未归类文档"
+  },
+  "action": {
+    "base_anim": "idle",
+    "steps": [{"kind": "pose", "pose": {"eye": "star"}}]
+  }
+}
+```"#;
+
+    let parsed = parse_reply(fenced, ReplyContext::default()).unwrap();
+    assert_eq!(
+        parsed.speech.as_deref(),
+        Some("我可以把零散笔记先按项目归类，你要交给我处理吗？")
+    );
+    let suggestion = parsed.office_suggestion.expect("应保留建议型办公卡片");
+    assert_eq!(suggestion.title, "整理项目笔记");
+    assert!(suggestion.prompt.contains("workspace/notes"));
+    assert_eq!(suggestion.reason, "检测到多个未归类文档");
+    let action = parsed.action.unwrap();
+    assert_eq!(action["steps"][0]["pose"]["eye"], "star");
+}
+
+#[test]
+fn streaming_payload_for_endpoint_only_sends_thinking_for_deepseek() {
+    let ds = streaming_payload_for_endpoint(
+        "deepseek-reasoner",
+        "https://api.deepseek.com",
+        vec![json!({"role": "user", "content": "hi"})],
+        true,
+    );
+    assert_eq!(ds["thinking"]["type"], "enabled");
+
+    let third_party = streaming_payload_for_endpoint(
+        "gpt-4o-mini",
+        "https://api.openai.com/v1",
+        vec![json!({"role": "user", "content": "hi"})],
+        true,
+    );
+    assert!(
+        third_party.get("thinking").is_none(),
+        "第三方兼容 OpenAI 端点与非 DeepSeek 模型不应强行注入 thinking 字段"
+    );
+}
+
+#[test]
+fn conversation_search_rename_and_delete_roundtrip() {
+    let mut db = Connection::open_in_memory().unwrap();
+    init_db(&db).unwrap();
+
+    let (id1, ..) = save_turn(&mut db, None, "帮我复盘今天的代码审计", "好呀，我们一条条过", &[], false).unwrap();
+    let (id2, ..) = save_turn(&mut db, None, "今晚吃火锅还是拉面", "天气冷吃拉面很暖和", &[], false).unwrap();
+
+    let matched = list_conversations(&db, Some("代码审计")).unwrap();
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].id, id1);
+
+    assert!(rename_conversation(&db, id1, "   ").is_err());
+    rename_conversation(&db, id1, "小黑代码审计复盘").unwrap();
+    let by_title = list_conversations(&db, Some("小黑代码")).unwrap();
+    assert_eq!(by_title.len(), 1);
+    assert_eq!(by_title[0].title, "小黑代码审计复盘");
+
+    delete_conversation(&db, id1).unwrap();
+    assert!(find_conversation(&db, id1).unwrap().is_none());
+    assert!(load_messages(&db, id1, 20).unwrap().is_empty());
+    assert!(find_conversation(&db, id2).unwrap().is_some());
+}
+
+#[test]
+fn parse_reply_gracefully_recovers_preambled_json_truncated_speech_and_plain_text() {
+    // 1. JSON 前后带说明文字
+    let wrapped = r#"好呀，给你答复：
+    {"speech":"我可以陪你聊天、看屏写代码和整理文件夹！","action":{"steps":[]}}
+    以上是结果。"#;
+    let r1 = parse_reply(wrapped, ReplyContext::default()).unwrap();
+    assert_eq!(r1.speech.as_deref(), Some("我可以陪你聊天、看屏写代码和整理文件夹！"));
+
+    // 2. 不含未完结 action 的残缺 JSON 中挽救已完成 speech
+    let broken = r#"{"speech":"小黑先给你念这一半啦","memories":["喜欢"#;
+    let r2 = parse_reply(broken, ReplyContext::default()).unwrap();
+    assert_eq!(r2.speech.as_deref(), Some("小黑先给你念这一半啦"));
+
+    // 3. 含未闭合 action 的半截 JSON 仍严格拦截以保护动作完整
+    assert!(parse_reply(r#"{"speech":"半截动作","action":"#, ReplyContext::default()).is_err());
+
+    // 4. 模型直接返回自然语言/Markdown 介绍，绝不报错打断普通对话
+    let plain = "我能陪你聊天解闷，还能帮你：\n1. 截屏识图与桌面陪看\n2. 在工作区整理文件与写文档~";
+    let r3 = parse_reply(plain, ReplyContext::default()).unwrap();
+    assert!(r3.speech.as_deref().unwrap().contains("1. 截屏识图"));
+    assert!(r3.action.is_none());
+
+    // 5. 毫无可读文本的结构残片仍清晰提示重发
+    assert!(parse_reply(r#"{"action":{"steps":[{"#, ReplyContext::default()).is_err());
+}

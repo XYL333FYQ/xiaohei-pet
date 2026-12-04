@@ -35,9 +35,11 @@ export function sampleHumanoidMotion(
   const chair = motion?.seatSupport === 'floor';
   const asleep = anim === 'sleep';
   const stretching = anim === 'stretch';
+  const thinking = anim === 'thinking';
   const jumping = anim === 'jump';
   const climbing = anim === 'climb';
   const falling = anim === 'fall';
+  const dragged = anim === 'drag';
   const landing = anim === 'stumble';
   const severity = landing ? (motion?.impact || 0.62) : 0;
   const recovery = unit(elapsed / (0.35 + 0.68 * severity));
@@ -52,19 +54,20 @@ export function sampleHumanoidMotion(
   const climbTime = climbing && progress !== undefined ? progress * 0.018 : time;
   const reachPhase = Math.sin(climbTime * 7.8);
   const extension = 0.5 - 0.5 * Math.cos(time * 1.7);
+  const dragSway = dragged ? Math.sin(time * 3.1) : 0;
 
-  rotate('hips', -0.14 * contact - 0.10 * sitLean,
-    walking ? 0.10 * stride : 0.025 * shift + 0.09 * sideLoad,
-    walking ? 0.065 * Math.cos(phase) : 0.023 * shift + 0.16 * sideLoad);
+  rotate('hips', -0.14 * contact - 0.10 * sitLean + (dragged ? 0.04 : 0),
+    walking ? 0.10 * stride : dragged ? 0.03 * dragSway : thinking ? -0.05 : 0.025 * shift + 0.09 * sideLoad,
+    walking ? 0.065 * Math.cos(phase) : dragged ? 0.045 * dragSway : thinking ? 0.02 : 0.023 * shift + 0.16 * sideLoad);
   rotate('spine',
-    (asleep ? -0.15 : (stretching ? 0.13 : 0.02) + 0.018 * breath)
+    (asleep ? -0.15 : dragged ? 0.04 : thinking ? -0.04 + 0.015 * breath : (stretching ? 0.13 : 0.02) + 0.018 * breath)
     - 0.32 * contact - 0.16 * balance - 0.10 * tuck - 0.22 * brace - 0.27 * sitLean,
-    -0.09 * sideLoad, -0.014 * shift - 0.12 * sideLoad);
-  rotate('chest', asleep ? -0.14 : 0.027 * breath - 0.17 * contact + 0.03 * wind * Number(falling),
-    walking ? -0.16 * stride : 0.017 * shift - 0.07 * sideLoad, stretching ? 0.07 * shift : 0);
-  rotate('neck', asleep ? -0.20 : -0.014 * breath + 0.10 * contact + 0.10 * sitLean, 0, 0);
-  rotate('head', asleep ? -0.24 : stretching ? 0.12 : -0.21 * brace + 0.13 * contact,
-    asleep ? 0.09 : 0, asleep ? 0.12 : -0.09 * sideLoad);
+    -0.09 * sideLoad, (dragged ? -0.035 * dragSway : thinking ? -0.03 : -0.014 * shift) - 0.12 * sideLoad);
+  rotate('chest', asleep ? -0.14 : dragged ? 0.035 + 0.015 * breath : thinking ? -0.03 + 0.02 * breath : 0.027 * breath - 0.17 * contact + 0.03 * wind * Number(falling),
+    walking ? -0.16 * stride : thinking ? 0.04 * shift : 0.017 * shift - 0.07 * sideLoad, stretching ? 0.07 * shift : 0);
+  rotate('neck', asleep ? -0.20 : dragged ? 0.05 : thinking ? -0.06 + 0.015 * breath : -0.014 * breath + 0.10 * contact + 0.10 * sitLean, 0, 0);
+  rotate('head', asleep ? -0.24 : dragged ? 0.08 : thinking ? -0.08 + 0.04 * Math.sin(time * 1.4) : stretching ? 0.12 : -0.21 * brace + 0.13 * contact,
+    asleep ? 0.09 : thinking ? -0.08 + 0.06 * shift : 0, asleep ? 0.12 : dragged ? 0.07 + 0.03 * dragSway : thinking ? 0.11 : -0.09 * sideLoad);
 
   for (const side of SIDES) {
     const mirror = side === 'left' ? 1 : -1;
@@ -89,6 +92,11 @@ export function sampleHumanoidMotion(
       thigh = 0.35 + 0.49 * reach;
       knee = -0.46 - 0.66 * reach;
       ankle = 0.28 * reach;
+    } else if (dragged) {
+      const legWave = Math.sin(time * 3.1 + mirror * 0.55);
+      thigh = 0.14 + 0.08 * legWave;
+      knee = -0.34 - 0.06 * Math.cos(time * 3.1 + mirror * 0.55);
+      ankle = -0.18 + 0.05 * legWave;
     } else if (falling) {
       const offset = Math.sin(elapsed * 6.2 + mirror * 0.65) * wind;
       thigh = 0.02 + 0.24 * wind + 0.18 * brace + 0.16 * offset * (1 - brace);
@@ -116,6 +124,7 @@ export function sampleHumanoidMotion(
   }
 
   if (sitting) return -0.21 * seatBlend;
+  if (dragged) return 0.04;
   if (asleep) return -0.065;
   if (walking) return -0.012 + 0.008 * Math.cos(phase * 2);
   if (landing) return -0.28 * contact;
@@ -174,6 +183,15 @@ function sampleArm(
     elbowFlex = -0.39 - 0.58 * (1 - reach);
     elbowRoll = -0.29;
     wristRoll = -0.28;
+  } else if (anim === 'drag') {
+    const sway = Math.sin(time * 3.1);
+    shoulderLift = -0.18;
+    upperPitch = 0.22 + 0.04 * sway * mirror;
+    upperYaw = -0.18;
+    upperRoll = 0.88 + 0.05 * sway;
+    elbowFlex = -0.68;
+    elbowRoll = 0.12;
+    wristRoll = -0.14;
   } else if (anim === 'jump' || anim === 'fall') {
     shoulderLift = -0.17 * wind;
     upperPitch = 0.19 * wind - 0.46 * brace;
@@ -206,6 +224,25 @@ function sampleArm(
     upperRoll = 1.14;
     elbowFlex = -0.85;
     wristRoll = -0.08;
+  } else if (anim === 'thinking') {
+    if (side === 'right') {
+      // 右手屈肘抬至下巴旁轻托思索
+      shoulderLift = -0.08;
+      upperPitch = 0.42 + 0.03 * breath;
+      upperYaw = -0.28;
+      upperRoll = 0.54;
+      elbowFlex = -1.36;
+      elbowRoll = -1.12;
+      wristRoll = 0.16;
+    } else {
+      // 左臂自然环抱或轻扶身侧
+      upperPitch = 0.34;
+      upperYaw = -0.34;
+      upperRoll = 0.82;
+      elbowFlex = -0.92;
+      elbowRoll = 0.48;
+      wristRoll = -0.14;
+    }
   }
   if (gesture === 'relaxed' && seatBlend > 0) {
     upperPitch = mix(upperPitch, 0.43 + 0.06 * breath, seatBlend);

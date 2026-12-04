@@ -12,7 +12,7 @@ const DEFAULTS: [(&str, &[&str]); 7] = [
     ("clipboard", &["Alt+X", "Ctrl+Alt+X"]),
     ("capture", &["Alt+A", "Ctrl+Alt+A"]),
     ("watch", &["Ctrl+Alt+P", "Ctrl+Alt+Shift+P"]),
-    ("chat", &[]),
+    ("chat", &["Alt+C", "Ctrl+Alt+C"]),
     ("office", &[]),
     ("focus", &[]),
 ];
@@ -72,12 +72,19 @@ pub fn register(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 #[tauri::command]
-pub fn cmd_shortcut_status(app: AppHandle) -> Bindings {
-    app.state::<Shortcuts>()
+pub fn cmd_shortcut_status(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Bindings, String> {
+    if !matches!(window.label(), "main" | "chat") {
+        return Err("当前窗口无权读取快捷键状态".into());
+    }
+    Ok(app
+        .state::<Shortcuts>()
         .live
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone()
+        .clone())
 }
 #[tauri::command]
 pub async fn cmd_set_shortcut(
@@ -137,4 +144,29 @@ pub async fn cmd_set_shortcut(
     }
     *live = next;
     Ok(live.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_shortcut_defaults_and_global_defaults_do_not_collide() {
+        let chat = DEFAULTS
+            .iter()
+            .find(|(name, _)| *name == "chat")
+            .map(|(_, keys)| *keys)
+            .unwrap();
+        assert_eq!(chat, &["Alt+C", "Ctrl+Alt+C"]);
+
+        let mut seen = std::collections::HashSet::new();
+        for (_, keys) in DEFAULTS {
+            for key in keys {
+                assert!(
+                    seen.insert(key.to_ascii_lowercase()),
+                    "默认快捷键存在重复冲突: {key}"
+                );
+            }
+        }
+    }
 }

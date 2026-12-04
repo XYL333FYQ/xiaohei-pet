@@ -1,3 +1,4 @@
+use crate::desktop_world::{PatrolConfig, RoamFrequency, RoamRange};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
@@ -27,6 +28,19 @@ pub struct AppSettings {
     pub humanoid_variant: HumanoidVariant,
     pub fullscreen_mode: FullscreenMode,
     pub pet_scale: f32,
+    pub roam_range: RoamRange,
+    pub roam_frequency: RoamFrequency,
+    pub window_interaction: bool,
+}
+
+impl AppSettings {
+    pub fn patrol_config(&self) -> PatrolConfig {
+        PatrolConfig {
+            roam_range: self.roam_range,
+            roam_frequency: self.roam_frequency,
+            window_interaction: self.window_interaction,
+        }
+    }
 }
 
 impl Default for AppSettings {
@@ -35,6 +49,9 @@ impl Default for AppSettings {
             humanoid_variant: HumanoidVariant::Black,
             fullscreen_mode: FullscreenMode::Hide,
             pet_scale: 1.0,
+            roam_range: RoamRange::Normal,
+            roam_frequency: RoamFrequency::Medium,
+            window_interaction: true,
         }
     }
 }
@@ -45,6 +62,9 @@ pub struct SettingsPatch {
     pub humanoid_variant: Option<HumanoidVariant>,
     pub fullscreen_mode: Option<FullscreenMode>,
     pub pet_scale: Option<f32>,
+    pub roam_range: Option<RoamRange>,
+    pub roam_frequency: Option<RoamFrequency>,
+    pub window_interaction: Option<bool>,
 }
 
 pub struct SettingsStore {
@@ -69,7 +89,7 @@ impl SettingsStore {
 
     fn load(conn: &Connection) -> rusqlite::Result<AppSettings> {
         let mut result = AppSettings::default();
-        let mut stmt = conn.prepare("SELECT key, value FROM settings WHERE key IN ('humanoid_variant','fullscreen_mode','pet_scale')")?;
+        let mut stmt = conn.prepare("SELECT key, value FROM settings WHERE key IN ('humanoid_variant','fullscreen_mode','pet_scale','roam_range','roam_frequency','window_interaction')")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -88,6 +108,12 @@ impl SettingsStore {
                         }
                     }
                 }
+                ("roam_range", "compact") => result.roam_range = RoamRange::Compact,
+                ("roam_range", "wide") => result.roam_range = RoamRange::Wide,
+                ("roam_frequency", "low") => result.roam_frequency = RoamFrequency::Low,
+                ("roam_frequency", "high") => result.roam_frequency = RoamFrequency::High,
+                ("window_interaction", "false") => result.window_interaction = false,
+                ("window_interaction", "true") => result.window_interaction = true,
                 _ => {}
             }
         }
@@ -135,6 +161,29 @@ impl SettingsStore {
                 "pet_scale",
                 &scale.clamp(MIN_PET_SCALE, MAX_PET_SCALE).to_string(),
             )?;
+        }
+        if let Some(range) = patch.roam_range {
+            write(
+                "roam_range",
+                match range {
+                    RoamRange::Compact => "compact",
+                    RoamRange::Normal => "normal",
+                    RoamRange::Wide => "wide",
+                },
+            )?;
+        }
+        if let Some(freq) = patch.roam_frequency {
+            write(
+                "roam_frequency",
+                match freq {
+                    RoamFrequency::Low => "low",
+                    RoamFrequency::Medium => "medium",
+                    RoamFrequency::High => "high",
+                },
+            )?;
+        }
+        if let Some(interact) = patch.window_interaction {
+            write("window_interaction", if interact { "true" } else { "false" })?;
         }
         let settings = Self::load(&tx).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -191,10 +240,15 @@ mod tests {
         assert_eq!(
             serde_json::to_value(store.load_settings().unwrap()).unwrap(),
             serde_json::json!({
-                "humanoid_variant": "black", "fullscreen_mode": "hide", "pet_scale": 1.0,
+                "humanoid_variant": "black",
+                "fullscreen_mode": "hide",
+                "pet_scale": 1.0,
+                "roam_range": "normal",
+                "roam_frequency": "medium",
+                "window_interaction": true,
             })
         );
-        store.conn.lock().unwrap().execute_batch("INSERT INTO settings VALUES ('humanoid_variant','blue'),('pet_scale','NaN'),('fullscreen_mode','zoom')").unwrap();
+        store.conn.lock().unwrap().execute_batch("INSERT INTO settings VALUES ('humanoid_variant','blue'),('pet_scale','NaN'),('fullscreen_mode','zoom'),('roam_range','galaxy'),('roam_frequency','turbo'),('window_interaction','maybe')").unwrap();
         assert_eq!(store.load_settings().unwrap(), AppSettings::default());
     }
 
@@ -211,6 +265,9 @@ mod tests {
             .update(&SettingsPatch {
                 fullscreen_mode: Some(FullscreenMode::Keep),
                 pet_scale: Some(9.0),
+                roam_range: Some(RoamRange::Wide),
+                roam_frequency: Some(RoamFrequency::High),
+                window_interaction: Some(false),
                 ..Default::default()
             })
             .unwrap();
@@ -219,7 +276,10 @@ mod tests {
             AppSettings {
                 humanoid_variant: HumanoidVariant::White,
                 fullscreen_mode: FullscreenMode::Keep,
-                pet_scale: 2.5
+                pet_scale: 2.5,
+                roam_range: RoamRange::Wide,
+                roam_frequency: RoamFrequency::High,
+                window_interaction: false,
             }
         );
         assert_eq!(

@@ -14,7 +14,7 @@ pub(super) enum Intent {
 }
 
 fn live_targets(app: &tauri::AppHandle) -> Vec<Value> {
-    crate::desktop_runtime::cmd_desktop_scene(app.state())
+    crate::desktop_runtime::desktop_scene(&app.state())
         .and_then(|s| serde_json::to_value(s).ok())
         .and_then(|mut s| s["targets"].as_array_mut().map(std::mem::take))
         .unwrap_or_default()
@@ -199,9 +199,9 @@ pub(super) async fn execute(app: &tauri::AppHandle, intent: Intent) -> Result<St
             }
             let pet = app.get_webview_window("main").ok_or("桌宠窗口还没准备好")?;
             if focus {
-                crate::desktop_runtime::cmd_desktop_focus(pet, app.state(), id)?;
+                crate::desktop_runtime::focus_desktop_target(pet, app.state(), id)?;
             } else {
-                crate::desktop_runtime::cmd_desktop_open(pet, app.state(), id).await?;
+                crate::desktop_runtime::open_desktop_target(pet, app.state(), id).await?;
             }
             Ok(format!(
                 "已{}「{title}」。",
