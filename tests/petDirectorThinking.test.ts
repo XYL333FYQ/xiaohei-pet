@@ -148,6 +148,37 @@ describe('PetDirector thinking state, VRMA clip scheduling, and walk yaw', () =>
     pet.dispose();
   });
 
+  it('swings the body against the drag direction and settles when the pointer stops', async () => {
+    const { pet, director } = await setupDirector();
+    let now = performance.now();
+    const settle = () => {
+      for (let i = 0; i < 40; i++) {
+        now += 16;
+        director.step(0.016, now);
+      }
+    };
+    const drag = (drift?: number) =>
+      tauri.listeners.get('evt_desktop_motion')?.({
+        payload: { phase: 'drag', facing: 1, progress: 0, seat_support: null, air_speed: 0, impact: 0, drift },
+      });
+
+    drag(70);
+    settle();
+    expect(director.tilt).toBeLessThan(-0.1);
+
+    drag(-70);
+    settle();
+    expect(director.tilt).toBeGreaterThan(0.25);
+
+    // 旧版后端没有 drift 字段时保持原来的轻微歪头
+    drag(undefined);
+    settle();
+    expect(director.tilt).toBeCloseTo(0.08, 2);
+
+    director.dispose();
+    pet.dispose();
+  });
+
   it('turns body ~±80deg towards travel direction while walking to prevent crab-walking', async () => {
     const { pet, director } = await setupDirector();
 
