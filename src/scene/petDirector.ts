@@ -323,7 +323,7 @@ export class PetDirector {
         heixiu.setSignText(input.sign_text);
         if (input.portal_move) this.portal();
       },
-      reset: () => {
+      reset: finished => {
         pet.setExternalPoseActive(false);
         this.autonomy(true);
         this.bodyPose = {};
@@ -335,7 +335,8 @@ export class PetDirector {
         options.model.getAdapter()?.setGazeTarget(0, 0);
         heixiu.setCount(0);
         heixiu.setSignText(undefined);
-        this.stopSpeech();
+        // 自然演完但朗读还没念完：留着气泡和声音，由 step() 等念完再收；被打断时照常立即收
+        if (!(finished && isTtsSpeaking())) this.stopSpeech();
       },
     });
     this.companion = new CompanionController({

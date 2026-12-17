@@ -113,6 +113,17 @@ describe('cloud choreography', () => {
     expect(timeline.running).toBe(false);
   });
 
+  it('tells reset whether the show ended by itself or was cut short', () => {
+    const reset = vi.fn();
+    const timeline = new Choreography({ move: vi.fn(), speak: vi.fn(), applyPose: vi.fn(), playAnimation: vi.fn(), reset });
+    timeline.start({ speech: '你好', motion_plan: { version: 2, cues: [{ id: 'p', start_ms: 0, duration_ms: 200, kind: 'pose', pose: { nod: 4 } }] } });
+    for (let i = 0; i < 12; i++) timeline.step(0.2);
+    expect(reset).toHaveBeenLastCalledWith(true);
+    timeline.start({ speech: '再见', motion_plan: { version: 2, cues: [{ id: 'p', start_ms: 0, duration_ms: 200, kind: 'pose', pose: { nod: 4 } }] } });
+    timeline.cancel();
+    expect(reset).toHaveBeenLastCalledWith(false);
+  });
+
   it('keeps a say bubble up long enough to read, however short the cue', () => {
     const long = '今天的任务我都帮你记下来了，下午三点提醒你开会，别忘了先把周报发给组长哦。';
     const plan = parseMotionPlan({ motion_plan: { version: 2, cues: [

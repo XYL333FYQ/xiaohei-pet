@@ -211,7 +211,8 @@ export interface ChoreographyOptions {
   attendImage?(kind: ImageAttention, point: ScreenPoint, signal: AbortSignal): boolean | Promise<boolean>;
   heixiu?(input: PetHeixiuInput): void;
   release?(track: Track): void;
-  reset(): void;
+  /** 演出结束时调用；finished 为 true 表示自然演完，false 表示被打断或取消。 */
+  reset(finished?: boolean): void;
 }
 
 interface ActiveCue {
@@ -277,14 +278,14 @@ export class Choreography {
     }
   }
 
-  cancel(): void {
+  cancel(finished = false): void {
     if (!this.planRunning) return;
     this.planRunning = false;
     for (const current of this.active.values()) current.controller.abort();
     this.active.clear();
     this.outcomes.clear();
     this.queue = [];
-    this.options.reset();
+    this.options.reset(finished);
   }
 
   private advance(): void {
@@ -315,7 +316,7 @@ export class Choreography {
       } else current.outcome = result;
       return false;
     });
-    if (!this.queue.length && !this.active.size && this.elapsed >= this.speechEnd) this.cancel();
+    if (!this.queue.length && !this.active.size && this.elapsed >= this.speechEnd) this.cancel(true);
   }
 
   private run(step: MotionStep, signal: AbortSignal): Outcome | Promise<Outcome> {
