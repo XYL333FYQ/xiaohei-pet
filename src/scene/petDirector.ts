@@ -10,6 +10,9 @@ import type { FormCoordinator } from './formCoordinator';
 import type { HeixiuEffect } from './heixiuEffect';
 import type { PetFSM } from './petFSM';
 import { isTtsSpeaking, speakWithLipSync, stopSpeechSynthesis } from './tts';
+import { plainBubbleText } from './plainText';
+
+export { plainBubbleText };
 import type { BaseAnimType, PetPoseInput, HitboxRect, RigMotion } from '../types/protocol';
 
 const ANIMATION: Partial<Record<DesktopPhase, BaseAnimType>> = {
@@ -19,16 +22,6 @@ const HEAD_OFFSET_PX = 190;
 const MAX_BUBBLE_CHARS = 96;
 const TTS_BUBBLE_GRACE_MS = 20_000;
 
-/** 聊天回复是 Markdown，头顶气泡只要文字：去掉粗体、行内代码、标题、列表符号，链接只留文字。 */
-export function plainBubbleText(raw: string): string {
-  return raw
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/(\*\*|__)(.+?)\1/g, '$2')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/^\s{0,3}(#{1,6}|[-*+]|\d+\.|>)\s+/gm, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
 
 interface DesktopMonitor {
   x: number;

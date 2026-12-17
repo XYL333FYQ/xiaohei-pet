@@ -138,6 +138,10 @@ describe('cloud choreography', () => {
     // 小黑咻举的牌子同样要留够看清的时间；不举牌时照原时长
     expect(c.seconds).toBe(1.8);
     expect(d.seconds).toBe(0.3);
+    const signed = parseMotionPlan({ motion_plan: { version: 2, cues: [
+      { id: 's', start_ms: 0, duration_ms: 2000, kind: 'heixiu', count: 1, sign_text: '**加油**' },
+    ] } });
+    expect((signed!.cues![0].step as { input: { sign_text?: string } }).input.sign_text).toBe('加油');
   });
 
   it('parses and schedules registered VRMA clips, dance durations, and rejects unknown clips', () => {
