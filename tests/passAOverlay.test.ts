@@ -62,6 +62,7 @@ describe('Pass A desktop overlay components', () => {
     expect(document.activeElement).toBe(items[items.length - 1]);
 
     menu.close();
+    expect(items).not.toContain(document.activeElement);
     items[0].focus();
     press('ArrowDown');
     expect(document.activeElement).toBe(items[0]);

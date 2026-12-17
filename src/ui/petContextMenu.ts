@@ -493,6 +493,9 @@ export class PetContextMenu {
   close(): void {
     if (!this.visible) return;
     this.visible = false;
+    // 焦点留在隐藏的按钮上会让下一次按键落空，关菜单时一并放掉
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && this.menuEl.contains(focused)) focused.blur();
     this.menuEl.style.display = 'none';
     this.options.onHitboxChange?.();
   }
