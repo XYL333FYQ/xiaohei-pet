@@ -25,7 +25,7 @@ import {
 import { disposeObject3DTree, normalizeAndGroundObject } from './rigAdapter';
 import { clampPoseInput } from './boneController';
 import { easeMotion, sampleHumanoidMotion } from './humanoidMotion';
-import { buildSafeVrmAnimationClip, parseVrmaBuffer } from './vrmaLoader';
+import { buildSafeVrmAnimationClip, parseVrmaBuffer, type BuildSafeClipOptions } from './vrmaLoader';
 import { createVrmExpressionDriver, mapEyeStyleToVrmBlink } from './vrmExpressions';
 import { createEarFlickScheduler } from './idleLife';
 import { createChairAndMask, parseChairGroup } from './vrmChairAndMask';
@@ -463,6 +463,7 @@ function createVrmRigAdapter(
     const clip = buildSafeVrmAnimationClip(vrmAnimation, vrm, {
       name: clipId,
       preserveHipsY: true,
+      swingLimits: getVrmaClip(clipId)?.swingLimits as BuildSafeClipOptions['swingLimits'],
     });
     clipCache.set(clipId, clip);
     return clip;

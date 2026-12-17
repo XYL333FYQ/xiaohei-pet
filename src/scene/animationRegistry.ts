@@ -17,6 +17,8 @@ export interface VrmaClipDefinition {
   groundFoot: boolean;
   /** 允许手停在脸前（例如打哈欠捂嘴）。默认 false：手会被自动压到下巴以下，避免挡脸。 */
   handsNearFace?: boolean;
+  /** 按骨骼收紧身体前后左右的倾斜上限（弧度），覆盖默认值。例如伸懒腰时头别仰太多、露出下巴底。 */
+  swingLimits?: Partial<Record<string, number>>;
   sourceKind?: VrmaSourceKind;
   license: string;
   source: string;
@@ -127,6 +129,8 @@ export const BUILTIN_VRMA_CLIPS: readonly VrmaClipDefinition[] = [
     license: 'MIT',
     source: 'https://github.com/tk256ailab/vrm-viewer',
     description: '舒展筋骨、放松深呼吸',
+    // 原动作仰头太多，正面看只剩下巴底和脖子，脸被挡住
+    swingLimits: { head: 0.12, neck: 0.1 },
   }),
   def({
     id: 'sleepy',

@@ -57,3 +57,11 @@ describe('limitSwing', () => {
     expect(DEFAULT_SWING_LIMITS[VRMHumanBoneName.Head]).toBeGreaterThan(0);
   });
 });
+
+describe('per-clip swing limits', () => {
+  it('keeps the stretch from tipping the head so far back that the face is hidden', async () => {
+    const { getVrmaClip } = await import('../src/scene/animationRegistry');
+    const relax = getVrmaClip('relax');
+    expect(relax?.swingLimits?.head).toBeLessThan(DEFAULT_SWING_LIMITS[VRMHumanBoneName.Head]!);
+  });
+});
