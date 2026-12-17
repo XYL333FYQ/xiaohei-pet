@@ -44,6 +44,7 @@ describe('PetDirector adaptive clickable bubble', () => {
       '早安！看看这篇，npm i 一下 小结 第一点'
     );
     expect(plainBubbleText('2*3=6，snake_case 保持原样')).toBe('2*3=6，snake_case 保持原样');
+    expect(plainBubbleText('这是*重点*，2*3*4 和 a * b 不动')).toBe('这是重点，2*3*4 和 a * b 不动');
   });
 
   it('adapts height without a 112px cap, truncates long text gracefully, reports hitbox, and opens chat on click', async () => {
