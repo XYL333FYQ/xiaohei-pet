@@ -1,7 +1,7 @@
 import { readLocal, writeLocal } from './localPreferences';
 
 export const GESTURE_HINT_SEEN_KEY = 'xiaohei.pet.gesture-hint-seen';
-export const PET_GESTURE_HINT_TEXT = '双击聊天 · 右键菜单 · 拖动换位';
+export const PET_GESTURE_HINT_TEXT = '双击聊天 · 右键菜单 · 拖动或甩出去';
 const DEFAULT_DISPLAY_MS = 5500;
 
 export interface PetGestureHintOptions {
