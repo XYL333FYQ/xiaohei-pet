@@ -1,4 +1,3 @@
-import { animeLookFor, applyAnimeLook } from './animeLook';
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
@@ -28,6 +27,7 @@ import { easeMotion, sampleHumanoidMotion } from './humanoidMotion';
 import { buildSafeVrmAnimationClip, parseVrmaBuffer, type BuildSafeClipOptions } from './vrmaLoader';
 import { createVrmExpressionDriver, mapEyeStyleToVrmBlink } from './vrmExpressions';
 import { createEarFlickScheduler } from './idleLife';
+import { animeLookFor, applyAnimeLook } from './animeLook';
 import { createChairAndMask, parseChairGroup } from './vrmChairAndMask';
 
 export { mapEyeStyleToVrmBlink };
@@ -913,6 +913,8 @@ function createVrmRigAdapter(
     upper.updateMatrixWorld(true);
   };
   const keepHandsOffFace = (dt: number, weight: number, allow: boolean, skip: { left: boolean; right: boolean }): void => {
+    // 程序化动作（拖拽、爬窗等）或允许手靠近脸的动作里，且没有残留的下压角度时，整段跳过，省一次整棵骨骼树的矩阵更新
+    if ((allow || weight <= 0.001) && faceGuard.left < 1e-3 && faceGuard.right < 1e-3) return;
     const alpha = dt > 0 ? 1 - Math.exp(-14 * dt) : 1;
     root.updateMatrixWorld(true);
     for (const side of ['left', 'right'] as const) {
