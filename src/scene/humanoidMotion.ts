@@ -264,10 +264,11 @@ function sampleArm(
     }
   }
   if (gesture === 'relaxed' && seatBlend > 0) {
-    upperPitch = mix(upperPitch, 0.43 + 0.06 * breath, seatBlend);
+    // 坐着时手自然搭在腿上：上臂基本下垂、小臂弯向前；原来手臂往前伸、手悬在膝盖上方，像僵尸
+    upperPitch = mix(upperPitch, 0.15 + 0.06 * breath, seatBlend);
     upperYaw = mix(upperYaw, -0.22, seatBlend);
     upperRoll = mix(upperRoll, 1.06, seatBlend);
-    elbowFlex = mix(elbowFlex, -0.48, seatBlend);
+    elbowFlex = mix(elbowFlex, -1.15, seatBlend);
     wristRoll = mix(wristRoll, -0.10, seatBlend);
   }
   // These are local offsets from the picked pose. The rig slerps to the final
