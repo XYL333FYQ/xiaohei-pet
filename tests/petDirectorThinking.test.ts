@@ -165,6 +165,7 @@ describe('PetDirector thinking state, VRMA clip scheduling, and walk yaw', () =>
     drag(70);
     settle();
     expect(director.tilt).toBeLessThan(-0.1);
+    expect(director.grabPivot).toBeGreaterThan(0.95);
 
     drag(-70);
     settle();
@@ -174,6 +175,13 @@ describe('PetDirector thinking state, VRMA clip scheduling, and walk yaw', () =>
     drag(undefined);
     settle();
     expect(director.tilt).toBeCloseTo(0.08, 2);
+
+    // 松手后支点回到脚底，落地踉跄时脚不会在地上滑
+    tauri.listeners.get('evt_desktop_motion')?.({
+      payload: { phase: 'stumble', facing: 1, progress: 0, seat_support: null, air_speed: 0, impact: 40, drift: 0 },
+    });
+    settle();
+    expect(director.grabPivot).toBeLessThan(0.05);
 
     director.dispose();
     pet.dispose();

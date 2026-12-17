@@ -142,6 +142,24 @@ export function projectScreenHitbox(
 /**
  * 沿相机射线将屏幕 NDC 坐标反投影到世界平面 `z = 0`。
  */
+/**
+ * 舞台绕自身原点（脚底）转 theta 时，算出新的原点位置，让 pivot 这个点看起来没动。
+ * 用在拖拽摆动上：鼠标抓住的位置当支点，身体绕着手摆，而不是绕脚转、让抓住的地方滑走。
+ * 坐标在 z=0 平面上，y 向上，theta 逆时针为正。
+ */
+export function pivotStageOrigin(
+  origin: { x: number; y: number },
+  pivot: { x: number; y: number },
+  theta: number,
+  target = new THREE.Vector3()
+): THREE.Vector3 {
+  const dx = origin.x - pivot.x;
+  const dy = origin.y - pivot.y;
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+  return target.set(pivot.x + c * dx - s * dy, pivot.y + s * dx + c * dy, 0);
+}
+
 export function unprojectNdcToZ0(
   ndcX: number,
   ndcY: number,

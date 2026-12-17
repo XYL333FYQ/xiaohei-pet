@@ -40,6 +40,7 @@ import {
   HeadRubDetector,
   PetFSM,
   PetPointerController,
+  pivotStageOrigin,
   projectScreenHitbox,
   unprojectNdcToZ0,
 } from './scene/petFSM';
@@ -862,6 +863,8 @@ export async function bootstrapPetWindow(): Promise<void> {
   });
 
   // Pointer & wheel interaction handling
+  /** 最近一次拖拽时鼠标按下的位置（窗口内逻辑像素），拖拽摆动以它为支点 */
+  let dragGrabPx: { x: number; y: number } | null = null;
   const headRubDetector = new HeadRubDetector();
   pointerController = new PetPointerController({
     domElement: renderer.domElement,
@@ -892,6 +895,7 @@ export async function bootstrapPetWindow(): Promise<void> {
       : undefined,
     onNativeDrag: inTauri ? (x, y) => {
       gestureHint.markInteracted();
+      dragGrabPx = { x, y };
       void dragWindow(x, y).catch(error => console.warn('Failed to drag desktop window', error));
     } : undefined,
   });
@@ -963,6 +967,7 @@ export async function bootstrapPetWindow(): Promise<void> {
 
   // Sync stage world position via exact camera ray unprojection + bounce transform
   const stageWorldPos = new THREE.Vector3();
+  const stageGrabWorld = new THREE.Vector3();
   const stageDragPlane = new THREE.Plane();
   const stageRay = new THREE.Ray();
   const stageCamDir = new THREE.Vector3();
@@ -1008,6 +1013,15 @@ export async function bootstrapPetWindow(): Promise<void> {
         camera.updateMatrixWorld();
       }
       unprojectNdcToZ0(ndcX, ndcY, camera, stageWorldPos);
+      const tilt = director?.tilt ?? 0;
+      const grabBlend = director?.grabPivot ?? 0;
+      if (dragGrabPx && grabBlend > 1e-3 && Math.abs(tilt) > 1e-4) {
+        // 拖拽时绕鼠标抓住的点摆（抓着头拖，头就一直在鼠标下面）；松手后支点平滑回到脚底
+        const pivotX = pos.x + (dragGrabPx.x - pos.x) * grabBlend;
+        const pivotY = pos.y + (dragGrabPx.y - pos.y) * grabBlend;
+        unprojectNdcToZ0((pivotX / w) * 2 - 1, -(pivotY / h) * 2 + 1, camera, stageGrabWorld);
+        pivotStageOrigin(stageWorldPos, stageGrabWorld, tilt, stageWorldPos);
+      }
       petStage.position.set(stageWorldPos.x, stageWorldPos.y, 0);
     } else {
       const groundNdcY = -(0.86 * 2 - 1);

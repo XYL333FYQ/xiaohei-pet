@@ -121,6 +121,11 @@ export class PetDirector {
   tilt = 0;
   /** 后端给的水平速度（-1..1），拖拽和被抛出时用来做身体摆动 */
   private drift = 0;
+  /**
+   * 摆动支点在“鼠标抓点”和“脚底”之间的混合：拖拽时为 1（绕手摆），
+   * 松手后平滑回到 0（绕脚），这样落地踉跄时脚不会在地上滑。
+   */
+  grabPivot = 0;
 
   constructor(private readonly options: DirectorOptions) {
     const { root, pet, bones, heixiu } = options;
@@ -708,6 +713,7 @@ export class PetDirector {
     const tip = dragTilt(this.phase, this.drift);
     this.yaw = MathUtils.damp(this.yaw, targetYaw, 10, dt);
     this.tilt = MathUtils.damp(this.tilt, tip, 12, dt);
+    this.grabPivot = MathUtils.damp(this.grabPivot, this.phase === 'drag' ? 1 : 0, 9, dt);
   }
 
   dispose(): void {
