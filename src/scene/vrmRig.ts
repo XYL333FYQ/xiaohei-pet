@@ -216,24 +216,25 @@ function parseVrmBuffer(buffer: ArrayBuffer): Promise<VRM> {
 function getVrmEarPresetEuler(
   preset: EarPresetType,
   side: 'left' | 'right',
-  time: number
+  time: number,
+  target = new THREE.Euler()
 ): THREE.Euler {
   const s = side === 'left' ? 1 : -1;
   switch (preset) {
     case 'alert':
-      return new THREE.Euler(-0.14, 0, -s * 0.16);
+      return target.set(-0.14, 0, -s * 0.16);
     case 'droop':
-      return new THREE.Euler(0.18, 0, s * 0.38);
+      return target.set(0.18, 0, s * 0.38);
     case 'airplane_angry':
-      return new THREE.Euler(0.28, -s * 0.22, s * 0.72);
+      return target.set(0.28, -s * 0.22, s * 0.72);
     case 'twitch': {
       const wave =
         side === 'right' ? Math.sin(time * 14) : Math.cos(time * 7) * 0.3;
-      return new THREE.Euler(-0.06, 0, s * (0.1 + 0.22 * Math.abs(wave)));
+      return target.set(-0.06, 0, s * (0.1 + 0.22 * Math.abs(wave)));
     }
     case 'neutral':
     default:
-      return new THREE.Euler(0, 0, 0);
+      return target.set(0, 0, 0);
   }
 }
 
@@ -348,6 +349,8 @@ function createVrmRigAdapter(
   }
 
   const tmpEuler = new THREE.Euler();
+  const earEulerL = new THREE.Euler();
+  const earEulerR = new THREE.Euler();
   const tmpQuat = new THREE.Quaternion();
   const tmpDeltaQuat = new THREE.Quaternion();
 
@@ -937,8 +940,8 @@ function createVrmRigAdapter(
   const applyExtraBoneOffsets = (): void => {
     const earPreset: EarPresetType =
       currentAnim === 'drag' && currentPose.ears === 'neutral' ? 'droop' : currentPose.ears;
-    const earLEuler = getVrmEarPresetEuler(earPreset, 'left', animTime);
-    const earREuler = getVrmEarPresetEuler(earPreset, 'right', animTime);
+    const earLEuler = getVrmEarPresetEuler(earPreset, 'left', animTime, earEulerL);
+    const earREuler = getVrmEarPresetEuler(earPreset, 'right', animTime, earEulerR);
     if (earPreset === 'neutral' && EAR_FLICK_ANIMS.has(currentAnim)) {
       addEarFlick(earLEuler, 'left', earFlickState.left);
       addEarFlick(earREuler, 'right', earFlickState.right);
