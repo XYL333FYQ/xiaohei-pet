@@ -109,7 +109,7 @@ describe('cloud choreography', () => {
     expect(pose).not.toHaveBeenCalled();
     // 话还没说完，演出等气泡读完再收尾
     expect(timeline.running).toBe(true);
-    for (let i = 0; i < 7; i++) timeline.step(0.2);
+    for (let i = 0; i < 8; i++) timeline.step(0.2);
     expect(timeline.running).toBe(false);
   });
 
@@ -118,10 +118,15 @@ describe('cloud choreography', () => {
     const plan = parseMotionPlan({ motion_plan: { version: 2, cues: [
       { id: 'a', start_ms: 0, duration_ms: 500, kind: 'say', text: long },
       { id: 'b', start_ms: 0, duration_ms: 6000, kind: 'say', text: '好' },
+      { id: 'c', start_ms: 0, duration_ms: 300, kind: 'heixiu', count: 2, sign_text: '小心' },
+      { id: 'd', start_ms: 0, duration_ms: 300, kind: 'heixiu', count: 1 },
     ] } });
-    const [a, b] = plan!.cues!.map(cue => cue.step as { seconds: number });
+    const [a, b, c, d] = plan!.cues!.map(cue => cue.step as { seconds: number });
     expect(a.seconds).toBeCloseTo(long.length * 0.075, 5);
     expect(b.seconds).toBe(6);
+    // 小黑咻举的牌子同样要留够看清的时间；不举牌时照原时长
+    expect(c.seconds).toBe(1.8);
+    expect(d.seconds).toBe(0.3);
   });
 
   it('parses and schedules registered VRMA clips, dance durations, and rejects unknown clips', () => {

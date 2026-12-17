@@ -119,8 +119,10 @@ function parseStep(value: unknown): MotionStep | undefined {
     return { kind, text, seconds: Math.max(readable, seconds(step.seconds, readable)) };
   }
   if (kind === 'heixiu' && typeof step.count === 'number' && Number.isFinite(step.count)) {
-    return { kind, input: { count: Math.max(0, Math.min(3, Math.round(step.count))),
-      sign_text: cleanText(step.sign_text, 100) }, seconds: seconds(step.seconds, 1) };
+    const signText = cleanText(step.sign_text, 100);
+    const requested = seconds(step.seconds, 1);
+    return { kind, input: { count: Math.max(0, Math.min(3, Math.round(step.count))), sign_text: signText },
+      seconds: signText ? Math.max(speechDuration(signText), requested) : requested };
   }
   if (kind === 'look_at_image' || kind === 'point_at_image') {
     if (!screenCoordinate(step.screen_x) || !screenCoordinate(step.screen_y)) return;
