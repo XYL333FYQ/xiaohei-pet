@@ -17,7 +17,7 @@ Windows 人形桌宠与 AI 桌面伴侣。默认黑发形态，可在设置与�
 - 支持 DeepSeek 官方预设及任意兼容 OpenAI 协议的自定义 `Base URL` 与模型 ID，仅对 DeepSeek 端点或模型按需下发 `thinking` 参数；流式 SSE 读取内置深度追踪（仅抽取顶层 `speech`）与截断文本抢救，支持剥离 JSON 代码围栏与完整 HTTP 错误摘要。API Key 加密托管于 **Windows 凭据管理器**。
 - 记忆与会话：`memories` 表内置 `300` 条容量上限与重要度+LRU（`importance`、`last_used_at`、`hit_count`）自动淘汰机制，结合中文停用词过滤和 2-gram TF 相关性检索；`conversations` 支持关键词搜索（标题及历史消息）、内联重命名与二次确认级联删除。
 - 桌面交互与隐私边界：支持 `Alt+X` 剪贴板入草稿、`Alt+A` 框选截屏、`Ctrl+V` 贴图与本地图片选择、单条消息复制、流式生成不锁输入、陪看「在对话中继续聊」衔接以及桌宠文件/图片拖拽直接触发聊/办公草稿；所有前缀与陪看窗口采集中均经过 `is_sensitive_window` 过滤密码管理器（如 1Password/Bitwarden/KeePass）、隐私/无痕浏览器与网银窗口。
-- 陪伴模式与零开销定时器：前端提供本地零 Token 的 `CompanionTimer`（番茄钟 25/5 分钟、自定义提醒、尊重 `quiet` 静默的久坐与深夜轻量关怀）；文字优先在头顶气泡展示，且可在通用设置中开启默认关闭的实验性 Web Speech 语音朗读与动态口型驱动（`xiaohei.tts.enabled`）。
+- 陪伴模式与零开销定时器：前端提供本地零 Token 的 `CompanionTimer`（番茄钟 25/5 分钟、自定义提醒、尊重 `quiet` 静默的久坐与深夜轻量关怀）；文字优先在头顶气泡展示，且可在通用设置中开启默认关闭的实验性 Web Speech 语音朗读与动态口型驱动（`xiaohei.tts.enabled`），朗读不念网址、链接地址和 emoji，开启时气泡等这句念完再收（最多多留 `20s`，被拖动等打断时立即停）；头顶气泡和小黑咻举牌只显示文字，不露 Markdown 符号。
 - MotionPlanV2 编排与建议卡：大模型返回的多轨时间轴（最高 `35s`）需通过前端关节限位与 Rust 动作/目标白名单双重校验；AI 返回的 `office_suggestion` 仅作为聊天区内“交给小黑办公”建议确认卡预填草稿，**严禁不经人工确认自动触发工作区任务或写文件**。
 
 ## 办公与安全隔离
