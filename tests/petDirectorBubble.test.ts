@@ -4,7 +4,7 @@ import { BoneController } from '../src/scene/boneController';
 import { FormCoordinator } from '../src/scene/formCoordinator';
 import { HeixiuEffect } from '../src/scene/heixiuEffect';
 import { PetFSM } from '../src/scene/petFSM';
-import { PetDirector } from '../src/scene/petDirector';
+import { ensureBubbleTheme, PetDirector } from '../src/scene/petDirector';
 
 const tauri = vi.hoisted(() => {
   const listeners = new Map<string, (e: { payload: unknown }) => void>();
@@ -193,5 +193,17 @@ describe('PetDirector adaptive clickable bubble', () => {
     model.dispose();
     heixiu.dispose();
     root.remove();
+  });
+});
+
+describe('bubble theme', () => {
+  it('follows the system light and dark mode with one shared style tag', () => {
+    ensureBubbleTheme();
+    ensureBubbleTheme();
+    const tags = document.head.querySelectorAll('#xh-bubble-theme');
+    expect(tags.length).toBe(1);
+    const css = tags[0].textContent ?? '';
+    expect(css).toContain('prefers-color-scheme: dark');
+    expect(css).toContain('--xh-bubble-bg');
   });
 });

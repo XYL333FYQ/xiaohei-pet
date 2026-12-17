@@ -42,6 +42,39 @@ interface DirectorOptions {
   onHitboxChange?: () => void;
 }
 
+const BUBBLE_THEME_ID = 'xh-bubble-theme';
+
+/**
+ * 头顶气泡和办公徽章的配色：跟随系统浅色/深色（规范红线 4）。
+ * 颜色放在 CSS 变量里，深色模式下整体换一套，不再固定白底。
+ */
+export function ensureBubbleTheme(): void {
+  if (typeof document === 'undefined' || document.getElementById(BUBBLE_THEME_ID)) return;
+  const style = document.createElement('style');
+  style.id = BUBBLE_THEME_ID;
+  style.textContent = `
+    :root {
+      --xh-bubble-text: #16222a;
+      --xh-bubble-muted: #475569;
+      --xh-bubble-bg: rgba(250, 252, 255, 0.92);
+      --xh-bubble-border: rgba(15, 23, 42, 0.12);
+      --xh-bubble-shadow: 0 8px 22px rgba(15, 23, 42, 0.14);
+      --xh-bubble-accent: #0071e3;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --xh-bubble-text: #f5f5f7;
+        --xh-bubble-muted: #a1a1a6;
+        --xh-bubble-bg: rgba(34, 34, 38, 0.9);
+        --xh-bubble-border: rgba(255, 255, 255, 0.14);
+        --xh-bubble-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+        --xh-bubble-accent: #0a84ff;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
 export class PetDirector {
   private readonly desktop = new DesktopMotionBridge();
   private readonly choreography: Choreography;
@@ -78,6 +111,7 @@ export class PetDirector {
 
   constructor(private readonly options: DirectorOptions) {
     const { root, pet, bones, heixiu } = options;
+    ensureBubbleTheme();
     this.bubble.type = 'button';
     this.bubble.setAttribute('role', 'status');
     this.bubble.setAttribute('aria-label', '点击打开聊天窗口查看完整回复');
@@ -101,11 +135,11 @@ export class PetDirector {
       'padding:9px 13px',
       'box-sizing:border-box',
       'border-radius:14px',
-      'color:#16222a',
-      'background:rgba(250,252,255,0.92)',
+      'color:var(--xh-bubble-text)',
+      'background:var(--xh-bubble-bg)',
       'backdrop-filter:blur(12px)',
-      'border:1px solid rgba(15,23,42,0.12)',
-      'box-shadow:0 8px 22px rgba(15,23,42,0.14)',
+      'border:1px solid var(--xh-bubble-border)',
+      'box-shadow:var(--xh-bubble-shadow)',
       'font:13.5px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif',
       'overflow-wrap:anywhere',
       'z-index:24',
@@ -114,7 +148,7 @@ export class PetDirector {
       'display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden;width:100%;';
     this.bubbleHint.textContent = '点击查看完整回复 ›';
     this.bubbleHint.style.cssText =
-      'display:none;font-size:11px;line-height:1.2;color:#475569;opacity:0.85;';
+      'display:none;font-size:11px;line-height:1.2;color:var(--xh-bubble-muted);opacity:0.85;';
     this.bubble.append(this.bubbleText, this.bubbleHint);
     this.bubble.addEventListener('pointerdown', (evt) => {
       evt.stopPropagation();
@@ -137,19 +171,19 @@ export class PetDirector {
       'gap:6px',
       'max-width:calc(100% - 28px)',
       'padding:6px 12px',
-      'border:1px solid rgba(15,23,42,0.14)',
+      'border:1px solid var(--xh-bubble-border)',
       'border-radius:999px',
-      'background:rgba(250,252,255,0.94)',
+      'background:var(--xh-bubble-bg)',
       'backdrop-filter:blur(16px) saturate(170%)',
       '-webkit-backdrop-filter:blur(16px) saturate(170%)',
       'box-shadow:0 8px 22px rgba(15,23,42,0.16)',
-      'color:#1d1d1f',
+      'color:var(--xh-bubble-text)',
       'font:600 12px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif',
       'cursor:pointer',
       'white-space:nowrap',
     ].join(';');
     this.officeDot.style.cssText =
-      'width:7px;height:7px;border-radius:999px;flex-shrink:0;background:#0071e3;';
+      'width:7px;height:7px;border-radius:999px;flex-shrink:0;background:var(--xh-bubble-accent);';
     this.officePointer.style.cssText = [
       'position:absolute',
       'left:50%',
