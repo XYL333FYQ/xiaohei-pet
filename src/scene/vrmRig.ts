@@ -625,8 +625,13 @@ function createVrmRigAdapter(
     }
   };
 
+  // 走路时身体侧过去约 80°，正侧面只剩一条脸的轮廓，还被耳朵挡住。
+  // 像动画里那样边走边把头回过来看向屏幕：身体照样走，脸保持约 3/4 朝向用户。
+  let walkLook = 0;
+  const WALK_LOOK_YAW = 0.62;
   const applyHumanoidPoseOffsets = (): void => {
-    const yawRad = THREE.MathUtils.degToRad(currentPose.head_yaw);
+    const walkLookYaw = -WALK_LOOK_YAW * walkLook * (motion.facing >= 0 ? 1 : -1);
+    const yawRad = THREE.MathUtils.degToRad(currentPose.head_yaw) + walkLookYaw * 0.62;
     const nodAngle = currentPose.nod * (0.5 - 0.5 * Math.cos(animTime * 4.6));
     const pitchRad = THREE.MathUtils.degToRad(currentPose.head_pitch + nodAngle);
     const rollRad = THREE.MathUtils.degToRad(currentPose.head_roll);
@@ -634,7 +639,7 @@ function createVrmRigAdapter(
     // VRMUtils.rotateVRM0(vrm) rotates vrm.scene by Math.PI around Y, leaving normalized bones
     // in VRM 0.x local space (-Z forward, -X viewer's right), so X/Z angles are negated while Y stays +yawRad.
     applyHumanoidWithOffset(bones.head, -pitchRad, yawRad, -rollRad);
-    applyHumanoidWithOffset(bones.neck, -pitchRad * 0.25, yawRad * 0.25, 0);
+    applyHumanoidWithOffset(bones.neck, -pitchRad * 0.25, yawRad * 0.25 + walkLookYaw * 0.38, 0);
 
     const spineOffset = currentPose.spine_arch * 0.16;
     const bodyYaw = THREE.MathUtils.degToRad(currentPose.body_yaw);
@@ -658,6 +663,7 @@ function createVrmRigAdapter(
       : 0;
 
     const anim = currentAnim === 'sit' && !supported ? 'idle' : currentAnim;
+    walkLook = dt > 0 ? THREE.MathUtils.damp(walkLook, anim === 'walk' ? 1 : 0, 6, dt) : anim === 'walk' ? 1 : 0;
     const physicsLocked = PHYSICS_LOCKED_ANIMS.has(anim) || seatBlend > 0.01;
     if (physicsLocked) {
       overrideClipId = null;
@@ -796,6 +802,12 @@ function createVrmRigAdapter(
     // 4. 顶层叠加头部/躯干眼神倾角姿态偏移
     applyHumanoidPoseOffsets();
 
+    // 5. 动捕手臂不挡脸（只作用于 VRMA 驱动的手臂，程序化手势如挥手保持原样）
+    {
+      const def = activeClipId ? getVrmaClip(activeClipId) : undefined;
+      keepHandsOffFace(dt, vrmaWeight, !!def?.handsNearFace, { left: leftOverride, right: rightOverride });
+    }
+
     // 同步矩阵确保下方脚踝与骨盆世界坐标即刻反映本帧骨骼变化
     root.updateMatrixWorld(true);
 
@@ -822,7 +834,12 @@ function createVrmRigAdapter(
       const pelvis = from + seatY + pelvisPadding - localHeight(bones.hips);
       const contact = easeMotion((seatBlend - 0.12) / 0.78);
       // 先脚部承重过渡，再将重心平滑移至椅面/窗沿
-      vrm.scene.position.y = THREE.MathUtils.lerp(dampedFootAnchor, pelvis, contact);
+      const seatedY = THREE.MathUtils.lerp(dampedFootAnchor, pelvis, contact);
+      // 坐地面椅子时脚不能穿进地板：上一个动捕动作还在淡出、腿还没弯下来时，
+      // 先等腿弯，身体再落到椅面上（窗沿坐姿是腿悬空，不受这条限制）。
+      // 完全坐稳后让位给椅面高度（坐姿脚掌本就略低于站立地面），只在过渡中托底。
+      const floorGuard = footAnchor - contact * contact * 0.06 * targetHeight;
+      vrm.scene.position.y = motion.seatSupport === 'floor' ? Math.max(seatedY, floorGuard) : seatedY;
     } else if (anim === 'fall' || anim === 'jump') {
       vrm.scene.position.y = floorHeight + airborneOffset * (1 - easeMotion(animElapsed / 0.34));
     } else if (!physicsLocked && vrmaGroundBlend < 0.999) {
@@ -832,6 +849,84 @@ function createVrmRigAdapter(
       vrm.scene.position.y = dampedFootAnchor;
     } else {
       vrm.scene.position.y = THREE.MathUtils.lerp(from, floorHeight, alpha);
+    }
+  };
+
+  // —— 手不挡脸 ——
+  // 动捕是按成人比例录的。小黑头大、脖子短、肩膀几乎贴着下巴，
+  // 成人在胸前拍手、挥手时，手到小黑这里就正好落在脸前或腮边。
+  // 每帧检查指尖：若在脸的范围内且高过下巴，就绕肩把上臂往下压，
+  // 压的角度做阻尼平滑，避免一帧一跳。
+  const faceGuard = { left: 0, right: 0 };
+  const faceTmp = {
+    tip: new THREE.Vector3(),
+    head: new THREE.Vector3(),
+    pivot: new THREE.Vector3(),
+    arm: new THREE.Vector3(),
+    axis: new THREE.Vector3(),
+    q: new THREE.Quaternion(),
+    parentQ: new THREE.Quaternion(),
+    worldQ: new THREE.Quaternion(),
+  };
+  const fingerTips = {
+    left: getHumanoidBone(vrm, VRMHumanBoneName.LeftMiddleDistal) ?? bones.leftHand,
+    right: getHumanoidBone(vrm, VRMHumanBoneName.RightMiddleDistal) ?? bones.rightHand,
+  };
+  const FACE_HALF_WIDTH = 0.16 * targetHeight;
+  const CHIN_MARGIN = 0.03 * targetHeight;
+  const faceDropAngle = (side: 'left' | 'right'): number => {
+    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+    const tipNode = fingerTips[side];
+    if (!upper || !tipNode || !bones.head) return 0;
+    const { tip, head, pivot, arm } = faceTmp;
+    root.worldToLocal(tipNode.getWorldPosition(tip));
+    root.worldToLocal(bones.head.getWorldPosition(head));
+    root.worldToLocal(upper.getWorldPosition(pivot));
+    const chinY = head.y - CHIN_MARGIN;
+    const overFace = Math.abs(tip.x - head.x) < FACE_HALF_WIDTH && tip.z > head.z - 0.02 * targetHeight;
+    if (!overFace || tip.y <= chinY) return 0;
+    arm.subVectors(tip, pivot);
+    const reach = Math.max(arm.length(), 1e-4);
+    // 小角度近似：指尖沿圆弧下移 (tip.y - chinY) 需要的转角
+    return Math.min(1.1, Math.asin(Math.min(1, (tip.y - chinY) / reach)) * 1.15);
+  };
+  const rotateUpperArmDown = (side: 'left' | 'right', angle: number): void => {
+    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+    const tipNode = fingerTips[side];
+    if (!upper || !tipNode || !upper.parent || angle <= 1e-4) return;
+    const { tip, pivot, arm, axis, q, parentQ, worldQ } = faceTmp;
+    upper.getWorldPosition(pivot);
+    tipNode.getWorldPosition(tip);
+    arm.subVectors(tip, pivot);
+    // 转轴 = 手臂方向 × 世界向下，绕它转正角度就是把指尖往下带
+    axis.set(0, -1, 0).applyQuaternion(root.getWorldQuaternion(q));
+    axis.crossVectors(arm, axis);
+    if (axis.lengthSq() < 1e-10) return;
+    axis.normalize();
+    q.setFromAxisAngle(axis, angle);
+    upper.getWorldQuaternion(worldQ);
+    worldQ.premultiply(q);
+    upper.parent.getWorldQuaternion(parentQ);
+    upper.quaternion.copy(parentQ.invert().multiply(worldQ));
+    upper.updateMatrixWorld(true);
+  };
+  const keepHandsOffFace = (dt: number, weight: number, allow: boolean, skip: { left: boolean; right: boolean }): void => {
+    const alpha = dt > 0 ? 1 - Math.exp(-14 * dt) : 1;
+    root.updateMatrixWorld(true);
+    for (const side of ['left', 'right'] as const) {
+      const need = allow || skip[side] || weight <= 0.001 ? 0 : faceDropAngle(side) * weight;
+      // 往下压要快（别让手先盖住脸），松开回原位慢一点
+      const rate = need > faceGuard[side] ? alpha : alpha * 0.45;
+      faceGuard[side] += (need - faceGuard[side]) * rate;
+      if (faceGuard[side] > 1e-3) {
+        rotateUpperArmDown(side, faceGuard[side]);
+        // 再查一遍，单步小角度近似不够时补齐，保证这一帧就不挡脸
+        const rest = allow || skip[side] ? 0 : faceDropAngle(side) * weight;
+        if (rest > 0.01) {
+          rotateUpperArmDown(side, rest);
+          faceGuard[side] += rest;
+        }
+      }
     }
   };
 

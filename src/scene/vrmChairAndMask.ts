@@ -30,11 +30,13 @@ export function createChairAndMask(
   const chairMaterials = new Set<THREE.Material>();
   let seatSurface = 0;
   let chairOpacity = 0;
+  let chairRestY = 0;
 
   if (chair) {
     chair.name = 'xiaohei-chair';
     chair.scale.setScalar(targetHeight);
     chair.visible = false;
+    chairRestY = chair.position.y;
     chair.traverse((object) => {
       if (object.userData.seatSurface === true) {
         seatSurface = new THREE.Box3().setFromObject(object).max.y;
@@ -79,11 +81,16 @@ export function createChairAndMask(
       ledgeMask.rotation.y = -root.rotation.y;
 
       if (chair) {
-        const opacity =
+        // 椅子不再一闪就冒出来：淡入同时从略小、略低处轻轻“落”到位，
+        // 小黑往下坐的那一刻椅子刚好到齐。
+        const appear =
           motion.seatSupport === 'floor' && leaving
-            ? easeMotion(seatBlend * 3.4)
+            ? easeMotion(seatBlend * 1.9)
             : 0;
+        const opacity = appear;
         chair.visible = opacity > 0.001;
+        chair.scale.setScalar(targetHeight * (0.86 + 0.14 * appear));
+        chair.position.y = chairRestY + (1 - appear) * 0.05 * targetHeight;
         if (opacity !== chairOpacity) {
           chairOpacity = opacity;
           for (const material of chairMaterials) {

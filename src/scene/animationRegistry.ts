@@ -15,6 +15,8 @@ export interface VrmaClipDefinition {
   fadeOutSec: number;
   /** Whether to anchor the ankles to floor height during playback. */
   groundFoot: boolean;
+  /** 允许手停在脸前（例如打哈欠捂嘴）。默认 false：手会被自动压到下巴以下，避免挡脸。 */
+  handsNearFace?: boolean;
   sourceKind?: VrmaSourceKind;
   license: string;
   source: string;
@@ -137,6 +139,7 @@ export const BUILTIN_VRMA_CLIPS: readonly VrmaClipDefinition[] = [
     license: 'MIT',
     source: 'https://github.com/tk256ailab/vrm-viewer',
     description: '犯困晃头打盹循环',
+    handsNearFace: true,
   }),
   def({
     id: 'look_around',
