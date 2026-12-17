@@ -11,6 +11,8 @@ import {
 export interface BuildSafeClipOptions {
   name?: string;
   preserveHipsY?: boolean;
+  /** 各骨骼绕竖直轴的最大扭转（弧度），未给出的沿用 DEFAULT_YAW_LIMITS。 */
+  yawLimits?: Partial<Record<VRMHumanBoneName, number>>;
 }
 
 const EXCLUDED_VRMA_BONES = new Set<VRMHumanBoneName>([
@@ -171,6 +173,48 @@ export function clearCustomVrmaCache(clipIds?: readonly string[]): void {
 }
 
 /**
+ * 躯干到头部每节骨骼允许的扭转上限。合起来约 ±55°，
+ * 东张西望时仍能明显转头，但脸始终有大半朝向屏幕。
+ */
+export const DEFAULT_YAW_LIMITS: Partial<Record<VRMHumanBoneName, number>> = {
+  [VRMHumanBoneName.Hips]: 0.3,
+  [VRMHumanBoneName.Spine]: 0.08,
+  [VRMHumanBoneName.Chest]: 0.08,
+  [VRMHumanBoneName.UpperChest]: 0.06,
+  [VRMHumanBoneName.Neck]: 0.18,
+  [VRMHumanBoneName.Head]: 0.26,
+};
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+
+/**
+ * 把一串骨骼局部四元数 (x, y, z, w) 拆成「绕 Y 轴的扭转」与「其余摆动」，
+ * 用 tanh 把扭转角平滑压到 ±maxYaw 以内，再合成回去。
+ * 小角度几乎不变，大角度渐近上限，不会出现硬截断的停顿感。
+ */
+export function limitYaw(values: ArrayLike<number>, maxYaw: number): Float32Array {
+  const out = new Float32Array(values.length);
+  const q = new THREE.Quaternion();
+  const twist = new THREE.Quaternion();
+  const swing = new THREE.Quaternion();
+  for (let i = 0; i + 3 < values.length; i += 4) {
+    q.set(values[i], values[i + 1], values[i + 2], values[i + 3]).normalize();
+    let yaw = 2 * Math.atan2(q.y, q.w);
+    if (yaw > Math.PI) yaw -= 2 * Math.PI;
+    if (yaw < -Math.PI) yaw += 2 * Math.PI;
+    twist.setFromAxisAngle(Y_AXIS, yaw);
+    swing.copy(q).multiply(twist.invert());
+    const limitedYaw = maxYaw > 0 ? maxYaw * Math.tanh(yaw / maxYaw) : 0;
+    twist.setFromAxisAngle(Y_AXIS, limitedYaw);
+    swing.multiply(twist).normalize();
+    out[i] = swing.x;
+    out[i + 1] = swing.y;
+    out[i + 2] = swing.z;
+    out[i + 3] = swing.w;
+  }
+  return out;
+}
+
+/**
  * 仅从 VRMAnimation 提取适配目标 VRM 版本（0.x / 1.0）的纯人形骨骼轨道，
  * 严格隔离 expressionTracks 与 lookAtTrack（绝不触碰空绑定表情与眼球），
  * 并锁定 hips 水平 X/Z 位移防止桌宠走出 360x440 透明窗口。
@@ -224,6 +268,17 @@ export function buildSafeVrmAnimationClip(
       continue;
     }
     if (!hasOnlyFiniteValues(track.times) || !hasOnlyFiniteValues(track.values)) {
+      continue;
+    }
+    const yawLimit = options?.yawLimits?.[boneName] ?? DEFAULT_YAW_LIMITS[boneName];
+    if (yawLimit !== undefined && track.values.length % 4 === 0) {
+      // 通用 VRMA 动作（sleepy / look_around 等）会把身体和脑袋一起转到侧面，
+      // 叠加起来就成了背对用户。桌宠的脸必须始终大致朝向屏幕：
+      // 只软限制躯干到头部每节骨骼绕竖直轴的扭转，保留前倾、侧摆和其余动作。
+      const limited = limitYaw(track.values, yawLimit);
+      safeTracks.push(
+        new THREE.QuaternionKeyframeTrack(track.name, Array.from(track.times), Array.from(limited))
+      );
       continue;
     }
     safeTracks.push(track);
