@@ -4,7 +4,7 @@ import { BoneController } from '../src/scene/boneController';
 import { FormCoordinator } from '../src/scene/formCoordinator';
 import { HeixiuEffect } from '../src/scene/heixiuEffect';
 import { PetFSM } from '../src/scene/petFSM';
-import { ensureBubbleTheme, PetDirector } from '../src/scene/petDirector';
+import { ensureBubbleTheme, PetDirector, plainBubbleText } from '../src/scene/petDirector';
 
 const tauri = vi.hoisted(() => {
   const listeners = new Map<string, (e: { payload: unknown }) => void>();
@@ -39,6 +39,13 @@ afterEach(() => {
 });
 
 describe('PetDirector adaptive clickable bubble', () => {
+  it('shows chat markdown as plain words in the head bubble', () => {
+    expect(plainBubbleText('**早安**！看看[这篇](https://example.com)，`npm i` 一下\n## 小结\n- 第一点')).toBe(
+      '早安！看看这篇，npm i 一下 小结 第一点'
+    );
+    expect(plainBubbleText('2*3=6，snake_case 保持原样')).toBe('2*3=6，snake_case 保持原样');
+  });
+
   it('adapts height without a 112px cap, truncates long text gracefully, reports hitbox, and opens chat on click', async () => {
     const root = document.body.appendChild(document.createElement('div'));
     const scene = new THREE.Scene();
