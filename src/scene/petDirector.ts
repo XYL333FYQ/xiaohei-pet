@@ -88,6 +88,10 @@ export function dragTilt(phase: string, drift: number): number {
   return 0;
 }
 
+/** 落地冲击（0..1）达到这个值算“摔狠了”：眼睛转圈、耳朵耷拉一会儿 */
+export const HARD_LANDING_IMPACT = 0.8;
+const DIZZY_MS = 1400;
+
 export class PetDirector {
   private readonly desktop = new DesktopMotionBridge();
   private readonly choreography: Choreography;
@@ -109,6 +113,8 @@ export class PetDirector {
   private pending?: { action: unknown; direct: boolean };
   private source: 'direct' | 'ambient' | undefined;
   private holdUntil = 0;
+  /** 摔狠了之后晕乎乎的结束时间（performance.now 毫秒），0 表示没在晕 */
+  private dizzyUntil = 0;
   private bodyPose: PetPoseInput = {};
   private gazePose: PetPoseInput = {};
   private readonly listeners: UnlistenFn[] = [];
@@ -350,6 +356,15 @@ export class PetDirector {
           this.options.bones.setTargetPose({ head_yaw: this.facing * 23, nod: 6, ears: 'alert' });
         }
         if (motion.phase === 'portal') this.portal();
+        if (
+          motion.phase === 'stumble' &&
+          this.motion.impact >= HARD_LANDING_IMPACT &&
+          !this.thinkingActive &&
+          !this.choreography.running
+        ) {
+          this.dizzyUntil = performance.now() + DIZZY_MS;
+          this.options.bones.setTargetPose({ ...this.bodyPose, ...this.gazePose, eye: 'dizzy', ears: 'droop' });
+        }
       }),
       listen<{turn_id: string}>('evt_chat_ack', ({ payload }) => {
         this.companion.interruptAmbient();
@@ -705,6 +720,11 @@ export class PetDirector {
     }
     this.choreography.step(dt);
     if (this.speechUntil && now >= this.speechUntil) this.stopSpeech();
+    if (this.dizzyUntil && now >= this.dizzyUntil) {
+      this.dizzyUntil = 0;
+      // 晕完回到当前该有的姿势；如果这期间开始思考或在表演，就交给它们，不去覆盖
+      if (!this.thinkingActive && !this.choreography.running) this.applyPose();
+    }
     // 行走时模型转向行进方向约 ±80°（±75°~85°），彻底消除螃蟹侧向滑步
     const targetYaw =
       this.phase === 'walk'
