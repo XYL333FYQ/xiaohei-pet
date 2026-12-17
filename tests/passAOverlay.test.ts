@@ -9,6 +9,33 @@ afterEach(() => {
 });
 
 describe('Pass A desktop overlay components', () => {
+  it('lets the keyboard walk PetContextMenu items with arrows, Home and End', () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const menu = new PetContextMenu({ root, onAction: vi.fn() });
+    menu.open(20, 20, { variant: 'black', resting: false, quiet: false, watch: 'off', bossHidden: false });
+    const items = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    expect(items.length).toBeGreaterThan(3);
+    const press = (key: string) => window.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true }));
+
+    press('ArrowDown');
+    expect(document.activeElement).toBe(items[0]);
+    press('ArrowDown');
+    expect(document.activeElement).toBe(items[1]);
+    press('ArrowUp');
+    press('ArrowUp');
+    expect(document.activeElement).toBe(items[items.length - 1]);
+    press('Home');
+    expect(document.activeElement).toBe(items[0]);
+    press('End');
+    expect(document.activeElement).toBe(items[items.length - 1]);
+
+    menu.close();
+    items[0].focus();
+    press('ArrowDown');
+    expect(document.activeElement).toBe(items[0]);
+    menu.dispose();
+  });
+
   it('opens Apple frosted PetContextMenu, clamps within 360x440 viewport, reports hitbox, and dispatches actions', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 360 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 440 });

@@ -330,10 +330,13 @@ export class PetContextMenu {
     window.addEventListener(
       'keydown',
       (evt) => {
-        if (this.visible && evt.key === 'Escape') {
+        if (!this.visible) return;
+        if (evt.key === 'Escape') {
           evt.preventDefault();
           this.close();
+          return;
         }
+        if (this.moveFocus(evt.key)) evt.preventDefault();
       },
       { signal: this.ac.signal }
     );
@@ -344,6 +347,34 @@ export class PetContextMenu {
       },
       { signal: this.ac.signal }
     );
+  }
+
+  /** 方向键 / Home / End 在菜单项之间移动焦点（首尾循环），符合 role="menu" 的键盘约定 */
+  private moveFocus(key: string): boolean {
+    const items = Array.from(this.menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    if (items.length === 0) return false;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next: number;
+    switch (key) {
+      case 'ArrowDown':
+      case 'ArrowRight':
+        next = current < 0 ? 0 : (current + 1) % items.length;
+        break;
+      case 'ArrowUp':
+      case 'ArrowLeft':
+        next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = items.length - 1;
+        break;
+      default:
+        return false;
+    }
+    items[next].focus();
+    return true;
   }
 
   isOpen(): boolean {
