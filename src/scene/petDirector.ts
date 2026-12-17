@@ -659,7 +659,9 @@ export class PetDirector {
       this.positionOfficeBadge();
       this.cachedOfficeHitbox = this.measureOfficeHitbox();
     }
-    this.speechUntil = performance.now() + seconds * 1000;
+    // 至少留够读完的时间（每字 0.075 秒，1.8～8 秒），和云端编排的 say 规则一致
+    const readable = Math.min(8, Math.max(1.8, chars.length * 0.075));
+    this.speechUntil = performance.now() + Math.max(seconds, readable) * 1000;
     this.options.model.getAdapter()?.setSpeechActive(true);
     if (!this.quiet) {
       this.cancelTts = speakWithLipSync(normalized, (weight) => {

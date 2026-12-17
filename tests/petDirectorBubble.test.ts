@@ -167,6 +167,16 @@ describe('PetDirector adaptive clickable bubble', () => {
     director.step(0.016, start + 6_100);
     expect(bubble.style.display).toBe('none');
 
+    // 本地提示给的时长太短时，也至少留够读完的时间
+    tts.speaking = false;
+    const notice = '番茄钟结束啦，起来走一走，喝口水，再回来继续写代码吧';
+    director.speakLocalNotice(notice, 1);
+    const noticeAt = performance.now();
+    director.step(0.016, noticeAt + 1_500);
+    expect(bubble.style.display).toBe('flex');
+    director.step(0.016, noticeAt + Array.from(notice).length * 75 + 100);
+    expect(bubble.style.display).toBe('none');
+
     tauri.listeners.get('evt_pet_welcome')?.({ payload: '这句一直没念完' });
     tts.speaking = true;
     director.step(0.016, performance.now() + 5_500 + 20_100);
