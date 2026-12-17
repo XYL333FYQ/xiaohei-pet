@@ -684,7 +684,13 @@ describe('loadVrmRig', () => {
     for (let i = 0; i < 10; i++) {
       adapter.update(0.05);
     }
-    expect(earL.quaternion.angleTo(identity)).toBeLessThan(0.25);
+    // 待机时耳朵会随机抖一下（几百毫秒），所以看接下来一秒里最贴近原位的那一刻
+    let restAngle = earL.quaternion.angleTo(identity);
+    for (let i = 0; i < 20; i++) {
+      adapter.update(0.05);
+      restAngle = Math.min(restAngle, earL.quaternion.angleTo(identity));
+    }
+    expect(restAngle).toBeLessThan(0.25);
 
     // NaN/negative dt and post-dispose calls remain safe no-ops
     adapter.update(Number.NaN);
