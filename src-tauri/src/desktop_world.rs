@@ -11,6 +11,8 @@ const FLING_MAX_UP: f64 = 950.0;
 const FLING_MAX_DOWN: f64 = 900.0;
 /// 水平空气阻力（1/s）
 const FLING_AIR_DRAG: f64 = 0.9;
+/// 落地时横向速度超过它（px/s）就踉跄一下
+const FLING_STUMBLE_VX: f64 = 350.0;
 /// 撞屏幕边缘后保留的水平速度比例
 const FLING_WALL_BOUNCE: f64 = 0.35;
 
@@ -734,11 +736,19 @@ impl World {
                     .as_ref()
                     .is_some_and(|route| route.target_id == surface.id);
                 let drop_dist = (f64::from(surface.y) - self.fall_start_y).max(0.0);
-                let impact = if drop_dist < 60.0 * scale {
+                let fall_impact = if drop_dist < 60.0 * scale {
                     0
                 } else {
                     (self.vy / (19.0 * scale)).clamp(12.0, 100.0) as u8
                 };
+                // 被横着甩出去时，就算落差很小也要踉跄几步把横向速度卸掉，不能瞬间钉在原地
+                let slide_impact =
+                    if self.route.is_none() && self.vx.abs() > FLING_STUMBLE_VX * scale {
+                        (self.vx.abs() / (19.0 * scale)).clamp(12.0, 60.0) as u8
+                    } else {
+                        0
+                    };
+                let impact = fall_impact.max(slide_impact);
                 self.land(surface, impact);
                 self.finish(if ok {
                     Outcome::Arrived
@@ -1276,6 +1286,39 @@ mod tests {
             highest = highest.min(world.y);
         }
         assert!(highest >= 240.0 - 1e-9, "flew above the screen: {highest}");
+        assert_eq!(world.y, 900.0);
+    }
+
+    #[test]
+    fn sideways_throw_from_low_height_stumbles_to_shed_speed() {
+        let mut world = World::new(400.0, &floor());
+        let path: Vec<_> = (0..10).map(|i| (400.0 + 14.0 * i as f64, 870.0)).collect();
+        drag_path(&mut world, &path);
+        world.release();
+        let mut saw_stumble = false;
+        for _ in 0..30 {
+            world.step(&[floor()], 1.0 / 60.0, 1.0);
+            if world.phase == Phase::Stumble {
+                saw_stumble = true;
+                assert!(world.event().impact <= 60);
+                assert_eq!(world.event().facing, 1);
+            }
+        }
+        assert!(saw_stumble);
+    }
+
+    #[test]
+    fn gentle_low_drop_still_lands_softly() {
+        let mut world = World::new(400.0, &floor());
+        drag_path(
+            &mut world,
+            &[(400.0, 870.0), (402.0, 870.0), (403.0, 870.0)],
+        );
+        world.release();
+        for _ in 0..30 {
+            world.step(&[floor()], 1.0 / 60.0, 1.0);
+            assert_ne!(world.phase, Phase::Stumble);
+        }
         assert_eq!(world.y, 900.0);
     }
 }
