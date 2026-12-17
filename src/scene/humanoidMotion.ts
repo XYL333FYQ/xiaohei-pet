@@ -184,22 +184,39 @@ function sampleArm(
     elbowRoll = -0.29;
     wristRoll = -0.28;
   } else if (anim === 'drag') {
-    const sway = Math.sin(time * 3.1);
-    shoulderLift = -0.18;
-    upperPitch = 0.22 + 0.04 * sway * mirror;
-    upperYaw = -0.18;
-    upperRoll = 0.88 + 0.05 * sway;
-    elbowFlex = -0.68;
-    elbowRoll = 0.12;
-    wristRoll = -0.14;
-  } else if (anim === 'jump' || anim === 'fall') {
-    shoulderLift = -0.17 * wind;
-    upperPitch = 0.19 * wind - 0.46 * brace;
-    upperRoll = mix(1.20, 0.30 + 0.20 * step * (1 - brace), wind) + 0.35 * brace;
-    upperYaw = -0.12 * wind - 0.46 * brace;
-    elbowFlex = -0.23 - 0.27 * wind - 0.30 * brace;
-    elbowRoll = -0.35 * wind;
-    wristRoll = 0.11 * brace;
+    // 被拎住后颈：手臂完全放松、自然下垂，像钟摆一样慢半拍跟着身体晃，手腕软软地耷拉
+    const sway = Math.sin(time * 3.1 - 0.7 + 0.25 * mirror);
+    const lag = Math.sin(time * 3.1 - 1.3 + 0.25 * mirror);
+    shoulderLift = -0.10;
+    upperPitch = 0.26 + 0.10 * sway;
+    upperYaw = -0.08;
+    upperRoll = 1.12 + 0.07 * sway * mirror;
+    elbowFlex = -0.62 - 0.14 * lag;
+    elbowRoll = 0.10;
+    wristRoll = 0.30 + 0.10 * lag;
+    wristYaw = 0.12;
+  } else if (anim === 'jump') {
+    // 起跳时双臂向两侧上方甩开（开心的 V 字），快落地时收回前方准备缓冲
+    const up = wind * (1 - brace);
+    shoulderLift = -0.14 * up;
+    upperPitch = 0.16 * up + 0.32 * brace;
+    upperYaw = 0.06 * up - 0.32 * brace;
+    upperRoll = mix(mix(1.20, -0.30, wind), 0.70, brace);
+    elbowFlex = -0.22 - 0.15 * up - 0.35 * brace;
+    elbowRoll = -0.40 * up;
+    wristRoll = -0.10 * up + 0.12 * brace;
+  } else if (anim === 'fall') {
+    // 腾空下落：双臂向两侧上方张开、弯着手肘慌张乱挥（略向后，避开脸和头发）；
+    // 快落地时伸向前下方准备撑住
+    const flail = Math.sin(time * 9.5 + (mirror > 0 ? 0 : 2.1));
+    const air = wind * (1 - brace);
+    shoulderLift = -0.16 * wind;
+    upperPitch = 0.06 * air + 0.36 * brace;
+    upperYaw = 0.16 * air - 0.38 * brace;
+    upperRoll = mix(mix(1.20, -0.08 + 0.22 * flail, wind), 0.62, brace);
+    elbowFlex = -0.30 - 0.20 * air - 0.20 * brace;
+    elbowRoll = (-0.55 + 0.25 * flail) * air;
+    wristRoll = 0.22 * flail * air + 0.10 * brace;
   } else if (anim === 'stumble') {
     upperPitch -= 0.44 * contact - 0.18 * balance * mirror;
     upperYaw -= 0.53 * contact;
