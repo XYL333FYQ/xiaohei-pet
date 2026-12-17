@@ -2,12 +2,13 @@ import { readLocal, writeLocal } from '../ui/localPreferences';
 
 export const SOUND_MUTED_STORAGE_KEY = 'xiaohei.sound.muted';
 
-export type InteractionSoundKind = 'greet' | 'pet' | 'portal';
+export type InteractionSoundKind = 'greet' | 'pet' | 'portal' | 'bonk';
 
 const MIN_INTERVAL_MS: Record<InteractionSoundKind, number> = {
   greet: 180,
   pet: 450,
   portal: 280,
+  bonk: 700,
 };
 
 let audioContext: AudioContext | null = null;
@@ -110,6 +111,10 @@ export function playInteractionSound(kind: InteractionSoundKind): boolean {
     } else if (kind === 'pet') {
       scheduleTone(ctx, base, 0.08, 392.0, 440.0, 0.028, 'triangle');
       scheduleTone(ctx, base + 0.06, 0.095, 493.88, 523.25, 0.024, 'sine');
+    } else if (kind === 'bonk') {
+      // 摔狠了：一声闷闷的“咚”，接一个往下滑的小“啵～”，音量比其他音效更轻
+      scheduleTone(ctx, base, 0.11, 180.0, 70.0, 0.045, 'sine');
+      scheduleTone(ctx, base + 0.08, 0.22, 660.0, 330.0, 0.018, 'triangle');
     } else {
       scheduleTone(ctx, base, 0.14, 320.0, 640.0, 0.032, 'sine');
       scheduleTone(ctx, base + 0.09, 0.13, 640.0, 440.0, 0.024, 'triangle');
@@ -125,6 +130,7 @@ export function disposeSoundEffects(): void {
   lastPlayedAt.greet = undefined;
   lastPlayedAt.pet = undefined;
   lastPlayedAt.portal = undefined;
+  lastPlayedAt.bonk = undefined;
   if (!audioContext) {
     return;
   }

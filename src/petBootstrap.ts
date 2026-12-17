@@ -271,6 +271,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     root: container, pet: petFSM, bones: boneController, model: formCoordinator, heixiu,
     isAvailable: () => !isEffectivelyHidden() && !cornerMiniActive,
     onHitboxChange: () => refreshHitboxes(inTauri, performance.now(), true),
+    onHardLanding: () => playInteractionSound('bonk'),
   });
 
   const resetCamera = (): void => {

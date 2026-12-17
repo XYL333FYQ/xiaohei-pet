@@ -78,9 +78,10 @@ describe('soundEffects', () => {
     expect(playInteractionSound('greet')).toBe(true);
     expect(playInteractionSound('pet')).toBe(true);
     expect(playInteractionSound('portal')).toBe(true);
+    expect(playInteractionSound('bonk')).toBe(true);
 
     // 所有合成音增益保持极轻克制（<= 0.05）
-    expect(audio.peakGains.length).toBeGreaterThanOrEqual(6);
+    expect(audio.peakGains.length).toBeGreaterThanOrEqual(8);
     for (const gain of audio.peakGains) {
       expect(gain).toBeGreaterThan(0);
       expect(gain).toBeLessThanOrEqual(0.05);

@@ -40,6 +40,8 @@ interface DirectorOptions {
   isAvailable(): boolean;
   onOpenChat?: () => Promise<unknown> | void;
   onHitboxChange?: () => void;
+  /** 摔狠了落地时调用一次（播放音效等） */
+  onHardLanding?: () => void;
 }
 
 const BUBBLE_THEME_ID = 'xh-bubble-theme';
@@ -363,6 +365,7 @@ export class PetDirector {
           !this.choreography.running
         ) {
           this.dizzyUntil = performance.now() + DIZZY_MS;
+          this.options.onHardLanding?.();
           this.options.bones.setTargetPose({ ...this.bodyPose, ...this.gazePose, eye: 'dizzy', ears: 'droop' });
         }
       }),

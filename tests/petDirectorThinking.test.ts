@@ -33,7 +33,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-async function setupDirector() {
+async function setupDirector(extra: { onHardLanding?: () => void } = {}) {
   const root = document.body.appendChild(document.createElement('div'));
   const scene = new THREE.Scene();
   const heixiu = new HeixiuEffect({ transitionDurationSec: 0 });
@@ -69,6 +69,7 @@ async function setupDirector() {
     model,
     heixiu,
     isAvailable: () => true,
+    ...extra,
   });
   await director.start();
   return { root, heixiu, bones, model, pet, director, playClip, stopClip, setBaseAnim };
@@ -188,7 +189,8 @@ describe('PetDirector thinking state, VRMA clip scheduling, and walk yaw', () =>
   });
 
   it('looks dizzy for a moment after a hard landing, but not after a gentle one', async () => {
-    const { pet, bones, director } = await setupDirector();
+    const onHardLanding = vi.fn();
+    const { pet, bones, director } = await setupDirector({ onHardLanding });
     const land = (impact: number) => {
       tauri.listeners.get('evt_desktop_motion')?.({
         payload: { phase: 'fall', facing: 1, progress: 0, seat_support: null, air_speed: 80, impact: 0 },
@@ -201,9 +203,11 @@ describe('PetDirector thinking state, VRMA clip scheduling, and walk yaw', () =>
 
     land(40);
     expect(bones.getCurrentEye()).not.toBe('dizzy');
+    expect(onHardLanding).not.toHaveBeenCalled();
 
     land(92);
     expect(bones.getCurrentEye()).toBe('dizzy');
+    expect(onHardLanding).toHaveBeenCalledTimes(1);
     now += 600;
     director.step(0.016, now);
     expect(bones.getCurrentEye()).toBe('dizzy');
