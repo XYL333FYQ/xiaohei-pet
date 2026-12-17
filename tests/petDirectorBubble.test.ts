@@ -209,5 +209,11 @@ describe('bubble theme', () => {
     const css = tags[0].textContent ?? '';
     expect(css).toContain('prefers-color-scheme: dark');
     expect(css).toContain('--xh-bubble-bg');
+    // 每个颜色变量在浅色和深色里都要有值（拖文件进来时的提示卡片也用这一套）
+    const [light, dark] = css.split('prefers-color-scheme: dark');
+    for (const name of ['text', 'muted', 'bg', 'border', 'shadow', 'accent', 'raised']) {
+      expect(light).toContain(`--xh-bubble-${name}:`);
+      expect(dark).toContain(`--xh-bubble-${name}:`);
+    }
   });
 });

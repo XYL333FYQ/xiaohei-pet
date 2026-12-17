@@ -60,6 +60,7 @@ export function ensureBubbleTheme(): void {
       --xh-bubble-border: rgba(15, 23, 42, 0.12);
       --xh-bubble-shadow: 0 8px 22px rgba(15, 23, 42, 0.14);
       --xh-bubble-accent: #0071e3;
+      --xh-bubble-raised: #ffffff;
     }
     @media (prefers-color-scheme: dark) {
       :root {
@@ -69,6 +70,7 @@ export function ensureBubbleTheme(): void {
         --xh-bubble-border: rgba(255, 255, 255, 0.14);
         --xh-bubble-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
         --xh-bubble-accent: #0a84ff;
+        --xh-bubble-raised: rgba(255, 255, 255, 0.1);
       }
     }
   `;

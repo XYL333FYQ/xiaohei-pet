@@ -2,7 +2,7 @@ import { emit, listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { CompanionTimer } from './scene/companionTimer';
-import { PetDirector } from './scene/petDirector';
+import { ensureBubbleTheme, PetDirector } from './scene/petDirector';
 import * as THREE from 'three';
 import {
   adjustSystemVolume,
@@ -707,6 +707,7 @@ export async function bootstrapPetWindow(): Promise<void> {
   });
 
   // 桌宠窗口文件拖放感知提示卡片（仅用户确认点击后才打开聊天或办公区，绝不自动改动文件）
+  ensureBubbleTheme();
   const dropPromptEl = document.createElement('div');
   dropPromptEl.dataset.ui = 'drop-prompt';
   dropPromptEl.style.cssText = [
@@ -720,12 +721,12 @@ export async function bootstrapPetWindow(): Promise<void> {
     'gap:8px',
     'padding:7px 11px',
     'border-radius:14px',
-    'background:rgba(250,252,255,0.94)',
+    'background:var(--xh-bubble-bg)',
     'backdrop-filter:blur(14px)',
-    'border:1px solid rgba(15,23,42,0.14)',
-    'box-shadow:0 10px 26px rgba(15,23,42,0.18)',
+    'border:1px solid var(--xh-bubble-border)',
+    'box-shadow:var(--xh-bubble-shadow)',
     'font:12px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif',
-    'color:#1d1d1f',
+    'color:var(--xh-bubble-text)',
     'pointer-events:auto',
   ].join(';');
   const dropLabel = document.createElement('span');
@@ -733,16 +734,16 @@ export async function bootstrapPetWindow(): Promise<void> {
   const dropChatBtn = document.createElement('button');
   dropChatBtn.type = 'button';
   dropChatBtn.textContent = '在聊天中讨论';
-  dropChatBtn.style.cssText = 'border:none;border-radius:8px;padding:4px 9px;background:#0071e3;color:#fff;font:inherit;cursor:pointer;';
+  dropChatBtn.style.cssText = 'border:none;border-radius:8px;padding:4px 9px;background:var(--xh-bubble-accent);color:#fff;font:inherit;cursor:pointer;';
   const dropOfficeBtn = document.createElement('button');
   dropOfficeBtn.type = 'button';
   dropOfficeBtn.textContent = '交给办公处理';
-  dropOfficeBtn.style.cssText = 'border:1px solid rgba(15,23,42,0.14);border-radius:8px;padding:4px 9px;background:#fff;color:#1d1d1f;font:inherit;cursor:pointer;';
+  dropOfficeBtn.style.cssText = 'border:1px solid var(--xh-bubble-border);border-radius:8px;padding:4px 9px;background:var(--xh-bubble-raised);color:var(--xh-bubble-text);font:inherit;cursor:pointer;';
   const dropDismissBtn = document.createElement('button');
   dropDismissBtn.type = 'button';
   dropDismissBtn.textContent = '×';
   dropDismissBtn.setAttribute('aria-label', '关闭提示');
-  dropDismissBtn.style.cssText = 'border:none;background:transparent;color:#6e6e73;font:14px/1 sans-serif;cursor:pointer;padding:2px 4px;';
+  dropDismissBtn.style.cssText = 'border:none;background:transparent;color:var(--xh-bubble-muted);font:14px/1 sans-serif;cursor:pointer;padding:2px 4px;';
   dropPromptEl.append(dropLabel, dropChatBtn, dropOfficeBtn, dropDismissBtn);
   container.appendChild(dropPromptEl);
 
