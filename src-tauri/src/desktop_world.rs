@@ -562,19 +562,23 @@ impl World {
         if self.vx.abs() < 8.0 * scale {
             self.vx = 0.0;
         }
-        let floors = surfaces.iter().filter(|s| s.kind == SurfaceKind::Floor);
+        // “墙”取地面上能站的最左/最右位置，落地时就不会再被吸回去一截
         let (mut left, mut right) = (f64::MAX, f64::MIN);
-        for floor in floors {
-            left = left.min(f64::from(floor.left));
-            right = right.max(f64::from(floor.right));
+        for floor in surfaces.iter().filter(|s| s.kind == SurfaceKind::Floor) {
+            if let (Some(l), Some(r)) = (
+                floor.closest(f64::NEG_INFINITY),
+                floor.closest(f64::INFINITY),
+            ) {
+                left = left.min(l);
+                right = right.max(r);
+            }
         }
         if left < right {
-            let margin = 48.0 * scale;
-            if self.x < left + margin {
-                self.x = left + margin;
+            if self.x < left {
+                self.x = left;
                 self.vx = self.vx.abs() * FLING_WALL_BOUNCE;
-            } else if self.x > right - margin {
-                self.x = right - margin;
+            } else if self.x > right {
+                self.x = right;
                 self.vx = -self.vx.abs() * FLING_WALL_BOUNCE;
             }
         }
@@ -1232,16 +1236,29 @@ mod tests {
         let path: Vec<_> = (0..8).map(|i| (1400.0 + 40.0 * i as f64, 300.0)).collect();
         drag_path(&mut world, &path);
         world.release();
+        let mut last_air_x = world.x;
+        let mut bounced = false;
         for _ in 0..120 {
             world.step(&[floor()], 1.0 / 60.0, 1.0);
             assert!(
-                world.x <= 1600.0 - 48.0 + 1e-9,
+                world.x <= 1600.0 - 113.0 + 1e-9,
                 "left the screen at {}",
                 world.x
             );
+            if world.phase == Phase::Fall {
+                last_air_x = world.x;
+                bounced |= world.vx < 0.0;
+            }
         }
+        assert!(bounced, "should bounce back off the right edge");
         assert_eq!(world.y, 900.0);
-        assert!(world.x < 1600.0 - 48.0);
+        // 落地后不会被地面边距再吸回去一截（只差落地那一帧本身的飞行距离）
+        assert!(
+            (world.x - last_air_x).abs() < 20.0,
+            "{} vs {}",
+            world.x,
+            last_air_x
+        );
     }
 
     #[test]
