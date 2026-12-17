@@ -26,6 +26,7 @@ import { clampPoseInput } from './boneController';
 import { easeMotion, sampleHumanoidMotion } from './humanoidMotion';
 import { buildSafeVrmAnimationClip, parseVrmaBuffer } from './vrmaLoader';
 import { createVrmExpressionDriver, mapEyeStyleToVrmBlink } from './vrmExpressions';
+import { createEarFlickScheduler } from './idleLife';
 import { createChairAndMask, parseChairGroup } from './vrmChairAndMask';
 
 export { mapEyeStyleToVrmBlink };
@@ -235,6 +236,17 @@ function getVrmEarPresetEuler(
   }
 }
 
+const EAR_FLICK_ANIMS = new Set<BaseAnimType>(['idle', 'sit', 'thinking', 'stretch']);
+
+/** 耳朵抖动：向后外侧快速一甩，叠加在当前耳朵预设上。 */
+function addEarFlick(euler: THREE.Euler, side: 'left' | 'right', amount: number): void {
+  if (amount <= 0) return;
+  const s = side === 'left' ? 1 : -1;
+  euler.x += 0.16 * amount;
+  euler.y += -s * 0.30 * amount;
+  euler.z += s * 0.34 * amount;
+}
+
 function hasExplicitArmOverride(pose: ResolvedPose, side: 'left' | 'right'): boolean {
   const gesture = side === 'left' ? pose.left_arm : pose.right_arm;
   if (gesture !== 'relaxed') {
@@ -277,6 +289,9 @@ function createVrmRigAdapter(
 
   const bones = resolveVrmBones(vrm);
   const expressions = createVrmExpressionDriver(vrm);
+  // 待机时耳朵偶尔随机抖一下（只在耳朵处于自然状态的安静动作里）
+  const earFlicks = createEarFlickScheduler();
+  let earFlickState = earFlicks.update(0);
 
   const trackedHumanoidBones: THREE.Object3D[] = [];
   for (const candidate of [
@@ -825,6 +840,10 @@ function createVrmRigAdapter(
       currentAnim === 'drag' && currentPose.ears === 'neutral' ? 'droop' : currentPose.ears;
     const earLEuler = getVrmEarPresetEuler(earPreset, 'left', animTime);
     const earREuler = getVrmEarPresetEuler(earPreset, 'right', animTime);
+    if (earPreset === 'neutral' && EAR_FLICK_ANIMS.has(currentAnim)) {
+      addEarFlick(earLEuler, 'left', earFlickState.left);
+      addEarFlick(earREuler, 'right', earFlickState.right);
+    }
     applyExtraWithOffset(bones.earLeft, earLEuler.x, earLEuler.y, earLEuler.z);
     applyExtraWithOffset(
       bones.earLeftTip,
@@ -851,7 +870,8 @@ function createVrmRigAdapter(
       }
     }
 
-    const tailAmp = currentPose.tail_speed <= 0.01 ? 0.03 : 0.18;
+    // 安静时尾巴也保持慵懒的小幅摆动（幅度随时间缓慢起伏），而不是几乎静止
+    const tailAmp = currentPose.tail_speed <= 0.01 ? 0.085 + 0.035 * Math.sin(animTime * 0.37) : 0.18;
     for (let i = 0; i < bones.tail.length; i++) {
       const phase = tailPhase - i * 0.55;
       const yaw = Math.sin(phase) * tailAmp * (1 + i * 0.15);
@@ -916,6 +936,7 @@ function createVrmRigAdapter(
       animTime += safeDt;
       animElapsed += safeDt;
       tailPhase += safeDt * (1.1 + currentPose.tail_speed * 2.5);
+      earFlickState = earFlicks.update(safeDt);
 
       walkPosition = THREE.MathUtils.damp(walkPosition, walkTarget, 24, safeDt);
       const response = currentAnim === 'sit' ? 23 : currentAnim === 'stumble' ? 19 : 13;
