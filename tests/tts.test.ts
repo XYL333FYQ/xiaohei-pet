@@ -73,6 +73,12 @@ describe('optional local TTS (tts.ts)', () => {
     expect(isTtsSpeaking()).toBe(false);
   });
 
+  it('does not read links, web addresses or emoji aloud', () => {
+    expect(sanitizeSpeechText('看这个[教程](https://example.com/a?b=1)吧 😄👍')).toBe('看这个教程吧');
+    expect(sanitizeSpeechText('地址是 https://example.com/x ，记得收藏 ✨')).toBe('地址是 ，记得收藏');
+    expect(sanitizeSpeechText('好耶 🎉 明天见')).toBe('好耶 明天见');
+  });
+
   it('stays disabled by default and releases external speech weight without speaking', () => {
     expect(isTtsEnabled()).toBe(false);
     const weights: Array<number | undefined> = [];
