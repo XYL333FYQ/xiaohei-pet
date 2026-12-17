@@ -108,6 +108,8 @@ describe('Pass A desktop overlay components', () => {
       expect(overlay.getEmotion()).toBe(emotion);
       expect(el.style.display).toBe('block');
       expect(el.querySelector('svg')).not.toBeNull();
+      // 必须是真正的 SVG 元素，不然浏览器里什么都不显示
+      expect(el.querySelector('svg')!.namespaceURI).toBe('http://www.w3.org/2000/svg');
       overlay.updateAnchor({ id: 'pet', x: 100, y: 120, w: 140, h: 240 });
       expect(el.style.transform).toContain('translate3d(');
     }

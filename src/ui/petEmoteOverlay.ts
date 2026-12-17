@@ -134,10 +134,14 @@ const EMOTE_SVGS: Record<Exclude<EyeStyleType, 'normal'>, string> = {
   </svg>`,
 };
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
 function parseStaticSvgNode(svgMarkup: string): Node | null {
   if (typeof DOMParser === 'undefined') return null;
   try {
-    const doc = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+    // 按 XML 解析时必须带 SVG 命名空间，否则得到的是“无命名空间的 svg 元素”，浏览器根本不画
+    const markup = svgMarkup.includes('xmlns=') ? svgMarkup : svgMarkup.replace('<svg ', `<svg xmlns="${SVG_NS}" `);
+    const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
     if (doc.documentElement && doc.documentElement.nodeName.toLowerCase() === 'svg') {
       return document.importNode(doc.documentElement, true);
     }
