@@ -188,6 +188,30 @@ describe('PetDirector thinking state, VRMA clip scheduling, and walk yaw', () =>
     pet.dispose();
   });
 
+  it('looks surprised when picked up, without repeating on quick re-grabs', async () => {
+    const { pet, bones, director } = await setupDirector();
+    const send = (phase: string) =>
+      tauri.listeners.get('evt_desktop_motion')?.({
+        payload: { phase, facing: 1, progress: 0, seat_support: null, air_speed: 0, impact: 0 },
+      });
+    let now = performance.now();
+
+    send('drag');
+    expect(bones.getCurrentEye()).toBe('shock');
+    now += 900;
+    director.step(0.016, now);
+    expect(bones.getCurrentEye()).not.toBe('shock');
+
+    // 松手又马上拎起来：不再每次都吃惊
+    send('fall');
+    send('idle');
+    send('drag');
+    expect(bones.getCurrentEye()).not.toBe('shock');
+
+    director.dispose();
+    pet.dispose();
+  });
+
   it('looks dizzy for a moment after a hard landing, but not after a gentle one', async () => {
     const onHardLanding = vi.fn();
     const { pet, bones, director } = await setupDirector({ onHardLanding });

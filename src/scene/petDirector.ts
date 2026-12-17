@@ -93,6 +93,9 @@ export function dragTilt(phase: string, drift: number): number {
 /** 落地冲击（0..1）达到这个值算“摔狠了”：眼睛转圈、耳朵耷拉一会儿 */
 export const HARD_LANDING_IMPACT = 0.8;
 const DIZZY_MS = 1400;
+/** 被拎起来时吃惊一下（头上冒“！？”）；短时间内反复拖不重复吃惊 */
+const GRAB_SURPRISE_MS = 800;
+const GRAB_SURPRISE_COOLDOWN_MS = 6000;
 
 export class PetDirector {
   private readonly desktop = new DesktopMotionBridge();
@@ -116,7 +119,8 @@ export class PetDirector {
   private source: 'direct' | 'ambient' | undefined;
   private holdUntil = 0;
   /** 摔狠了之后晕乎乎的结束时间（performance.now 毫秒），0 表示没在晕 */
-  private dizzyUntil = 0;
+  private reactUntil = 0;
+  private lastGrabSurprise = Number.NEGATIVE_INFINITY;
   private bodyPose: PetPoseInput = {};
   private gazePose: PetPoseInput = {};
   private readonly listeners: UnlistenFn[] = [];
@@ -353,7 +357,14 @@ export class PetDirector {
         if (this.phase === motion.phase) return;
         this.phase = motion.phase;
         if (!this.corner) this.options.pet.setDesktopAnimation(ANIMATION[motion.phase]);
-        if (motion.phase === 'drag') this.interrupt();
+        if (motion.phase === 'drag') {
+          this.interrupt();
+          const now = performance.now();
+          if (now - this.lastGrabSurprise > GRAB_SURPRISE_COOLDOWN_MS) {
+            this.lastGrabSurprise = now;
+            this.react({ eye: 'shock', ears: 'alert' }, GRAB_SURPRISE_MS);
+          }
+        }
         if (motion.phase === 'observe' && !this.quiet && !this.choreography.running) {
           this.options.bones.setTargetPose({ head_yaw: this.facing * 23, nod: 6, ears: 'alert' });
         }
@@ -364,9 +375,8 @@ export class PetDirector {
           !this.thinkingActive &&
           !this.choreography.running
         ) {
-          this.dizzyUntil = performance.now() + DIZZY_MS;
+          this.react({ eye: 'dizzy', ears: 'droop' }, DIZZY_MS);
           this.options.onHardLanding?.();
-          this.options.bones.setTargetPose({ ...this.bodyPose, ...this.gazePose, eye: 'dizzy', ears: 'droop' });
         }
       }),
       listen<{turn_id: string}>('evt_chat_ack', ({ payload }) => {
@@ -444,6 +454,12 @@ export class PetDirector {
     if (!this.options.heixiu.isTransitionActive()) {
       void this.options.heixiu.playPortalTransition(() => undefined);
     }
+  }
+
+  /** 短暂的表情反应（吃惊、晕），盖在当前姿势上，到时间由 step 恢复 */
+  private react(pose: PetPoseInput, ms: number): void {
+    this.reactUntil = performance.now() + ms;
+    this.options.bones.setTargetPose({ ...this.bodyPose, ...this.gazePose, ...pose });
   }
 
   private applyPose(): void {
@@ -723,8 +739,8 @@ export class PetDirector {
     }
     this.choreography.step(dt);
     if (this.speechUntil && now >= this.speechUntil) this.stopSpeech();
-    if (this.dizzyUntil && now >= this.dizzyUntil) {
-      this.dizzyUntil = 0;
+    if (this.reactUntil && now >= this.reactUntil) {
+      this.reactUntil = 0;
       // 晕完回到当前该有的姿势；如果这期间开始思考或在表演，就交给它们，不去覆盖
       if (!this.thinkingActive && !this.choreography.running) this.applyPose();
     }
