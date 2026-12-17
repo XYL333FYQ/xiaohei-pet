@@ -104,11 +104,12 @@ const EMOTE_SVGS: Record<Exclude<EyeStyleType, 'normal'>, string> = {
     </g>
   </svg>`,
   dizzy: `<svg class="xh-emote-pop" viewBox="0 0 64 56" width="64" height="56" fill="none">
-    <g class="xh-emote-spin">
-      <ellipse cx="32" cy="26" rx="20" ry="9" stroke="#FFFFFF" stroke-width="4" stroke-dasharray="18 8" />
-      <ellipse cx="32" cy="26" rx="20" ry="9" stroke="#FBBF24" stroke-width="2.2" stroke-dasharray="18 8" />
-      <circle cx="13" cy="26" r="3" fill="#FDE047" stroke="#FFFFFF" stroke-width="1.2" />
-      <circle cx="51" cy="26" r="3" fill="#FDE047" stroke="#FFFFFF" stroke-width="1.2" />
+    <g transform="rotate(-10 32 30)">
+      <ellipse cx="32" cy="30" rx="21" ry="7.5" stroke="#FFFFFF" stroke-width="3.4" stroke-dasharray="4 4" opacity="0.9"/>
+      <ellipse cx="32" cy="30" rx="21" ry="7.5" stroke="#F59E0B" stroke-width="2" stroke-dasharray="4 4"/>
+      <g transform="translate(53.00 30.00)"><path d="M0 -6.2 L1.8 -1.8 L6.2 0 L1.8 1.8 L0 6.2 L-1.8 1.8 L-6.2 0 L-1.8 -1.8 Z" fill="#FACC15" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/><animateMotion dur="1.1s" repeatCount="indefinite" path="M0 0 A21 7.5 0 1 1 -42.00 0.00 A21 7.5 0 1 1 0 0"/></g>
+      <g transform="translate(21.50 36.50)"><path d="M0 -6.2 L1.8 -1.8 L6.2 0 L1.8 1.8 L0 6.2 L-1.8 1.8 L-6.2 0 L-1.8 -1.8 Z" fill="#F59E0B" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/><animateMotion dur="1.1s" repeatCount="indefinite" path="M0 0 A21 7.5 0 1 1 21.00 -12.99 A21 7.5 0 1 1 0 0"/></g>
+      <g transform="translate(21.50 23.50)"><path d="M0 -6.2 L1.8 -1.8 L6.2 0 L1.8 1.8 L0 6.2 L-1.8 1.8 L-6.2 0 L-1.8 -1.8 Z" fill="#FDE047" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/><animateMotion dur="1.1s" repeatCount="indefinite" path="M0 0 A21 7.5 0 1 1 21.00 12.99 A21 7.5 0 1 1 0 0"/></g>
     </g>
   </svg>`,
   sleepy: `<svg viewBox="0 0 64 56" width="64" height="56" fill="none">
