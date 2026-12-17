@@ -20,6 +20,7 @@ describe('dragTilt', () => {
   it('only leans slightly while flying after a throw and not at all otherwise', () => {
     expect(dragTilt('fall', 0.8)).toBeLessThan(0);
     expect(Math.abs(dragTilt('fall', 1))).toBeLessThan(0.13);
+    expect(dragTilt('jump', -0.8)).toBeGreaterThan(0);
     expect(dragTilt('walk', 1)).toBe(0);
     expect(dragTilt('idle', -1)).toBe(0);
   });

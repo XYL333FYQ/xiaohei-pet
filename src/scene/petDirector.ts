@@ -76,13 +76,13 @@ export function ensureBubbleTheme(): void {
 }
 
 /**
- * 拖拽时身体像被拎着一样往速度反方向摆（脚落在后面），被甩出去时顺着飞行方向微微前倾。
+ * 拖拽时身体像被拎着一样往速度反方向摆（脚落在后面），被甩出去或跳跃时顺着飞行方向微微前倾。
  * 返回绕屏幕法线的转角（弧度），正值为逆时针。
  */
 export function dragTilt(phase: string, drift: number): number {
   const speed = Math.tanh(drift * 1.6);
   if (phase === 'drag') return 0.08 - 0.26 * speed;
-  if (phase === 'fall') return -0.12 * speed;
+  if (phase === 'fall' || phase === 'jump') return -0.12 * speed;
   return 0;
 }
 

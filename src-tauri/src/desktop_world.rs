@@ -213,7 +213,7 @@ pub struct MotionEvent {
     pub progress: u16,
     pub seat_support: Option<SurfaceKind>,
     pub air_speed: i8,
-    /// 水平速度（拖拽时为指针速度，被抛出时为飞行速度），±100 约等于 ±900px/s，供前端做摆动
+    /// 水平速度（拖拽时为指针速度，被抛出或跳跃时为飞行速度），±100 约等于 ±900px/s，供前端做摆动
     pub drift: i8,
     pub impact: u8,
     pub result: Option<ActionResult>,
@@ -342,6 +342,7 @@ impl World {
                 let vx = match self.phase {
                     Phase::Drag => self.fling.0,
                     Phase::Fall if self.route.is_none() => self.vx,
+                    Phase::Jump => self.vx,
                     _ => 0.0,
                 };
                 (vx / (9.0 * self.visual_scale.max(0.1)))
@@ -1030,7 +1031,13 @@ mod tests {
         world
             .action(Action::Jump, &scene[0], Some(200.0), 1.0)
             .unwrap();
-        advance(&mut world, &scene, 85);
+        advance(&mut world, &scene, 5);
+        assert_eq!(world.phase, Phase::Jump);
+        assert!(
+            world.event().drift < 0,
+            "jumping left should report leftward drift"
+        );
+        advance(&mut world, &scene, 80);
         assert_eq!(world.support_id(), Some("floor-1"));
         assert_eq!(world.event().result.unwrap().outcome, Outcome::Arrived);
         assert_eq!(world.phase, Phase::Stumble);
