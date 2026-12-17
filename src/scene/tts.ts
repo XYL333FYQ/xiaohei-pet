@@ -14,6 +14,11 @@ interface ActiveSpeechSession {
 
 let activeSession: ActiveSpeechSession | null = null;
 
+/** 朗读是否还在进行（念完、出错或被取消后为 false）。 */
+export function isTtsSpeaking(): boolean {
+  return activeSession !== null;
+}
+
 function readStorageFlag(key: string): boolean {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {

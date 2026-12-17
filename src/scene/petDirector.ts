@@ -9,7 +9,7 @@ import type { BoneController } from './boneController';
 import type { FormCoordinator } from './formCoordinator';
 import type { HeixiuEffect } from './heixiuEffect';
 import type { PetFSM } from './petFSM';
-import { speakWithLipSync, stopSpeechSynthesis } from './tts';
+import { isTtsSpeaking, speakWithLipSync, stopSpeechSynthesis } from './tts';
 import type { BaseAnimType, PetPoseInput, HitboxRect, RigMotion } from '../types/protocol';
 
 const ANIMATION: Partial<Record<DesktopPhase, BaseAnimType>> = {
@@ -17,6 +17,7 @@ const ANIMATION: Partial<Record<DesktopPhase, BaseAnimType>> = {
 };
 const HEAD_OFFSET_PX = 190;
 const MAX_BUBBLE_CHARS = 96;
+const TTS_BUBBLE_GRACE_MS = 20_000;
 
 interface DesktopMonitor {
   x: number;
@@ -741,7 +742,12 @@ export class PetDirector {
       this.play(next.action, next.direct);
     }
     this.choreography.step(dt);
-    if (this.speechUntil && now >= this.speechUntil) this.stopSpeech();
+    // 开了朗读时，气泡等这句念完再收（最多多留 20 秒，防止语音引擎不回调）
+    if (
+      this.speechUntil &&
+      now >= this.speechUntil &&
+      !(isTtsSpeaking() && now < this.speechUntil + TTS_BUBBLE_GRACE_MS)
+    ) this.stopSpeech();
     if (this.reactUntil && now >= this.reactUntil) {
       this.reactUntil = 0;
       // 晕完回到当前该有的姿势；如果这期间开始思考或在表演，就交给它们，不去覆盖

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TTS_STORAGE_KEY,
   isTtsEnabled,
+  isTtsSpeaking,
   sanitizeSpeechText,
   setTtsEnabled,
   speakWithLipSync,
@@ -55,6 +56,21 @@ describe('optional local TTS (tts.ts)', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     delete (window as unknown as Record<string, unknown>).speechSynthesis;
+  });
+
+  it('reports whether a line is still being read aloud', () => {
+    expect(isTtsSpeaking()).toBe(false);
+    speakWithLipSync('没开朗读时不算在说', () => {});
+    expect(isTtsSpeaking()).toBe(false);
+    setTtsEnabled(true);
+    speakWithLipSync('今天也要加油', () => {});
+    expect(isTtsSpeaking()).toBe(true);
+    spoken[0].onend?.();
+    expect(isTtsSpeaking()).toBe(false);
+    const stop = speakWithLipSync('再说一句', () => {});
+    expect(isTtsSpeaking()).toBe(true);
+    stop();
+    expect(isTtsSpeaking()).toBe(false);
   });
 
   it('stays disabled by default and releases external speech weight without speaking', () => {

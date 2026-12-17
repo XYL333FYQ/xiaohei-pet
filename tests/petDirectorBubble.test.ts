@@ -25,7 +25,14 @@ const tauri = vi.hoisted(() => {
 vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: tauri.listen }));
 
+const tts = vi.hoisted(() => ({ speaking: false }));
+vi.mock('../src/scene/tts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/scene/tts')>()),
+  isTtsSpeaking: () => tts.speaking,
+}));
+
 afterEach(() => {
+  tts.speaking = false;
   tauri.listeners.clear();
   vi.clearAllMocks();
   document.body.innerHTML = '';
@@ -115,6 +122,48 @@ describe('PetDirector adaptive clickable bubble', () => {
     expect(bubble!.style.display).toBe('none');
     expect(director.bubbleHitbox()).toBeNull();
     expect(onHitboxChange).toHaveBeenCalledOnce();
+
+    director.dispose();
+    pet.dispose();
+    model.dispose();
+    heixiu.dispose();
+  });
+
+  it('keeps the bubble up while the line is still being read aloud, at most 20 seconds longer', async () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const scene = new THREE.Scene();
+    const heixiu = new HeixiuEffect({ transitionDurationSec: 0 });
+    scene.add(heixiu.group);
+    const bones = new BoneController();
+    const model = new FormCoordinator({
+      scene,
+      heixiu,
+      fetchBuffer: async () => new ArrayBuffer(8),
+      loadAdapter: async () => ({
+        kind: 'humanoid', root: new THREE.Group(), update: vi.fn(), setBaseAnim: vi.fn(), applyPose: vi.fn(),
+        setGazeTarget: vi.fn(), setSpeechActive: vi.fn(), getWorldBounds: () => new THREE.Box3(), dispose: vi.fn(),
+      }),
+    });
+    const pet = new PetFSM({ formCoordinator: model, boneController: bones, heixiu });
+    const director = new PetDirector({
+      root, pet, bones, model, heixiu, isAvailable: () => true, onOpenChat: vi.fn(), onHitboxChange: vi.fn(),
+    });
+    await director.start();
+    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
+    const start = performance.now();
+
+    tauri.listeners.get('evt_pet_welcome')?.({ payload: '早上好，今天的天气很适合出门走走，记得带伞哦' });
+    tts.speaking = true;
+    director.step(0.016, start + 6_000);
+    expect(bubble.style.display).toBe('flex');
+    tts.speaking = false;
+    director.step(0.016, start + 6_100);
+    expect(bubble.style.display).toBe('none');
+
+    tauri.listeners.get('evt_pet_welcome')?.({ payload: '这句一直没念完' });
+    tts.speaking = true;
+    director.step(0.016, performance.now() + 5_500 + 20_100);
+    expect(bubble.style.display).toBe('none');
 
     director.dispose();
     pet.dispose();
