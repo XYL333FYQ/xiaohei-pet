@@ -75,6 +75,28 @@ function ensureEmoteStyles(): void {
       0%, 100% { transform: translateY(0); opacity: 0.9; }
       50% { transform: translateY(5px); opacity: 1; }
     }
+    /* 系统开了“减少动画”：漫符只淡入，不再循环闪烁、漂浮、旋转 */
+    @media (prefers-reduced-motion: reduce) {
+      .xh-emote-pop {
+        animation: xhEmoteFade 160ms ease-out forwards;
+      }
+      .xh-emote-twinkle,
+      .xh-emote-float,
+      .xh-emote-spin,
+      .xh-emote-sweat {
+        animation: none;
+      }
+      .xh-emote-zzz-1,
+      .xh-emote-zzz-2,
+      .xh-emote-zzz-3 {
+        animation: none;
+        opacity: 1;
+      }
+    }
+    @keyframes xhEmoteFade {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
   `;
   document.head.appendChild(style);
 }

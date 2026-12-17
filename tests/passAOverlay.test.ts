@@ -9,6 +9,22 @@ afterEach(() => {
 });
 
 describe('Pass A desktop overlay components', () => {
+  it('stops looping emote and menu motion when the system asks for reduced motion', () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const menu = new PetContextMenu({ root, onAction: vi.fn() });
+    const emote = new PetEmoteOverlay(root);
+    const css = Array.from(document.head.querySelectorAll('style'))
+      .map((el) => el.textContent || '')
+      .join('\n');
+    const reduced = css.split('@media (prefers-reduced-motion: reduce)').slice(1).join('\n');
+    expect(reduced).toContain('.xh-emote-twinkle');
+    expect(reduced).toContain('.xh-emote-zzz-3');
+    expect(reduced).toContain('.xh-apple-menu');
+    expect(reduced).toContain('animation: none');
+    menu.dispose();
+    emote.dispose();
+  });
+
   it('lets the keyboard walk PetContextMenu items with arrows, Home and End', () => {
     const root = document.body.appendChild(document.createElement('div'));
     const menu = new PetContextMenu({ root, onAction: vi.fn() });
