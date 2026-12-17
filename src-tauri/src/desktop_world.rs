@@ -1,5 +1,19 @@
 use serde::{Deserialize, Serialize};
 
+/// 拖拽速度平滑时间常数（秒）
+const FLING_SMOOTHING_S: f64 = 0.05;
+/// 低于这个速度（px/s，按 1x 缩放）松手不算抛
+const FLING_MIN_SPEED: f64 = 320.0;
+/// 抛出时保留的指针速度比例，略小于 1 让小黑显得有分量
+const FLING_KEEP: f64 = 0.8;
+const FLING_MAX_VX: f64 = 1100.0;
+const FLING_MAX_UP: f64 = 950.0;
+const FLING_MAX_DOWN: f64 = 900.0;
+/// 水平空气阻力（1/s）
+const FLING_AIR_DRAG: f64 = 0.9;
+/// 撞屏幕边缘后保留的水平速度比例
+const FLING_WALL_BOUNCE: f64 = 0.35;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoamRange {
@@ -197,6 +211,8 @@ pub struct MotionEvent {
     pub progress: u16,
     pub seat_support: Option<SurfaceKind>,
     pub air_speed: i8,
+    /// 水平速度（拖拽时为指针速度，被抛出时为飞行速度），±100 约等于 ±900px/s，供前端做摆动
+    pub drift: i8,
     pub impact: u8,
     pub result: Option<ActionResult>,
 }
@@ -243,6 +259,8 @@ pub struct World {
     look_then_sit: bool,
     gait_distance: f64,
     patrol_config: PatrolConfig,
+    /// 拖拽中按帧平滑的指针速度（px/s），松手时用作抛出初速度
+    fling: (f64, f64),
 }
 
 impl World {
@@ -281,6 +299,7 @@ impl World {
             look_then_sit: false,
             gait_distance: 0.0,
             patrol_config,
+            fling: (0.0, 0.0),
         }
     }
 
@@ -316,6 +335,16 @@ impl World {
                     .clamp(-100.0, 100.0) as i8
             } else {
                 0
+            },
+            drift: {
+                let vx = match self.phase {
+                    Phase::Drag => self.fling.0,
+                    Phase::Fall if self.route.is_none() => self.vx,
+                    _ => 0.0,
+                };
+                (vx / (9.0 * self.visual_scale.max(0.1)))
+                    .round()
+                    .clamp(-100.0, 100.0) as i8
             },
             impact: if self.phase == Phase::Stumble {
                 self.impact
@@ -452,6 +481,23 @@ impl World {
         Ok(self.serial)
     }
 
+    /// 带帧间隔的拖拽：在 `drag_to` 之外顺便估计指针速度，供松手时“抛出去”。
+    /// 鼠标停住后速度会在约 0.1s 内衰减到 0，所以按住不动再松手仍是原地下落。
+    pub fn drag_move(&mut self, x: f64, y: f64, dt: f64, scale: f64) {
+        let continuing = self.phase == Phase::Drag;
+        let (px, py) = (self.x, self.y);
+        self.drag_to(x, y);
+        self.visual_scale = scale;
+        if continuing && dt > 1e-4 {
+            let k = 1.0 - (-dt / FLING_SMOOTHING_S).exp();
+            let (ix, iy) = ((x - px) / dt, (y - py) / dt);
+            self.fling.0 += (ix - self.fling.0) * k;
+            self.fling.1 += (iy - self.fling.1) * k;
+        } else {
+            self.fling = (0.0, 0.0);
+        }
+    }
+
     pub fn drag_to(&mut self, x: f64, y: f64) {
         self.finish(Outcome::Cancelled);
         self.support = None;
@@ -465,7 +511,19 @@ impl World {
 
     pub fn release(&mut self) {
         if self.phase == Phase::Drag {
-            self.vx = 0.0;
+            let scale = self.visual_scale.max(0.1);
+            let (fx, fy) = std::mem::take(&mut self.fling);
+            // 轻轻松手不算抛：低于阈值仍是原地下落，避免手抖带出漂移
+            if fx.hypot(fy) > FLING_MIN_SPEED * scale {
+                self.vx = (fx * FLING_KEEP).clamp(-FLING_MAX_VX * scale, FLING_MAX_VX * scale);
+                self.vy = (fy * FLING_KEEP).clamp(-FLING_MAX_UP * scale, FLING_MAX_DOWN * scale);
+                if self.vx.abs() > 40.0 * scale {
+                    self.facing = if self.vx > 0.0 { 1 } else { -1 };
+                }
+            } else {
+                self.vx = 0.0;
+                self.vy = 0.0;
+            }
             self.fall_start_y = self.y;
             self.phase = Phase::Fall;
         }
@@ -495,6 +553,47 @@ impl World {
         } else {
             0.0
         };
+    }
+
+    /// 被抛出后的水平飞行：空气阻力减速，撞到屏幕左右边缘时轻轻弹回。
+    fn fly_sideways(&mut self, surfaces: &[Surface], dt: f64, scale: f64) {
+        self.x += self.vx * dt;
+        self.vx *= (-FLING_AIR_DRAG * dt).exp();
+        if self.vx.abs() < 8.0 * scale {
+            self.vx = 0.0;
+        }
+        let floors = surfaces.iter().filter(|s| s.kind == SurfaceKind::Floor);
+        let (mut left, mut right) = (f64::MAX, f64::MIN);
+        for floor in floors {
+            left = left.min(f64::from(floor.left));
+            right = right.max(f64::from(floor.right));
+        }
+        if left < right {
+            let margin = 48.0 * scale;
+            if self.x < left + margin {
+                self.x = left + margin;
+                self.vx = self.vx.abs() * FLING_WALL_BOUNCE;
+            } else if self.x > right - margin {
+                self.x = right - margin;
+                self.vx = -self.vx.abs() * FLING_WALL_BOUNCE;
+            }
+        }
+    }
+
+    /// 抛得太高时在屏幕顶部挡住，保证整只小黑（约 240px 高）留在可见区域里
+    fn stop_at_ceiling(&mut self, surfaces: &[Surface], scale: f64) {
+        let top = surfaces
+            .iter()
+            .filter(|s| s.kind == SurfaceKind::Floor && s.monitor_top > i32::MIN)
+            .map(|s| s.monitor_top)
+            .min();
+        if let Some(top) = top {
+            let ceiling = f64::from(top) + 240.0 * scale;
+            if self.y < ceiling && self.vy < 0.0 {
+                self.y = ceiling;
+                self.vy = 0.0;
+            }
+        }
     }
 
     fn find_landing(&self, surfaces: &[Surface], next_y: f64) -> Option<usize> {
@@ -617,6 +716,9 @@ impl World {
             }
         }
 
+        if self.phase == Phase::Fall && self.route.is_none() && self.vx != 0.0 {
+            self.fly_sideways(surfaces, dt, scale);
+        }
         if matches!(self.phase, Phase::Jump | Phase::Fall) {
             self.fall_start_y = self.fall_start_y.min(self.y);
             self.vy += 1900.0 * scale * dt;
@@ -641,6 +743,9 @@ impl World {
                 });
             } else {
                 self.y = next_y;
+                if self.phase == Phase::Fall && self.route.is_none() {
+                    self.stop_at_ceiling(surfaces, scale);
+                }
                 let bottom = surfaces
                     .iter()
                     .filter(|s| s.kind == SurfaceKind::Floor)
@@ -1049,7 +1154,9 @@ mod tests {
         let surfaces = [floor.clone(), target.clone()];
         let mut world = World::new(200.0, &floor);
 
-        let id = world.action(Action::Portal, &target, Some(720.0), 1.0).unwrap();
+        let id = world
+            .action(Action::Portal, &target, Some(720.0), 1.0)
+            .unwrap();
         assert_eq!(world.phase, Phase::Portal);
 
         // step() 内部每帧钳位 dt <= 0.05s，分步推进 0.20s（< 0.22s 中点）：仍在起点附近
@@ -1075,5 +1182,83 @@ mod tests {
         assert_eq!(result.id, id);
         assert!(result.ok);
         assert_eq!(result.outcome, Outcome::Arrived);
+    }
+
+    fn drag_path(world: &mut World, points: &[(f64, f64)]) {
+        for &(x, y) in points {
+            world.drag_move(x, y, 1.0 / 60.0, 1.0);
+        }
+    }
+
+    #[test]
+    fn quick_flick_throws_the_pet_sideways_before_it_lands() {
+        let mut world = World::new(400.0, &floor());
+        let path: Vec<_> = (0..10).map(|i| (400.0 + 12.0 * i as f64, 500.0)).collect();
+        drag_path(&mut world, &path);
+        assert!(
+            world.event().drift > 30,
+            "drag drift {}",
+            world.event().drift
+        );
+        world.release();
+        assert!(
+            world.vx > 300.0,
+            "should keep the flick speed, got {}",
+            world.vx
+        );
+        assert_eq!(world.event().facing, 1);
+        let released_x = world.x;
+        advance(&mut world, &[floor()], 90);
+        assert_eq!(world.y, 900.0);
+        assert!(world.x > released_x + 100.0, "landed at {}", world.x);
+        assert_eq!(world.vx, 0.0);
+    }
+
+    #[test]
+    fn holding_still_before_release_drops_straight_down() {
+        let mut world = World::new(400.0, &floor());
+        let mut path: Vec<_> = (0..10).map(|i| (400.0 + 12.0 * i as f64, 500.0)).collect();
+        path.extend(std::iter::repeat((508.0, 500.0)).take(20));
+        drag_path(&mut world, &path);
+        world.release();
+        assert_eq!(world.vx, 0.0);
+        advance(&mut world, &[floor()], 90);
+        assert_eq!(world.x, 508.0);
+    }
+
+    #[test]
+    fn hard_throw_bounces_off_the_screen_edge_and_stays_inside() {
+        let mut world = World::new(1400.0, &floor());
+        let path: Vec<_> = (0..8).map(|i| (1400.0 + 40.0 * i as f64, 300.0)).collect();
+        drag_path(&mut world, &path);
+        world.release();
+        for _ in 0..120 {
+            world.step(&[floor()], 1.0 / 60.0, 1.0);
+            assert!(
+                world.x <= 1600.0 - 48.0 + 1e-9,
+                "left the screen at {}",
+                world.x
+            );
+        }
+        assert_eq!(world.y, 900.0);
+        assert!(world.x < 1600.0 - 48.0);
+    }
+
+    #[test]
+    fn upward_throw_stops_at_the_top_of_the_screen() {
+        let mut world = World::new(800.0, &floor());
+        let path: Vec<_> = (0..8)
+            .map(|i| (800.0 + 10.0 * i as f64, 400.0 - 18.0 * i as f64))
+            .collect();
+        drag_path(&mut world, &path);
+        world.release();
+        assert!(world.vy < 0.0);
+        let mut highest = world.y;
+        for _ in 0..150 {
+            world.step(&[floor()], 1.0 / 60.0, 1.0);
+            highest = highest.min(world.y);
+        }
+        assert!(highest >= 240.0 - 1e-9, "flew above the screen: {highest}");
+        assert_eq!(world.y, 900.0);
     }
 }

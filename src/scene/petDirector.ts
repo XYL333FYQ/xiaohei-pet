@@ -75,6 +75,17 @@ export function ensureBubbleTheme(): void {
   document.head.appendChild(style);
 }
 
+/**
+ * 拖拽时身体像被拎着一样往速度反方向摆（脚落在后面），被甩出去时顺着飞行方向微微前倾。
+ * 返回绕屏幕法线的转角（弧度），正值为逆时针。
+ */
+export function dragTilt(phase: string, drift: number): number {
+  const speed = Math.tanh(drift * 1.6);
+  if (phase === 'drag') return 0.08 - 0.26 * speed;
+  if (phase === 'fall') return -0.12 * speed;
+  return 0;
+}
+
 export class PetDirector {
   private readonly desktop = new DesktopMotionBridge();
   private readonly choreography: Choreography;
@@ -108,6 +119,8 @@ export class PetDirector {
   private disposed = false;
   yaw = 0;
   tilt = 0;
+  /** 后端给的水平速度（-1..1），拖拽和被抛出时用来做身体摆动 */
+  private drift = 0;
 
   constructor(private readonly options: DirectorOptions) {
     const { root, pet, bones, heixiu } = options;
@@ -312,6 +325,7 @@ export class PetDirector {
     await Promise.all([
       this.desktop.start(motion => {
         this.facing = motion.facing;
+        this.drift = (motion.drift ?? 0) / 100;
         const previous = this.motion.seatSupport;
         this.motion = {
           progress: motion.progress, seatSupport: motion.seat_support,
@@ -691,7 +705,7 @@ export class PetDirector {
         : this.phase === 'climb'
           ? this.facing * 0.45
           : 0;
-    const tip = this.phase === 'drag' ? 0.08 : 0;
+    const tip = dragTilt(this.phase, this.drift);
     this.yaw = MathUtils.damp(this.yaw, targetYaw, 10, dt);
     this.tilt = MathUtils.damp(this.tilt, tip, 12, dt);
   }

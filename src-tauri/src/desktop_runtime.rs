@@ -195,7 +195,7 @@ impl DesktopState {
         } = &mut *state;
         let world = world.as_mut()?;
         if let Some((x, y, held)) = drag {
-            world.drag_to(x, y);
+            world.drag_move(x, y, dt, scale);
             if !held {
                 world.release();
             }
