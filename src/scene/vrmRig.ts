@@ -1,3 +1,4 @@
+import { animeLookFor, applyAnimeLook } from './animeLook';
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
@@ -1255,6 +1256,7 @@ export async function loadVrmRig(
       : DEFAULT_VRM_TARGET_HEIGHT;
 
   const vrm = await parseVrmBuffer(buffer);
+  applyAnimeLook(vrm.scene, animeLookFor(variant));
   const chair = await parseChairGroup(options?.chairBuffer);
 
   const preloadedVrmas = new Map<string, VRMAnimation>();
