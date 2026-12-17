@@ -194,7 +194,7 @@ export class PetDirector {
       'background:var(--xh-bubble-bg)',
       'backdrop-filter:blur(16px) saturate(170%)',
       '-webkit-backdrop-filter:blur(16px) saturate(170%)',
-      'box-shadow:0 8px 22px rgba(15,23,42,0.16)',
+      'box-shadow:var(--xh-bubble-shadow)',
       'color:var(--xh-bubble-text)',
       'font:600 12px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif',
       'cursor:pointer',
@@ -209,9 +209,9 @@ export class PetDirector {
       'width:9px',
       'height:9px',
       'transform:translateX(-50%) rotate(45deg)',
-      'background:rgba(250,252,255,0.94)',
-      'border-right:1px solid rgba(15,23,42,0.14)',
-      'border-bottom:1px solid rgba(15,23,42,0.14)',
+      'background:var(--xh-bubble-bg)',
+      'border-right:1px solid var(--xh-bubble-border)',
+      'border-bottom:1px solid var(--xh-bubble-border)',
       'pointer-events:none',
     ].join(';');
     this.officeBadge.append(this.officeDot, this.officeText, this.officePointer);
@@ -495,7 +495,7 @@ export class PetDirector {
         ? `0 0 0 3px ${meta.color}33`
         : 'none';
     this.officeBadge.style.borderColor =
-      urgent ? `${meta.color}55` : 'rgba(15,23,42,0.14)';
+      urgent ? `${meta.color}55` : 'var(--xh-bubble-border)';
     this.officeBadge.style.display = 'inline-flex';
     this.positionOfficeBadge();
     this.cachedOfficeHitbox = this.measureOfficeHitbox();

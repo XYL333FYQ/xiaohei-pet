@@ -183,6 +183,10 @@ describe('PetDirector adaptive clickable bubble', () => {
     expect(officeBadge.style.display).toBe('inline-flex');
     expect(officeBadge.textContent).toContain('办公待确认');
     expect(officeBadge.style.bottom).toBe('212px');
+    // 小三角和徽章同一套颜色，深色模式下不会留一个白色尖角
+    const pointer = officeBadge.lastElementChild as HTMLElement;
+    expect(pointer.style.background).toContain('var(--xh-bubble-bg)');
+    expect(officeBadge.style.cssText).not.toMatch(/rgba\(250|rgba\(15, ?23, ?42/);
 
     // 当超高发言气泡占据顶部 12..232px 时，officeBadge 自动降位避让至发言气泡下方安全位置
     tauri.listeners.get('evt_pet_welcome')?.({ payload: '这是一段很长的说话内容测试避让逻辑' });
