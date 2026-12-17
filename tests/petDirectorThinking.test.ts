@@ -188,6 +188,23 @@ describe('PetDirector thinking state, VRMA clip scheduling, and walk yaw', () =>
     pet.dispose();
   });
 
+  it('turns the head back after looking around, instead of walking off with it turned', async () => {
+    const { pet, bones, director } = await setupDirector();
+    const send = (phase: string) =>
+      tauri.listeners.get('evt_desktop_motion')?.({
+        payload: { phase, facing: 1, progress: 0, seat_support: null, air_speed: 0, impact: 0 },
+      });
+    const headYaw = () => (bones as unknown as { targets: { head_yaw: number } }).targets.head_yaw;
+
+    send('observe');
+    expect(headYaw()).toBeGreaterThan(20);
+    send('walk');
+    expect(headYaw()).toBe(0);
+
+    director.dispose();
+    pet.dispose();
+  });
+
   it('looks surprised when picked up, without repeating on quick re-grabs', async () => {
     const { pet, bones, director } = await setupDirector();
     const send = (phase: string) =>

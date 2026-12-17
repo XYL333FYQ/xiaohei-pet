@@ -355,7 +355,10 @@ export class PetDirector {
           this.options.pet.setPerformanceBase(this.restPose());
         }
         if (this.phase === motion.phase) return;
+        const leftObserve = this.phase === 'observe';
         this.phase = motion.phase;
+        // 张望时扭过去的头，离开张望就转回来，不能一路歪着头走路、坐下
+        if (leftObserve && !this.thinkingActive && !this.reactUntil) this.applyPose();
         if (!this.corner) this.options.pet.setDesktopAnimation(ANIMATION[motion.phase]);
         if (motion.phase === 'drag') {
           this.interrupt();
