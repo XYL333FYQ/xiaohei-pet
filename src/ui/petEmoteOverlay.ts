@@ -173,6 +173,12 @@ function parseStaticSvgNode(svgMarkup: string): Node | null {
   return null;
 }
 
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false;
+}
+
 /**
  * 面向 VRM 有限面部形态的二次元漫符情绪特效覆盖层（star / happy_squint / shock / dizzy / sleepy / half_lidded）。
  */
@@ -207,6 +213,10 @@ export class PetEmoteOverlay {
       return;
     }
     const svgNode = parseStaticSvgNode(EMOTE_SVGS[next]);
+    if (svgNode && prefersReducedMotion()) {
+      // SVG 自带的公转动画不受 CSS 控制，减少动画时直接拿掉，星星停在轨道上
+      (svgNode as Element).querySelectorAll('animateMotion').forEach((el) => el.remove());
+    }
     if (svgNode) {
       this.el.replaceChildren(svgNode);
     }

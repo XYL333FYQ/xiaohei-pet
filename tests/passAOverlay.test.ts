@@ -9,6 +9,22 @@ afterEach(() => {
 });
 
 describe('Pass A desktop overlay components', () => {
+  it('keeps the dizzy stars still when the system asks for reduced motion', () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const show = (reduce: boolean) => {
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduce && query.includes('reduced-motion'), media: query }));
+      const overlay = new PetEmoteOverlay(root);
+      overlay.setEmotion('dizzy');
+      const count = root.querySelectorAll('animateMotion').length;
+      overlay.dispose();
+      root.replaceChildren();
+      return count;
+    };
+    expect(show(false)).toBe(3);
+    expect(show(true)).toBe(0);
+    vi.unstubAllGlobals();
+  });
+
   it('stops looping emote and menu motion when the system asks for reduced motion', () => {
     const root = document.body.appendChild(document.createElement('div'));
     const menu = new PetContextMenu({ root, onAction: vi.fn() });
