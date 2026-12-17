@@ -118,7 +118,7 @@ export class PetDirector {
   private pending?: { action: unknown; direct: boolean };
   private source: 'direct' | 'ambient' | undefined;
   private holdUntil = 0;
-  /** 摔狠了之后晕乎乎的结束时间（performance.now 毫秒），0 表示没在晕 */
+  /** 短暂表情（被拎起来吃惊、摔狠了晕乎乎）的结束时间（performance.now 毫秒），0 表示没有 */
   private reactUntil = 0;
   private lastGrabSurprise = Number.NEGATIVE_INFINITY;
   private bodyPose: PetPoseInput = {};
