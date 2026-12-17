@@ -590,6 +590,12 @@ describe('unprojectNdcToZ0, HeadRubDetector, and pointer interactions', () => {
     expect(reprojected.x).toBeCloseTo(0.25, 4);
     expect(reprojected.y).toBeCloseTo(-0.72, 4);
 
+    // 内部复用临时向量：第二次调用不能改掉第一次的结果
+    const first = unprojectNdcToZ0(-0.5, 0.3, camera, new THREE.Vector3());
+    const snapshot = first.clone();
+    unprojectNdcToZ0(0.9, -0.9, camera, new THREE.Vector3());
+    expect(first.equals(snapshot)).toBe(true);
+
     const catBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.4, 0.45, 0.4),
       new THREE.MeshBasicMaterial()

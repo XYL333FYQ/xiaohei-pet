@@ -160,6 +160,12 @@ export function pivotStageOrigin(
   return target.set(pivot.x + c * dx - s * dy, pivot.y + s * dx + c * dy, 0);
 }
 
+const unprojectOrigin = new THREE.Vector3();
+const unprojectDir = new THREE.Vector3();
+
+/**
+ * 把屏幕 NDC 坐标沿相机射线投到 z=0 平面。每帧都会调用，所以复用临时向量、不分配内存。
+ */
 export function unprojectNdcToZ0(
   ndcX: number,
   ndcY: number,
@@ -167,14 +173,19 @@ export function unprojectNdcToZ0(
   target = new THREE.Vector3()
 ): THREE.Vector3 {
   camera.updateMatrixWorld();
-  const origin = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
-  const point = new THREE.Vector3(ndcX, ndcY, 0.5).unproject(camera);
-  const dir = point.sub(origin);
-  if (Math.abs(dir.z) < 1e-6) {
+  const origin = unprojectOrigin.setFromMatrixPosition(camera.matrixWorld);
+  const point = unprojectDir.set(ndcX, ndcY, 0.5).unproject(camera);
+  const dz = point.z - origin.z;
+  if (Math.abs(dz) < 1e-6) {
+    // 射线和平面平行（正交相机侧视等极端情况）：直接取该点在平面上的投影
     return target.set(point.x, point.y, 0);
   }
-  const t = -origin.z / dir.z;
-  return target.copy(origin).addScaledVector(dir, t).setZ(0);
+  const t = -origin.z / dz;
+  return target.set(
+    origin.x + (point.x - origin.x) * t,
+    origin.y + (point.y - origin.y) * t,
+    0
+  );
 }
 
 /**
