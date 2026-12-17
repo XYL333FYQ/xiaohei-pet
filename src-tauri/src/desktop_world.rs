@@ -1239,7 +1239,7 @@ mod tests {
     fn holding_still_before_release_drops_straight_down() {
         let mut world = World::new(400.0, &floor());
         let mut path: Vec<_> = (0..10).map(|i| (400.0 + 12.0 * i as f64, 500.0)).collect();
-        path.extend(std::iter::repeat((508.0, 500.0)).take(20));
+        path.extend(std::iter::repeat_n((508.0, 500.0), 20));
         drag_path(&mut world, &path);
         world.release();
         assert_eq!(world.vx, 0.0);
