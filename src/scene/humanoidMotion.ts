@@ -180,6 +180,8 @@ function sampleArm(
     shoulderLift = -0.12 * reach;
     upperRoll = -0.7 - 0.51 * reach;
     upperYaw = -0.48;
+    // 手臂往前上方抬高，双手交替够到头顶上方；不抬的话双手正好停在脸前，正面看像捂脸
+    upperPitch = 0.95;
     elbowFlex = -0.39 - 0.58 * (1 - reach);
     elbowRoll = -0.29;
     wristRoll = -0.28;
