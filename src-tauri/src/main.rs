@@ -239,6 +239,7 @@ fn main() {
             win_platform::cmd_begin_window_drag,
             win_platform::cmd_update_hitboxes,
             win_platform::cmd_adjust_system_volume,
+            win_platform::cmd_double_click_ms,
             animations::cmd_list_custom_animations,
             animations::cmd_read_custom_animation,
             animations::cmd_open_animations_dir,

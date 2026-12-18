@@ -532,6 +532,11 @@ export class PetFSM {
     });
   }
 
+  /** 清空连点计数，让紧接着的点击不会凑满 4 下触发“吓了一跳”。 */
+  resetClickStreak(): void {
+    this.clickTimestamps = [];
+  }
+
   onClick(timestampMs?: number): void {
     if (this.disposed) {
       return;
@@ -699,9 +704,15 @@ export interface PetPointerControllerOptions {
   onNativeDrag?: (x: number, y: number) => void;
   onPetPointerDown?: () => void;
   onPetDoubleClick?: () => void;
+  /** 认出双击后再等多久才开聊天，期间来第 3 下就当成连点逗小黑，不开窗。 */
   doubleClickDelayMs?: number;
+  /** 两下点击最多隔多久算双击，默认 500 毫秒（Windows 默认值），启动后会换成系统里设的值。 */
+  doubleClickWindowMs?: number;
   now?: () => number;
 }
+
+export const DEFAULT_DOUBLE_CLICK_WINDOW_MS = 500;
+export const DEFAULT_DOUBLE_CLICK_CONFIRM_MS = 170;
 
 const DRAG_THRESHOLD_PX = 5;
 
@@ -721,6 +732,7 @@ export class PetPointerController {
   private readonly onPetPointerDown?: () => void;
   private readonly onPetDoubleClick?: () => void;
   private readonly doubleClickDelayMs: number;
+  private doubleClickWindowMs: number;
   private readonly now: () => number;
   private readonly ac = new AbortController();
 
@@ -752,7 +764,10 @@ export class PetPointerController {
     this.onNativeDrag = options.onNativeDrag;
     this.onPetPointerDown = options.onPetPointerDown;
     this.onPetDoubleClick = options.onPetDoubleClick;
-    this.doubleClickDelayMs = options.doubleClickDelayMs ?? 260;
+    this.doubleClickDelayMs = options.doubleClickDelayMs ?? DEFAULT_DOUBLE_CLICK_CONFIRM_MS;
+    this.doubleClickWindowMs = PetPointerController.sanitizeDoubleClickWindow(
+      options.doubleClickWindowMs ?? DEFAULT_DOUBLE_CLICK_WINDOW_MS
+    );
     this.now = options.now ?? (() => performance.now());
 
     this.domElement.addEventListener(
@@ -930,7 +945,7 @@ export class PetPointerController {
       if (this.onPetDoubleClick) {
         const withinWindow =
           clickAt >= this.lastPetTapAt &&
-          clickAt - this.lastPetTapAt <= 320 &&
+          clickAt - this.lastPetTapAt <= this.doubleClickWindowMs &&
           Math.hypot(
             this.lastPointerX - this.lastPetTapX,
             this.lastPointerY - this.lastPetTapY
@@ -942,6 +957,8 @@ export class PetPointerController {
           this.lastPetTapY = this.lastPointerY;
         } else if (withinWindow) {
           this.lastPetTapAt = Number.NEGATIVE_INFINITY;
+          // 双击是要开聊天，不算进“连点 4 下吓一跳”的次数
+          this.petFSM.resetClickStreak();
           if (this.doubleClickDelayMs <= 0) {
             this.onPetDoubleClick();
           } else {
@@ -962,6 +979,20 @@ export class PetPointerController {
 
     this.pointerOnPet = false;
     this.pointerMoved = false;
+  }
+
+  /** 换成系统里设的双击速度（毫秒），限制在 200–900。 */
+  setDoubleClickWindowMs(ms: number): void {
+    this.doubleClickWindowMs = PetPointerController.sanitizeDoubleClickWindow(ms);
+  }
+
+  getDoubleClickWindowMs(): number {
+    return this.doubleClickWindowMs;
+  }
+
+  private static sanitizeDoubleClickWindow(ms: number): number {
+    if (!Number.isFinite(ms) || ms <= 0) return DEFAULT_DOUBLE_CLICK_WINDOW_MS;
+    return Math.min(900, Math.max(200, Math.round(ms)));
   }
 
   cancel(): void {

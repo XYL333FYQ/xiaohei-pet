@@ -927,6 +927,12 @@ export async function bootstrapPetWindow(): Promise<void> {
       void dragWindow(x, y).catch(error => console.warn('Failed to drag desktop window', error));
     } : undefined,
   });
+  if (inTauri) {
+    // 双击判定跟着系统设置走（Windows 鼠标设置里的“双击速度”）
+    void invoke<number>('cmd_double_click_ms')
+      .then((ms) => pointerController?.setDoubleClickWindowMs(ms))
+      .catch((error) => console.debug('Double click time', error));
+  }
 
   renderer.domElement.addEventListener(
     'pointermove',

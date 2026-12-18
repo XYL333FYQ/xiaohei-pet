@@ -181,6 +181,29 @@ pub fn cmd_adjust_system_volume(
     adjust_system_volume_impl(delta_steps.clamp(-50, 50)).map(Some)
 }
 
+/// 用户在系统里设的双击速度（毫秒）。Windows 默认 500，限制在 200–900 之间防止异常值。
+#[tauri::command]
+pub fn cmd_double_click_ms() -> u32 {
+    clamp_double_click_ms(system_double_click_ms())
+}
+
+fn clamp_double_click_ms(ms: u32) -> u32 {
+    if ms == 0 {
+        return 500;
+    }
+    ms.clamp(200, 900)
+}
+
+#[cfg(windows)]
+fn system_double_click_ms() -> u32 {
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
+}
+
+#[cfg(not(windows))]
+fn system_double_click_ms() -> u32 {
+    500
+}
+
 /// 调完后的音量换成 0–100 的整数百分比，给小黑头顶的小胶囊显示。
 fn volume_percent(scalar: f32) -> u32 {
     (scalar.clamp(0.0, 1.0) * 100.0).round() as u32
@@ -831,6 +854,14 @@ fn adjust_system_volume_impl(delta_steps: i32) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_click_time_falls_back_and_clamps() {
+        assert_eq!(clamp_double_click_ms(0), 500);
+        assert_eq!(clamp_double_click_ms(500), 500);
+        assert_eq!(clamp_double_click_ms(50), 200);
+        assert_eq!(clamp_double_click_ms(5000), 900);
+    }
 
     #[test]
     fn volume_percent_rounds_and_clamps() {
