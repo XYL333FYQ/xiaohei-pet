@@ -131,6 +131,8 @@ export class PetDirector {
   private readonly listeners: UnlistenFn[] = [];
   private speechUntil = 0;
   /** 小黑隐藏/全屏/正在思考时到点的番茄钟和提醒，等小黑能说话了再补上 */
+  private lastWatchError = '';
+  private lastWatchErrorAt = 0;
   private heldNotices: { message: string; seconds: number; onShown?: () => void }[] = [];
   private cancelTts: (() => void) | null = null;
   private cachedBubbleHitbox: HitboxRect | null = null;
@@ -338,7 +340,18 @@ export class PetDirector {
       getScene: getDesktopScene, isVisible: options.isAvailable,
       onReply: action => this.play(action, false),
       onError: error => console.debug('Companion response skipped', error),
+      onWatchError: error => this.reportWatchError(error),
     });
+  }
+
+  /** 陪看发图失败时说一声，10 分钟内同样的话不重复。 */
+  private reportWatchError(error: unknown): void {
+    const now = Date.now();
+    const message = watchErrorNotice(error);
+    if (message === this.lastWatchError && now - this.lastWatchErrorAt < 10 * 60_000) return;
+    this.lastWatchError = message;
+    this.lastWatchErrorAt = now;
+    this.speakLocalNotice(message, 6, true, true);
   }
 
   private autonomy(enabled: boolean): void {
@@ -804,4 +817,11 @@ export class PetDirector {
     this.bubble.remove();
     this.officeBadge.remove();
   }
+}
+
+/** 陪看发给云端失败时小黑说的话：把后端的错误原文放在后面，方便用户判断是 Key、网络还是额度的问题。 */
+export function watchErrorNotice(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const detail = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
+  return detail ? `陪看没能连上云端模型：${detail}` : '陪看没能连上云端模型，去设置里看看 API Key 和网络吧。';
 }

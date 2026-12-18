@@ -1731,6 +1731,8 @@ const ChatWindowApp: React.FC<{
         presence={presence}
         onClose={() => setOpenPanel(null)}
         onPresenceUpdate={handlePresenceUpdate}
+        cloudReady={cloud.chat_configured}
+        onOpenCloudSettings={() => showPanel('settings', 'cloud')}
         onContinueInChat={(summary) => {
           const next = draftTextRef.current ? `${draftTextRef.current}\n${summary}` : summary;
           draftTextRef.current = next;

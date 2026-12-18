@@ -87,4 +87,28 @@ describe('desktop companion', () => {
     }));
     controller.dispose();
   });
+  it('tells Xiaohei when a watch screenshot could not reach the cloud, but not for ordinary chatter', async () => {
+    vi.useFakeTimers();
+    const capture = vi.fn().mockResolvedValue({ image: 'data:image/jpeg;base64,abc', x: 0, y: 0, width: 320, height: 180 });
+    const error = new Error('401 API Key 无效');
+    const request = vi.fn().mockRejectedValue(error);
+    const onWatchError = vi.fn();
+    const onError = vi.fn();
+    const controller = new CompanionController({
+      isVisible: () => true, getScene: () => ({}), onReply: vi.fn(), onError, onWatchError, request, capture,
+    });
+    controller.configure(normalizeCompanionPreferences({ mode: 'events' }));
+    controller.observe(BASE);
+    controller.observe({ ...BASE, music_playing: true });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onWatchError).not.toHaveBeenCalled();
+
+    controller.configure(normalizeCompanionPreferences({ mode: 'manual' }));
+    controller.setPresence({ watch: 'active', epoch: 7, quiet: false });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(capture).toHaveBeenCalledOnce();
+    expect(onWatchError).toHaveBeenCalledWith(error);
+    controller.dispose();
+  });
 });

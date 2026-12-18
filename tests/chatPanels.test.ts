@@ -156,6 +156,37 @@ describe('ChatPanels modules', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('WatchSheet says screenshots go to the cloud and will not start without a key', () => {
+    tauri.invoke.mockResolvedValue([]);
+    const onOpenCloudSettings = vi.fn();
+    const props = {
+      open: true,
+      presence: { focus: 'auto' as const, quiet: false, watch: 'off' as const, scope: 'window' as const, target: '', reason: '', epoch: 0 },
+      onClose: vi.fn(),
+      onPresenceUpdate: vi.fn(),
+      onOpenCloudSettings,
+    };
+    const host = mount(React.createElement(WatchSheet, { ...props, cloudReady: false }));
+
+    const note = host.querySelector('[data-field="watch-privacy"]');
+    expect(note?.textContent).toContain('发给你在设置里连接的云端模型');
+    expect(note?.textContent).toContain('网银');
+    const start = host.querySelector<HTMLButtonElement>('[data-watch="start"]')!;
+    expect(start.disabled).toBe(true);
+    expect(host.querySelector('[data-field="watch-needs-key"]')?.textContent).toContain('先连接 DeepSeek');
+    React.act(() => {
+      host.querySelector<HTMLButtonElement>('[data-action="watch-connect-cloud"]')!.click();
+    });
+    expect(onOpenCloudSettings).toHaveBeenCalledTimes(1);
+
+    React.act(() => {
+      root!.render(React.createElement(WatchSheet, { ...props, cloudReady: true }));
+    });
+    expect(host.querySelector<HTMLButtonElement>('[data-watch="start"]')!.disabled).toBe(false);
+    expect(host.querySelector('[data-field="watch-needs-key"]')).toBeNull();
+    expect(host.querySelector('[data-field="watch-privacy"]')).not.toBeNull();
+  });
+
   it('SettingsSheet renders default-off TTS toggle and emits preview event for custom animation', async () => {
     tauri.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'cmd_get_autostart') return false;

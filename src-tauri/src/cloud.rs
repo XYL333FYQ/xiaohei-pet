@@ -251,6 +251,11 @@ pub struct CompanionReply {
     office_suggestion: Option<OfficeSuggestion>,
 }
 
+/// 有没有填好聊天用的 API Key。陪看要靠它看画面，没填就不让开始，免得开了什么都不发生。
+pub fn chat_key_configured() -> bool {
+    matches!(load_credential(CHAT_CREDENTIAL), Ok(Some(_)))
+}
+
 fn cloud_status(db: &Connection) -> Result<CloudStatus, String> {
     let current = profile(db).map_err(db_error)?;
     Ok(CloudStatus {

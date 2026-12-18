@@ -4,7 +4,7 @@ import { BoneController } from '../src/scene/boneController';
 import { FormCoordinator } from '../src/scene/formCoordinator';
 import { HeixiuEffect } from '../src/scene/heixiuEffect';
 import { PetFSM } from '../src/scene/petFSM';
-import { ensureBubbleTheme, PetDirector, plainBubbleText } from '../src/scene/petDirector';
+import { ensureBubbleTheme, PetDirector, plainBubbleText, watchErrorNotice } from '../src/scene/petDirector';
 import { welcomeMessage } from '../src/scene/welcome';
 
 const tauri = vi.hoisted(() => {
@@ -380,5 +380,13 @@ describe('welcomeMessage', () => {
     expect(welcomeMessage({ chat: 'Alt+C' })).toBe('你好呀，我是小黑！双击我或按 Alt+C 就能聊天，右键还有更多功能。');
     expect(welcomeMessage({ chat: null })).toBe('你好呀，我是小黑！双击我就能聊天，右键还有更多功能。');
     expect(welcomeMessage({})).not.toContain('Alt+C');
+  });
+});
+
+describe('watchErrorNotice', () => {
+  it('says watch could not reach the cloud and keeps the reason short', () => {
+    expect(watchErrorNotice(new Error('401 API Key 无效'))).toBe('陪看没能连上云端模型：401 API Key 无效');
+    expect(watchErrorNotice(undefined)).toContain('去设置里看看 API Key 和网络');
+    expect(Array.from(watchErrorNotice('x'.repeat(500))).length).toBeLessThan(80);
   });
 });

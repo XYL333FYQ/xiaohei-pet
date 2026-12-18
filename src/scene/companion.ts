@@ -55,6 +55,8 @@ interface CompanionOptions {
   request?(context: PlanContext): Promise<AmbientReply>;
   capture?(): Promise<DesktopCapture | undefined>;
   onError?(error: unknown): void;
+  /** 陪看截了图、但发给云端失败时调用（Key 不对、没网、额度用完等），让小黑说一声，别悄悄没反应。 */
+  onWatchError?(error: unknown): void;
 }
 
 export function normalizeCompanionPreferences(value: unknown): CompanionPreferences {
@@ -238,6 +240,7 @@ export class CompanionController {
     const snapshot = this.context;
     const {epoch,watch}=this.presence;
     const sharing=this.preferences.sharing ?? SIGNALS;
+    let sentFrame=false;
     try {
       const wantsFrame=keys.includes('watch') && watch==='active';
       const takeFrame=this.options.capture ?? (()=>invoke<DesktopCapture | undefined>('cmd_watch_frame',{epoch}));
@@ -259,6 +262,7 @@ export class CompanionController {
         ...(screenshot?{image:screenshot.image,watch_epoch:epoch,image_rect:{x:screenshot.x,y:screenshot.y,width:screenshot.width,height:screenshot.height}}:{}),
       };
       this.previousSent=Date.now();
+      sentFrame=Boolean(screenshot);
       const request = this.options.request ??
         (payload => invoke<AmbientReply>('cmd_ambient_plan', { context: payload }));
       const result = await request(context);
@@ -273,7 +277,10 @@ export class CompanionController {
         });
       }
     } catch (error) {
-      if (version === this.version && this.allowed()) this.options.onError?.(error);
+      if (version === this.version && this.allowed()) {
+        this.options.onError?.(error);
+        if (sentFrame) this.options.onWatchError?.(error);
+      }
     } finally {
       this.waiting = false;
       this.schedule();
