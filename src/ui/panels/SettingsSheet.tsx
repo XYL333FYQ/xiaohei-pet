@@ -25,7 +25,8 @@ import {
   type CompanionPreferences,
   type CompanionSignal,
 } from '../../scene/companion';
-import { isSoundMuted, setSoundMuted } from '../../scene/soundEffects';
+import { interactionSoundDescription, isSoundMuted, setSoundMuted } from '../../scene/soundEffects';
+import { memoryCapacityInfo } from './memoryCapacity';
 import { MAX_PET_SCALE, MIN_PET_SCALE } from '../desktopOverlayUtils';
 import {
   isTtsEnabled,
@@ -663,7 +664,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
             <AppleSwitch
               label="交互轻音效"
-              description="打招呼、摸头与传送门播放极轻短音效"
+              description={interactionSoundDescription()}
               checked={soundEnabled}
               dataField="sound-enabled"
               onChange={(enabled) => {
@@ -1081,6 +1082,27 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 writeLocal(REMEMBER_PREFS_KEY, String(checked));
               }}
             />
+
+            {(() => {
+              const capacity = memoryCapacityInfo(memories.length);
+              return (
+                <div data-field="memory-capacity" className="flex flex-col gap-1">
+                  <p className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+                    {capacity.count}
+                  </p>
+                  {capacity.warning && (
+                    <p
+                      data-field="memory-full-warning"
+                      role="status"
+                      className="rounded-[10px] px-3 py-2 text-[12.5px] leading-relaxed"
+                      style={{ background: 'var(--warning-soft)', color: 'var(--text-secondary)' }}
+                    >
+                      {capacity.warning}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             <div data-field="memories" className="flex flex-col gap-2">
               {memories.length === 0 ? (

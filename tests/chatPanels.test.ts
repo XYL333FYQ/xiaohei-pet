@@ -293,6 +293,67 @@ describe('ChatPanels modules', () => {
     expect(tauri.emit).toHaveBeenCalledWith('evt_preview_animation', { clipId: 'happy_hop' });
   });
 
+  it('SettingsSheet memory page shows the count and warns before the 300 cap drops old memories', async () => {
+    const full = Array.from({ length: 285 }, (_, i) => ({ id: i + 1, text: `记忆 ${i + 1}` }));
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_get_autostart') return false;
+      if (cmd === 'cmd_presence_status') return { quiet: false, watch: 'off', focus: 'auto' };
+      if (cmd === 'cmd_get_settings') return { humanoid_variant: 'black', fullscreen_mode: 'hide', pet_scale: 1 };
+      if (cmd === 'cmd_chat_memories') return full;
+      return [];
+    });
+
+    const host = mount(
+      React.createElement(SettingsSheet, {
+        open: true,
+        activeTab: 'memory',
+        onTabChange: vi.fn(),
+        cloud: { chat_configured: true, model: 'deepseek-flash', base_url: 'https://api.deepseek.com' },
+        onCloudChange: vi.fn(),
+        presence: { quiet: false, watch: 'off', focus: 'auto', scope: 'window', target: '', reason: '', epoch: 1 },
+        onPresenceUpdate: vi.fn(),
+        shortcuts: {},
+        onShortcutsUpdate: vi.fn(),
+        memoryRefreshToken: 0,
+        onClose: vi.fn(),
+        onOpenOnboarding: vi.fn(),
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-field="memory-capacity"]')?.textContent).toContain('已记住 285 / 300 条');
+    });
+    const warning = host.querySelector('[data-field="memory-full-warning"]');
+    expect(warning?.textContent).toContain('记忆快满了');
+    expect(warning?.textContent).toContain('你亲手添加或改过的会留到最后');
+  });
+
+  it('SettingsSheet sound toggle description names every interaction sound, including the bonk', async () => {
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_get_autostart') return false;
+      if (cmd === 'cmd_get_settings') return { humanoid_variant: 'black', fullscreen_mode: 'hide', pet_scale: 1 };
+      return [];
+    });
+    const host = mount(
+      React.createElement(SettingsSheet, {
+        open: true,
+        activeTab: 'general',
+        onTabChange: vi.fn(),
+        cloud: { chat_configured: false, model: 'deepseek-flash', base_url: 'https://api.deepseek.com' },
+        onCloudChange: vi.fn(),
+        presence: { quiet: false, watch: 'off', focus: 'auto', scope: 'window', target: '', reason: '', epoch: 1 },
+        onPresenceUpdate: vi.fn(),
+        shortcuts: {},
+        onShortcutsUpdate: vi.fn(),
+        memoryRefreshToken: 0,
+        onClose: vi.fn(),
+        onOpenOnboarding: vi.fn(),
+      }),
+    );
+    expect(host.textContent).toContain('摔晕时的“咚”');
+    expect(host.textContent).toContain('打招呼、摸头、传送门、摔晕时的“咚”时播放很轻的短音效');
+  });
+
   it('SettingsSheet supports behavior presets and fine-grained desktop freedom controls', async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     tauri.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {

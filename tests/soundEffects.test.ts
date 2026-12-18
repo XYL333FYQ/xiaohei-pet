@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  INTERACTION_SOUND_LABELS,
   SOUND_MUTED_STORAGE_KEY,
+  interactionSoundDescription,
   disposeSoundEffects,
   isSoundMuted,
   playInteractionSound,
@@ -104,5 +106,16 @@ describe('soundEffects', () => {
     vi.stubGlobal('localStorage', createStorageMock());
     vi.stubGlobal('AudioContext', undefined);
     expect(playInteractionSound('greet')).toBe(false);
+  });
+});
+
+describe('interaction sound description', () => {
+  it('lists every sound kind the toggle controls, the stun bonk included', () => {
+    const kinds = ['greet', 'pet', 'portal', 'bonk'] as const;
+    for (const kind of kinds) {
+      expect(INTERACTION_SOUND_LABELS[kind]).toBeTruthy();
+      expect(interactionSoundDescription()).toContain(INTERACTION_SOUND_LABELS[kind]);
+    }
+    expect(interactionSoundDescription()).toContain('咚');
   });
 });

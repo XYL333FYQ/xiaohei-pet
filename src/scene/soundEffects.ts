@@ -4,6 +4,22 @@ export const SOUND_MUTED_STORAGE_KEY = 'xiaohei.sound.muted';
 
 export type InteractionSoundKind = 'greet' | 'pet' | 'portal' | 'bonk';
 
+/**
+ * 每种音效在设置说明里的叫法。用 Record 写死所有种类：以后再加一种音效，
+ * 这里不补上就过不了类型检查，设置页的说明也就不会再漏写。
+ */
+export const INTERACTION_SOUND_LABELS: Record<InteractionSoundKind, string> = {
+  greet: '打招呼',
+  pet: '摸头',
+  portal: '传送门',
+  bonk: '摔晕时的“咚”',
+};
+
+/** 设置页“交互轻音效”开关的说明文字。 */
+export function interactionSoundDescription(): string {
+  return `${Object.values(INTERACTION_SOUND_LABELS).join('、')}时播放很轻的短音效`;
+}
+
 const MIN_INTERVAL_MS: Record<InteractionSoundKind, number> = {
   greet: 180,
   pet: 450,

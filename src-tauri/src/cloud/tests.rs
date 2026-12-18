@@ -467,6 +467,40 @@ fn enforces_300_memory_cap_and_evicts_low_priority_lru() {
 }
 
 #[test]
+fn eviction_keeps_manual_memories_before_chat_memories() {
+    let db = Connection::open_in_memory().unwrap();
+    init_db(&db).unwrap();
+
+    // 用户手动加的一条普通记忆（默认重要度 3），以及一条重要度最低的手动记忆
+    let manual = store_memory_with_meta(&db, "我的生日是三月十二号", None, None).unwrap();
+    let manual_low = store_memory_with_meta(&db, "手动记下的小事", None, Some(1)).unwrap();
+
+    // 小黑自己从聊天里记下的记忆，把库塞到上限
+    for i in 0..(MAX_STORED_MEMORIES - 2) {
+        db.execute(
+            "INSERT INTO memories(text,origin,category,importance,updated_at,last_used_at,hit_count)
+             VALUES (?1,'chat','companion',3,unixepoch(),unixepoch(),0)",
+            [format!("聊天里顺手记下的第 {i:03} 条")],
+        )
+        .unwrap();
+    }
+
+    for i in 0..5 {
+        store_memory_with_meta(&db, &format!("新加的手动记忆 {i}"), None, None).unwrap();
+    }
+
+    let all = list_memories(&db).unwrap();
+    assert_eq!(all.len(), MAX_STORED_MEMORIES);
+    assert!(all.iter().any(|m| m.id == manual.id), "手动记忆不该先于聊天记忆被删");
+    assert!(
+        all.iter().any(|m| m.id == manual_low.id),
+        "就算重要度最低，手动记忆也排在聊天记忆后面淘汰"
+    );
+    let chat_left = all.iter().filter(|m| m.text.starts_with("聊天里顺手")).count();
+    assert_eq!(chat_left, MAX_STORED_MEMORIES - 2 - 5);
+}
+
+#[test]
 fn relevant_memories_filters_chinese_stopwords_and_increments_hit_count() {
     let db = Connection::open_in_memory().unwrap();
     init_db(&db).unwrap();

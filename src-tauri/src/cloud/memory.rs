@@ -129,11 +129,14 @@ pub(super) fn evict_memories_if_needed(db: &Connection, incoming: usize) -> rusq
     let target_total = current + incoming as i64;
     if target_total > cap {
         let excess = target_total - cap;
+        // 用户亲手写/改过的记忆（origin='manual'）最后才动：先淘汰小黑自己从聊天里记下的，
+        // 同一类里再按重要度、最近使用、命中次数排。
         db.execute(
             "DELETE FROM memories
              WHERE id IN (
                SELECT id FROM memories
-               ORDER BY importance ASC, last_used_at ASC, hit_count ASC, updated_at ASC, id ASC
+               ORDER BY CASE origin WHEN 'manual' THEN 1 ELSE 0 END ASC,
+                        importance ASC, last_used_at ASC, hit_count ASC, updated_at ASC, id ASC
                LIMIT ?1
              )",
             [excess],
