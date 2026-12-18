@@ -1,4 +1,15 @@
 import type { HitboxRect, HumanoidVariant } from '../types/protocol';
+import MENU_LABELS from '../menuLabels.json';
+
+/** 托盘和右键菜单共用的功能名表（Rust 托盘也读同一个文件） */
+export { MENU_LABELS };
+
+export function pomodoroMenuLabel(phase: 'idle' | 'focus' | 'break', minutesLeft: number): string {
+  const n = String(Math.max(1, Math.round(minutesLeft)));
+  if (phase === 'focus') return MENU_LABELS.pomodoro_stop_focus.replace('{n}', n);
+  if (phase === 'break') return MENU_LABELS.pomodoro_stop_break.replace('{n}', n);
+  return MENU_LABELS.pomodoro_start;
+}
 
 export type PetMenuActionId =
   | 'tray_chat'
@@ -12,6 +23,8 @@ export type PetMenuActionId =
   | 'tray_watch'
   | 'tray_open_settings'
   | 'tray_boss_toggle'
+  | 'tray_watch_stop'
+  | 'tray_guide'
   | 'tray_quit';
 
 export interface PetContextMenuState {
@@ -21,6 +34,7 @@ export interface PetContextMenuState {
   watch: 'off' | 'active' | 'paused';
   bossHidden: boolean;
   pomodoroMinutesLeft?: number | null;
+  pomodoroPhase?: 'idle' | 'focus' | 'break';
   shortcuts?: Record<string, string | null>;
 }
 
@@ -68,7 +82,7 @@ function ensureMenuStyles(): void {
       overflow-y: auto;
       padding: 5px;
       box-sizing: border-box;
-      border-radius: 14px;
+      border-radius: 12px;
       background: var(--xh-menu-bg);
       backdrop-filter: blur(22px) saturate(180%);
       -webkit-backdrop-filter: blur(22px) saturate(180%);
@@ -98,42 +112,12 @@ function ensureMenuStyles(): void {
         --xh-menu-shadow: 0 22px 48px rgba(0, 0, 0, 0.55);
       }
     }
-    .xh-apple-menu-quick {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 4px;
-      margin-bottom: 1px;
-    }
-    .xh-apple-menu-quick-btn {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      padding: 6px 6px;
-      border: none;
-      border-radius: 9px;
-      background: rgba(120, 120, 128, 0.11);
-      color: var(--xh-menu-text);
-      font: inherit;
-      font-weight: 500;
-      cursor: pointer;
-      transition: background-color 120ms ease, color 120ms ease;
-    }
-    .xh-apple-menu-quick-btn:hover,
-    .xh-apple-menu-quick-btn:focus-visible {
-      outline: none;
-      background: var(--xh-menu-hover);
-      color: var(--xh-menu-hover-text);
-    }
-    .xh-apple-menu-quick-btn .xh-apple-menu-label {
-      flex: 0 1 auto;
-    }
     .xh-apple-menu-item {
       display: flex;
       align-items: center;
       gap: 7px;
       width: 100%;
-      padding: 4.5px 8px;
+      padding: 5px 8px;
       border: none;
       border-radius: 8px;
       background: transparent;
@@ -178,6 +162,23 @@ function ensureMenuStyles(): void {
       font-family: ui-monospace, "SF Mono", Consolas, monospace;
       flex-shrink: 0;
     }
+    .xh-apple-menu-chevron {
+      display: inline-flex;
+      color: var(--xh-menu-muted);
+      transition: transform 140ms ease;
+    }
+    .xh-apple-menu-item[aria-expanded="true"] .xh-apple-menu-chevron {
+      transform: rotate(180deg);
+    }
+    .xh-apple-menu-more {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-left: 8px;
+    }
+    .xh-apple-menu-more[hidden] {
+      display: none;
+    }
     .xh-apple-menu-sep {
       height: 1px;
       margin: 2px 6px;
@@ -197,18 +198,23 @@ function ensureMenuStyles(): void {
   document.head.appendChild(style);
 }
 
+// 图标直接取自 lucide（和设置、聊天面板用的是同一套），线宽 2、14px
 const ICONS = {
-  bell: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
-  chat: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
-  office: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>',
-  variant: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>',
-  seat: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 19v-7a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v7"/><path d="M4 15h16"/><path d="M6 15V7a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8"/></svg>',
-  focus: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
-  watch: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
-  timer: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M9 2h6"/></svg>',
-  settings: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>',
-  hide: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>',
-  quit: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>',
+  chat: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg>',
+  seat: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 9V6a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v3"/><path d="M3 16a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5a2 2 0 0 0-4 0v1.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V11a2 2 0 0 0-4 0z"/><path d="M5 18v2"/><path d="M19 18v2"/></svg>',
+  focus: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>',
+  timer: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg>',
+  watch: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>',
+  stop: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></svg>',
+  hide: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>',
+  bell: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></svg>',
+  office: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',
+  variant: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></svg>',
+  guide: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 016 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></svg>',
+  settings: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>',
+  quit: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></svg>',
+  more: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>',
+  chevron: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
 };
 
 function parseStaticIconSvg(svgMarkup: string): SVGElement | null {
@@ -227,72 +233,65 @@ function shortcutHint(
   return value ? value : undefined;
 }
 
-function buildGroups(state: PetContextMenuState): MenuEntrySpec[][] {
-  const switchVariantId: PetMenuActionId =
-    state.variant === 'white' ? 'tray_black' : 'tray_white';
-  const switchVariantLabel = state.variant === 'white' ? '切换黑发小黑' : '切换白发小黑';
-  const watchLabel =
-    state.watch === 'active'
-      ? '暂停陪看'
-      : state.watch === 'paused'
-        ? '恢复陪看'
-        : '陪看设置';
+interface MenuGroups {
+  main: MenuEntrySpec[][];
+  /** 收在“更多”里的不常用功能 */
+  more: MenuEntrySpec[];
+  quit: MenuEntrySpec;
+}
 
-  return [
-    [
-      {
-        id: 'tray_chat',
-        label: '和小黑聊天',
-        shortcut: shortcutHint(state.shortcuts, 'chat'),
-        iconSvg: ICONS.chat,
-      },
-      {
-        id: 'tray_office',
-        label: '打开办公',
-        shortcut: shortcutHint(state.shortcuts, 'office'),
-        iconSvg: ICONS.office,
-      },
-    ],
-    [
-      { id: switchVariantId, label: switchVariantLabel, iconSvg: ICONS.variant },
-      {
-        id: 'tray_rest',
-        label: state.resting ? '起身活动' : '坐下休息',
-        iconSvg: ICONS.seat,
-      },
-      {
-        id: 'tray_focus',
-        label: state.quiet ? '退出专注' : '专注模式',
-        shortcut: shortcutHint(state.shortcuts, 'focus'),
-        iconSvg: ICONS.focus,
-      },
-      {
-        id: 'tray_watch',
-        label: watchLabel,
-        shortcut: shortcutHint(state.shortcuts, 'watch'),
-        iconSvg: ICONS.watch,
-      },
-      {
-        id: 'tray_pomodoro',
-        label:
-          state.pomodoroMinutesLeft && state.pomodoroMinutesLeft > 0
-            ? `停止番茄 (${state.pomodoroMinutesLeft}分)`
-            : '番茄专注 (25分)',
-        iconSvg: ICONS.timer,
-      },
-      { id: 'tray_reminder', label: '定个提醒…', iconSvg: ICONS.bell },
-    ],
-    [
-      { id: 'tray_open_settings', label: '打开设置', iconSvg: ICONS.settings },
-      {
-        id: 'tray_boss_toggle',
-        label: state.bossHidden ? '老板键显示' : '老板键隐藏',
-        shortcut: shortcutHint(state.shortcuts, 'boss'),
-        iconSvg: ICONS.hide,
-      },
-    ],
-    [{ id: 'tray_quit', label: '退出', danger: true, iconSvg: ICONS.quit }],
+function buildGroups(state: PetContextMenuState): MenuGroups {
+  const L = MENU_LABELS;
+  const watchLabel =
+    state.watch === 'active' ? L.watch_pause : state.watch === 'paused' ? L.watch_resume : L.watch_start;
+  const minutesLeft = state.pomodoroMinutesLeft ?? 0;
+  const phase = state.pomodoroPhase ?? (minutesLeft > 0 ? 'focus' : 'idle');
+
+  const watchGroup: MenuEntrySpec[] = [
+    { id: 'tray_watch', label: watchLabel, shortcut: shortcutHint(state.shortcuts, 'watch'), iconSvg: ICONS.watch },
   ];
+  if (state.watch !== 'off') {
+    watchGroup.push({ id: 'tray_watch_stop', label: L.watch_stop, iconSvg: ICONS.stop });
+  }
+  watchGroup.push({
+    id: 'tray_boss_toggle',
+    label: state.bossHidden ? L.boss_show : L.boss_hide,
+    shortcut: shortcutHint(state.shortcuts, 'boss'),
+    iconSvg: ICONS.hide,
+  });
+
+  return {
+    main: [
+      [
+        { id: 'tray_chat', label: L.chat, shortcut: shortcutHint(state.shortcuts, 'chat'), iconSvg: ICONS.chat },
+        { id: 'tray_rest', label: state.resting ? L.rest_stand : L.rest_sit, iconSvg: ICONS.seat },
+        {
+          id: 'tray_focus',
+          label: state.quiet ? L.focus_off : L.focus_on,
+          shortcut: shortcutHint(state.shortcuts, 'focus'),
+          iconSvg: ICONS.focus,
+        },
+        {
+          id: 'tray_pomodoro',
+          label: phase === 'idle' || minutesLeft <= 0 ? L.pomodoro_start : pomodoroMenuLabel(phase, minutesLeft),
+          iconSvg: ICONS.timer,
+        },
+      ],
+      watchGroup,
+    ],
+    more: [
+      { id: 'tray_reminder', label: L.reminder, iconSvg: ICONS.bell },
+      { id: 'tray_office', label: L.office, shortcut: shortcutHint(state.shortcuts, 'office'), iconSvg: ICONS.office },
+      {
+        id: state.variant === 'white' ? 'tray_black' : 'tray_white',
+        label: state.variant === 'white' ? L.variant_to_black : L.variant_to_white,
+        iconSvg: ICONS.variant,
+      },
+      { id: 'tray_guide', label: L.guide, iconSvg: ICONS.guide },
+      { id: 'tray_open_settings', label: L.settings, iconSvg: ICONS.settings },
+    ],
+    quit: { id: 'tray_quit', label: L.quit, danger: true, iconSvg: ICONS.quit },
+  };
 }
 
 /**
@@ -303,6 +302,7 @@ export class PetContextMenu {
   private readonly ac = new AbortController();
   private visible = false;
   private disposed = false;
+  private anchor = { x: 0, y: 0 };
 
   constructor(private readonly options: PetContextMenuOptions) {
     ensureMenuStyles();
@@ -359,7 +359,10 @@ export class PetContextMenu {
 
   /** 方向键 / Home / End 在菜单项之间移动焦点（首尾循环），符合 role="menu" 的键盘约定 */
   private moveFocus(key: string): boolean {
-    const items = Array.from(this.menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    // 收起的“更多”里的项不参与方向键
+    const items = Array.from(
+      this.menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+    ).filter((el) => !el.closest('[hidden]'));
     if (items.length === 0) return false;
     const current = items.indexOf(document.activeElement as HTMLButtonElement);
     let next: number;
@@ -385,6 +388,36 @@ export class PetContextMenu {
     return true;
   }
 
+  private buildItem(item: MenuEntrySpec): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'xh-apple-menu-item';
+    btn.setAttribute('role', 'menuitem');
+    btn.dataset.action = item.id;
+    if (item.danger) btn.dataset.danger = 'true';
+    const icon = document.createElement('span');
+    icon.className = 'xh-apple-menu-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    const svgEl = parseStaticIconSvg(item.iconSvg);
+    if (svgEl) icon.appendChild(svgEl);
+    const label = document.createElement('span');
+    label.className = 'xh-apple-menu-label';
+    label.textContent = item.label;
+    btn.append(icon, label);
+    if (item.shortcut) {
+      const kbd = document.createElement('span');
+      kbd.className = 'xh-apple-menu-kbd';
+      kbd.textContent = item.shortcut;
+      btn.appendChild(kbd);
+    }
+    btn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      this.close();
+      this.options.onAction(item.id);
+    });
+    return btn;
+  }
+
   isOpen(): boolean {
     return this.visible;
   }
@@ -394,87 +427,69 @@ export class PetContextMenu {
 
     this.menuEl.replaceChildren();
     const groups = buildGroups(state);
-    groups.forEach((group, groupIndex) => {
-      if (groupIndex > 0) {
-        const sep = document.createElement('div');
-        sep.className = 'xh-apple-menu-sep';
-        sep.setAttribute('role', 'separator');
-        this.menuEl.appendChild(sep);
-      }
-      if (groupIndex === 0) {
-        // 顶部快捷操作改为紧凑双列按钮，显著降低整体高度防贴底截断
-        const quickRow = document.createElement('div');
-        quickRow.className = 'xh-apple-menu-quick';
-        for (const item of group) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'xh-apple-menu-quick-btn';
-          btn.setAttribute('role', 'menuitem');
-          btn.dataset.action = item.id;
-          if (item.shortcut) {
-            btn.title = `${item.label} (${item.shortcut})`;
-          }
-          const icon = document.createElement('span');
-          icon.className = 'xh-apple-menu-icon';
-          icon.setAttribute('aria-hidden', 'true');
-          const svgEl = parseStaticIconSvg(item.iconSvg);
-          if (svgEl) icon.appendChild(svgEl);
-          const label = document.createElement('span');
-          label.className = 'xh-apple-menu-label';
-          label.textContent = item.id === 'tray_chat' ? '聊天' : item.id === 'tray_office' ? '办公' : item.label;
-          btn.append(icon, label);
-          btn.addEventListener('click', (evt) => {
-            evt.stopPropagation();
-            this.close();
-            this.options.onAction(item.id);
-          });
-          quickRow.appendChild(btn);
-        }
-        this.menuEl.appendChild(quickRow);
-        return;
-      }
-      for (const item of group) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'xh-apple-menu-item';
-        btn.setAttribute('role', 'menuitem');
-        btn.dataset.action = item.id;
-        if (item.danger) {
-          btn.dataset.danger = 'true';
-        }
-
-        const icon = document.createElement('span');
-        icon.className = 'xh-apple-menu-icon';
-        icon.setAttribute('aria-hidden', 'true');
-        const svgEl = parseStaticIconSvg(item.iconSvg);
-        if (svgEl) {
-          icon.appendChild(svgEl);
-        }
-
-        const label = document.createElement('span');
-        label.className = 'xh-apple-menu-label';
-        label.textContent = item.label;
-
-        btn.append(icon, label);
-        if (item.shortcut) {
-          const kbd = document.createElement('span');
-          kbd.className = 'xh-apple-menu-kbd';
-          kbd.textContent = item.shortcut;
-          btn.appendChild(kbd);
-        }
-
-        btn.addEventListener('click', (evt) => {
-          evt.stopPropagation();
-          this.close();
-          this.options.onAction(item.id);
-        });
-        this.menuEl.appendChild(btn);
-      }
+    const addSep = (): void => {
+      const sep = document.createElement('div');
+      sep.className = 'xh-apple-menu-sep';
+      sep.setAttribute('role', 'separator');
+      this.menuEl.appendChild(sep);
+    };
+    groups.main.forEach((group, groupIndex) => {
+      if (groupIndex > 0) addSep();
+      for (const item of group) this.menuEl.appendChild(this.buildItem(item));
     });
+    addSep();
+
+    // “更多”：点一下在原地展开，再点收起；不常用的功能都在这里
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'xh-apple-menu-item';
+    moreBtn.setAttribute('role', 'menuitem');
+    moreBtn.setAttribute('aria-haspopup', 'true');
+    moreBtn.setAttribute('aria-expanded', 'false');
+    moreBtn.dataset.action = 'more';
+    const moreIcon = document.createElement('span');
+    moreIcon.className = 'xh-apple-menu-icon';
+    moreIcon.setAttribute('aria-hidden', 'true');
+    const moreSvg = parseStaticIconSvg(ICONS.more);
+    if (moreSvg) moreIcon.appendChild(moreSvg);
+    const moreLabel = document.createElement('span');
+    moreLabel.className = 'xh-apple-menu-label';
+    moreLabel.textContent = MENU_LABELS.more;
+    const chevron = document.createElement('span');
+    chevron.className = 'xh-apple-menu-chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    const chevronSvg = parseStaticIconSvg(ICONS.chevron);
+    if (chevronSvg) chevron.appendChild(chevronSvg);
+    moreBtn.append(moreIcon, moreLabel, chevron);
+
+    const moreGroup = document.createElement('div');
+    moreGroup.className = 'xh-apple-menu-more';
+    moreGroup.setAttribute('role', 'group');
+    moreGroup.setAttribute('aria-label', MENU_LABELS.more);
+    moreGroup.hidden = true;
+    for (const item of groups.more) moreGroup.appendChild(this.buildItem(item));
+    moreBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      const expand = moreGroup.hidden;
+      moreGroup.hidden = !expand;
+      moreBtn.setAttribute('aria-expanded', String(expand));
+      this.place();
+      if (expand) moreGroup.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    });
+    this.menuEl.append(moreBtn, moreGroup);
+    addSep();
+    this.menuEl.appendChild(this.buildItem(groups.quit));
 
     this.visible = true;
     this.menuEl.style.display = 'flex';
 
+    this.anchor = { x, y };
+    this.place();
+  }
+
+  /** 根据视口宽高上下/左右翻转并夹紧在窗口里；展开“更多”后菜单变高，也重新放一次 */
+  private place(): void {
+    const { x, y } = this.anchor;
     // 根据视口宽高智能上下/左右翻转并严格夹紧在窗口可视界内，杜绝贴底或贴边被裁切
     const viewW = window.innerWidth > 0 ? window.innerWidth : 360;
     const viewH = window.innerHeight > 0 ? window.innerHeight : 440;

@@ -62,11 +62,11 @@ describe('PetGestureHintController', () => {
     vi.advanceTimersByTime(5499);
     expect(changes).toEqual([PET_GESTURE_HINT_TEXT]);
 
-    // 第二页讲摸头和滚轮调音量
+    // 第二页只讲摸头（调音量太偏门，不放进第一次看到的提示）
     vi.advanceTimersByTime(1);
     expect(changes).toEqual([PET_GESTURE_HINT_TEXT, PET_GESTURE_HINT_MORE]);
     expect(PET_GESTURE_HINT_MORE).toContain('摸头');
-    expect(PET_GESTURE_HINT_MORE).toContain('滚轮调音量');
+    expect(PET_GESTURE_HINT_MORE).not.toContain('音量');
     expect(storage.getItem(GESTURE_HINT_SEEN_KEY)).toBeNull();
 
     vi.advanceTimersByTime(5500);

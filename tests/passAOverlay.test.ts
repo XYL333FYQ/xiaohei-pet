@@ -100,11 +100,11 @@ describe('Pass A desktop overlay components', () => {
     expect(box!.x + box!.w).toBeLessThanOrEqual(360);
     expect(box!.y + box!.h).toBeLessThanOrEqual(440);
 
-    // 菜单文本应准确反映当前状态，且顶部快捷区为紧凑“聊天 / 办公”按钮
+    // 菜单文本应准确反映当前状态；不常用的收在“更多”里，默认收起
     const menuText = root.textContent || '';
-    expect(menuText).toContain('聊天');
-    expect(menuText).toContain('办公');
-    expect(menuText).toContain('切换白发小黑');
+    expect(menuText).toContain('和小黑聊天');
+    expect(menuText).toContain('换成白发小黑');
+    expect(root.querySelector<HTMLElement>('.xh-apple-menu-more')!.hidden).toBe(true);
     expect(menuText).toContain('退出专注');
     expect(menuText).toContain('暂停陪看');
     expect(root.querySelector('[data-action="tray_reminder"]')?.textContent).toContain('定个提醒');
@@ -127,8 +127,8 @@ describe('Pass A desktop overlay components', () => {
       watch: 'off',
       bossHidden: false,
     });
-    expect(root.textContent).toContain('切换黑发小黑');
-    expect(root.textContent).toContain('起身活动');
+    expect(root.textContent).toContain('换成黑发小黑');
+    expect(root.textContent).toContain('起来走走');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(menu.isOpen()).toBe(false);
 

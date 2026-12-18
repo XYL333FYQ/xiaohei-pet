@@ -2,7 +2,7 @@ import { readLocal, writeLocal } from './localPreferences';
 
 export const GESTURE_HINT_SEEN_KEY = 'xiaohei.pet.gesture-hint-seen';
 export const PET_GESTURE_HINT_TEXT = '双击聊天 · 右键菜单 · 拖动或甩出去';
-export const PET_GESTURE_HINT_MORE = '在头上来回晃鼠标是摸头 · Alt+滚轮调音量';
+export const PET_GESTURE_HINT_MORE = '在头上来回晃鼠标就是摸头';
 /** 提示分两页轮流显示，每页 displayMs；两页都看完才算看过。 */
 export const PET_GESTURE_HINT_PAGES = [PET_GESTURE_HINT_TEXT, PET_GESTURE_HINT_MORE] as const;
 const DEFAULT_DISPLAY_MS = 5500;

@@ -396,7 +396,7 @@ describe('React ChatWindow', () => {
     const close = mountChatWindow(root);
 
     await vi.waitFor(() => expect(root.querySelector('[data-panel="onboarding"]')).not.toBeNull());
-    expect(root.querySelector('[data-field="guide-title"]')?.textContent).toContain('互动');
+    expect(root.querySelector('[data-field="guide-title"]')?.textContent).toContain('打个招呼');
 
     root.querySelector<HTMLButtonElement>('[data-field="skip"]')!.click();
     await vi.waitFor(() => expect(root.querySelector('[data-panel="onboarding"]')).toBeNull());

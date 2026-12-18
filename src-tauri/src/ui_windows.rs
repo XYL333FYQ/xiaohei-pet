@@ -8,6 +8,7 @@ pub struct ChatInput(Mutex<Vec<Input>>);
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Input {
     Settings,
+    Onboarding,
     Watch,
     Reminder,
     Clipboard {
@@ -213,6 +214,9 @@ pub fn open_watch(app: &AppHandle) -> Result<(), String> {
 pub fn open_reminders(app: &AppHandle) -> Result<(), String> {
     push_chat_input(app, Input::Reminder)
 }
+pub fn open_onboarding(app: &AppHandle) -> Result<(), String> {
+    push_chat_input(app, Input::Onboarding)
+}
 /// 第一次启动时的欢迎气泡由前端在小黑真正显示出来以后再说，说过了才记下“介绍过了”。
 /// 这样启动时正在全屏或按了老板键，也不会把这次欢迎白白记成已经说过。
 fn welcome_marker(app: &AppHandle) -> std::path::PathBuf {
@@ -236,7 +240,15 @@ pub fn cmd_welcome_shown(window: WebviewWindow, app: AppHandle) -> Result<(), St
     if window.label() != "main" {
         return Err("当前窗口无权记录欢迎状态".into());
     }
-    mark_welcome_shown_at(&welcome_marker(&app))
+    mark_welcome_shown_at(&welcome_marker(&app))?;
+    // 第一次见面：欢迎语说完，接着把入门引导打开（可以跳过，以后右键 → 更多 → 入门引导 还能再看）
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = open_onboarding(&app) {
+            eprintln!("[welcome] {error}");
+        }
+    });
+    Ok(())
 }
 
 #[cfg(test)]

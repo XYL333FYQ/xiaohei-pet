@@ -96,7 +96,7 @@ describe('CompanionTimer', () => {
     timer.dispose();
     timer.startPomodoro(10, 2);
     timer.step(60, { quiet: false, hidden: false });
-    expect(onEvent).toHaveBeenCalledTimes(1); // 仅首次启动时触发一次
+    expect(onEvent).toHaveBeenCalledTimes(2); // 开始一句 + 停止一句，dispose 之后不再说话
   });
 
   it('counts wall-clock time once even when the render loop and the background timer both tick', () => {

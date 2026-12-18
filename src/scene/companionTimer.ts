@@ -15,6 +15,8 @@ export interface CompanionReminder {
 
 export interface CompanionTimerOptions {
   sedentaryIntervalSec?: number;
+  sedentaryEnabled?: boolean;
+  lateNightEnabled?: boolean;
   lateNightStartHour?: number;
   lateNightStartMinute?: number;
   /** 墙上时钟（毫秒），测试可替换；默认 Date.now */
@@ -30,6 +32,26 @@ export interface CompanionTimerContext {
   nowDate?: Date;
 }
 
+/** 番茄钟开始和停止的说法，托盘、右键菜单、气泡三处一致 */
+export function pomodoroStartMessage(focusMinutes: number): string {
+  return `开始专注 ${focusMinutes} 分钟，小黑安静陪你。`;
+}
+export const POMODORO_STOP_MESSAGE = '番茄钟已停止。';
+
+/** 提醒：事项最多 40 字，时间 1 分钟到 12 小时；没写事项时的默认说法 */
+export const REMINDER_LABEL_MAX = 40;
+export const REMINDER_MAX_MINUTES = 12 * 60;
+export const DEFAULT_REMINDER_LABEL = '该休息一下啦';
+
+/** 深夜时段：从设定时间到早上 5 点（设定在凌晨，比如 00:30，就只算 00:30–05:00） */
+export const LATE_NIGHT_END_MINUTES = 5 * 60;
+export function isLateNight(minutesOfDay: number, startMinutes: number): boolean {
+  if (startMinutes < LATE_NIGHT_END_MINUTES) {
+    return minutesOfDay >= startMinutes && minutesOfDay < LATE_NIGHT_END_MINUTES;
+  }
+  return minutesOfDay >= startMinutes || minutesOfDay < LATE_NIGHT_END_MINUTES;
+}
+
 /** 键鼠闲置超过 5 分钟，算作离开电脑，久坐计时从头开始 */
 export const AWAY_IDLE_SEC = 5 * 60;
 
@@ -37,8 +59,12 @@ export const AWAY_IDLE_SEC = 5 * 60;
  * 纯本地零 Token 陪伴定时器：支持番茄钟、轻量提醒与非打扰式久坐/深夜关怀。
  */
 export class CompanionTimer {
-  private readonly sedentaryIntervalSec: number;
-  private readonly lateNightStartMinutes: number;
+  private sedentaryIntervalSec: number;
+  private lateNightStartMinutes: number;
+  private sedentaryEnabled: boolean;
+  private lateNightEnabled: boolean;
+  private defaultFocusMinutes = 25;
+  private defaultBreakMinutes = 5;
   private readonly onEvent: (event: CompanionTimerEvent) => void;
 
   private phase: PomodoroPhase = 'idle';
@@ -60,11 +86,36 @@ export class CompanionTimer {
     const startH = options.lateNightStartHour ?? 23;
     const startM = options.lateNightStartMinute ?? 30;
     this.lateNightStartMinutes = startH * 60 + startM;
+    this.sedentaryEnabled = options.sedentaryEnabled ?? true;
+    this.lateNightEnabled = options.lateNightEnabled ?? true;
     this.onEvent = options.onEvent;
     this.now = options.now ?? (() => Date.now());
   }
 
-  startPomodoro(focusMinutes = 25, breakMinutes = 5): void {
+  /** 设置页改了关怀/番茄钟选项后调用；正在跑的这一轮番茄钟不受影响，下一轮才用新时长 */
+  configure(care: {
+    sedentaryEnabled: boolean;
+    sedentaryMinutes: number;
+    lateNightEnabled: boolean;
+    lateNightHour: number;
+    lateNightMinute: number;
+    focusMinutes: number;
+    breakMinutes: number;
+  }): void {
+    this.sedentaryEnabled = care.sedentaryEnabled;
+    this.sedentaryIntervalSec = Math.max(60, Math.round(care.sedentaryMinutes * 60));
+    this.lateNightEnabled = care.lateNightEnabled;
+    this.lateNightStartMinutes = care.lateNightHour * 60 + care.lateNightMinute;
+    this.defaultFocusMinutes = care.focusMinutes;
+    this.defaultBreakMinutes = care.breakMinutes;
+    if (!care.sedentaryEnabled) this.activeElapsedSec = 0;
+  }
+
+  getPomodoroDefaults(): { focusMinutes: number; breakMinutes: number } {
+    return { focusMinutes: this.defaultFocusMinutes, breakMinutes: this.defaultBreakMinutes };
+  }
+
+  startPomodoro(focusMinutes = this.defaultFocusMinutes, breakMinutes = this.defaultBreakMinutes): void {
     if (this.disposed) return;
     const safeFocus = Number.isFinite(focusMinutes) ? Math.max(1, Math.min(120, focusMinutes)) : 25;
     const safeBreak = Number.isFinite(breakMinutes) ? Math.max(0, Math.min(60, breakMinutes)) : 5;
@@ -75,7 +126,7 @@ export class CompanionTimer {
     this.onEvent({
       kind: 'pomodoro',
       phase: 'focus',
-      message: `番茄专注开始啦（${Math.round(safeFocus)} 分钟），小黑安静陪你。`,
+      message: pomodoroStartMessage(Math.round(safeFocus)),
     });
   }
 
@@ -83,6 +134,7 @@ export class CompanionTimer {
     if (this.phase === 'idle') return;
     this.phase = 'idle';
     this.phaseRemainingSec = 0;
+    this.onEvent({ kind: 'pomodoro', phase: 'idle', message: POMODORO_STOP_MESSAGE });
   }
 
   getPomodoroStatus(): { phase: PomodoroPhase; remainingSec: number } {
@@ -90,8 +142,8 @@ export class CompanionTimer {
   }
 
   addReminder(label: string, delayMinutes: number): string {
-    const clean = label.trim().slice(0, 60) || '定时提醒';
-    const safeMin = Number.isFinite(delayMinutes) ? Math.max(0.1, Math.min(24 * 60, delayMinutes)) : 10;
+    const clean = label.trim().slice(0, REMINDER_LABEL_MAX) || DEFAULT_REMINDER_LABEL;
+    const safeMin = Number.isFinite(delayMinutes) ? Math.max(0.1, Math.min(REMINDER_MAX_MINUTES, delayMinutes)) : 10;
     const id = `rem-${this.nextReminderSeq++}`;
     this.reminders.push({
       id,
@@ -153,7 +205,7 @@ export class CompanionTimer {
               kind: 'pomodoro',
               phase: 'break',
               pomodoroCompleted: true,
-              message: `专注时间到啦！休息 ${Math.round(this.breakDurationSec / 60)} 分钟喝口水吧~`,
+              message: `专注时间到啦！休息 ${Math.round(this.breakDurationSec / 60)} 分钟，喝口水吧。`,
             });
           } else {
             this.phase = 'idle';
@@ -197,18 +249,18 @@ export class CompanionTimer {
       return;
     }
 
-    this.activeElapsedSec += dt;
-    if (this.activeElapsedSec >= this.sedentaryIntervalSec) {
+    if (this.sedentaryEnabled) this.activeElapsedSec += dt;
+    if (this.sedentaryEnabled && this.activeElapsedSec >= this.sedentaryIntervalSec) {
       this.activeElapsedSec = 0;
       this.onEvent({
         kind: 'care',
-        message: '已经连续对着屏幕很久啦，站起来伸个懒腰、远眺几秒钟吧~',
+        message: '已经连续对着屏幕很久啦，站起来伸个懒腰、看看远处吧。',
       });
     }
 
     const now = ctx.nowDate ?? new Date(this.now());
     const minutesOfDay = now.getHours() * 60 + now.getMinutes();
-    if (minutesOfDay >= this.lateNightStartMinutes || now.getHours() < 5) {
+    if (this.lateNightEnabled && isLateNight(minutesOfDay, this.lateNightStartMinutes)) {
       // 一个“夜晚”从晚上开始、到第二天早上 5 点结束：过了零点仍算同一晚，只说一次
       const night = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getHours() < 5 ? 1 : 0));
       const dateKey = `${night.getFullYear()}-${night.getMonth() + 1}-${night.getDate()}`;
@@ -235,8 +287,6 @@ export interface ReminderRequest {
   minutes: number;
 }
 
-export const REMINDER_MAX_MINUTES = 12 * 60;
-
 export function normalizeReminderRequest(payload: unknown): ReminderRequest | null {
   if (!payload || typeof payload !== 'object') return null;
   const { label, minutes } = payload as { label?: unknown; minutes?: unknown };
@@ -244,8 +294,8 @@ export function normalizeReminderRequest(payload: unknown): ReminderRequest | nu
   if (typeof rawMinutes !== 'number' || !Number.isFinite(rawMinutes)) return null;
   const whole = Math.round(rawMinutes);
   if (whole < 1 || whole > REMINDER_MAX_MINUTES) return null;
-  const text = typeof label === 'string' ? Array.from(label.replace(/\s+/g, ' ').trim()).slice(0, 40).join('') : '';
-  return { label: text || '该休息一下啦', minutes: whole };
+  const text = typeof label === 'string' ? Array.from(label.replace(/\s+/g, ' ').trim()).slice(0, REMINDER_LABEL_MAX).join('') : '';
+  return { label: text || DEFAULT_REMINDER_LABEL, minutes: whole };
 }
 
 /** 分钟数填得不对时，按钮旁边说清楚为什么点不了。填对了返回空字符串。 */

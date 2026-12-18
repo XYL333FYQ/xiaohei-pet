@@ -397,6 +397,13 @@ pub fn toggle_watch(app: &AppHandle) -> Result<(), String> {
     };
     control(app, action, None, None).map(|_| ())
 }
+/// 托盘“停止陪看”
+pub fn stop_watch(app: &AppHandle) -> Result<(), String> {
+    if lock(app).status.watch == Watch::Off {
+        return Ok(());
+    }
+    control(app, "stop", None, None).map(|_| ())
+}
 fn control(
     app: &AppHandle,
     action: &str,

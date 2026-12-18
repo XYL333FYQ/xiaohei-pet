@@ -4,7 +4,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
 };
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use serde::Deserialize;
+use std::sync::OnceLock;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 
@@ -20,6 +22,49 @@ const MENU_FOCUS: &str = "tray_focus";
 const MENU_REST: &str = "tray_rest";
 const MENU_POMODORO: &str = "tray_pomodoro";
 const MENU_REMINDER: &str = "tray_reminder";
+const MENU_WATCH_STOP: &str = "tray_watch_stop";
+const MENU_VARIANT: &str = "tray_variant";
+const MENU_GUIDE: &str = "tray_guide";
+
+/// 托盘和右键菜单共用一张“功能名表”（src/menuLabels.json），两边永远叫一样的名字。
+#[derive(Deserialize)]
+pub struct MenuLabels {
+    pub tooltip: String,
+    pub chat: String,
+    pub rest_sit: String,
+    pub rest_stand: String,
+    pub focus_on: String,
+    pub focus_off: String,
+    pub pomodoro_start: String,
+    pub pomodoro_stop_focus: String,
+    pub pomodoro_stop_break: String,
+    pub watch_start: String,
+    pub watch_pause: String,
+    pub watch_resume: String,
+    pub watch_stop: String,
+    pub boss_hide: String,
+    pub boss_show: String,
+    pub more: String,
+    pub reminder: String,
+    pub office: String,
+    pub office_working: String,
+    pub office_waiting: String,
+    pub office_completed: String,
+    pub office_review: String,
+    pub variant_to_white: String,
+    pub variant_to_black: String,
+    pub guide: String,
+    pub settings: String,
+    pub quit: String,
+}
+
+pub fn labels() -> &'static MenuLabels {
+    static LABELS: OnceLock<MenuLabels> = OnceLock::new();
+    LABELS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../src/menuLabels.json"))
+            .expect("src/menuLabels.json 格式不对")
+    })
+}
 
 pub fn is_allowed_pet_menu_action(action: &str) -> bool {
     matches!(
@@ -35,6 +80,9 @@ pub fn is_allowed_pet_menu_action(action: &str) -> bool {
             | MENU_REST
             | MENU_POMODORO
             | MENU_REMINDER
+            | MENU_WATCH_STOP
+            | MENU_VARIANT
+            | MENU_GUIDE
             | MENU_QUIT
     )
 }
@@ -44,8 +92,9 @@ pub struct TrayState {
     watch_item: MenuItem<tauri::Wry>,
     focus_item: MenuItem<tauri::Wry>,
     pomodoro_item: MenuItem<tauri::Wry>,
-    black_item: CheckMenuItem<tauri::Wry>,
-    white_item: CheckMenuItem<tauri::Wry>,
+    watch_stop_item: MenuItem<tauri::Wry>,
+    rest_item: MenuItem<tauri::Wry>,
+    variant_item: MenuItem<tauri::Wry>,
     boss_item: MenuItem<tauri::Wry>,
     office_item: MenuItem<tauri::Wry>,
     office_status: Mutex<OfficeTrayStatus>,
@@ -74,22 +123,44 @@ impl OfficeTrayStatus {
         }
     }
     fn label(self) -> &'static str {
+        let l = labels();
         match self {
-            Self::Idle => "打开办公",
-            Self::Working => "打开办公 · 正在处理",
-            Self::Waiting => "打开办公 · 需要回复或审批",
-            Self::Completed => "打开办公 · 已完成",
-            Self::Review => "打开办公 · 需要查看",
+            Self::Idle => &l.office,
+            Self::Working => &l.office_working,
+            Self::Waiting => &l.office_waiting,
+            Self::Completed => &l.office_completed,
+            Self::Review => &l.office_review,
         }
     }
 }
 
-/// 托盘里番茄钟那一项的文字：没在计时写“番茄专注 25 分钟”，计时中写还剩几分钟、点了就停。
-fn pomodoro_label(phase: &str, minutes_left: u32) -> String {
+/// 番茄钟那一项：没在计时写“开始番茄钟”，计时中写还剩几分钟、点了就停。
+pub fn pomodoro_label(phase: &str, minutes_left: u32) -> String {
+    let l = labels();
+    let n = minutes_left.max(1).to_string();
     match phase {
-        "focus" => format!("停止番茄钟（专注还剩 {} 分钟）", minutes_left.max(1)),
-        "break" => format!("停止番茄钟（休息还剩 {} 分钟）", minutes_left.max(1)),
-        _ => "番茄专注 25 分钟".into(),
+        "focus" => l.pomodoro_stop_focus.replace("{n}", &n),
+        "break" => l.pomodoro_stop_break.replace("{n}", &n),
+        _ => l.pomodoro_start.clone(),
+    }
+}
+
+fn watch_label(watch: crate::presence::Watch) -> &'static str {
+    use crate::presence::Watch;
+    let l = labels();
+    match watch {
+        Watch::Off => &l.watch_start,
+        Watch::Active => &l.watch_pause,
+        Watch::Paused => &l.watch_resume,
+    }
+}
+
+fn variant_label(white: bool) -> &'static str {
+    let l = labels();
+    if white {
+        &l.variant_to_black
+    } else {
+        &l.variant_to_white
     }
 }
 
@@ -98,42 +169,38 @@ impl TrayState {
         let _ = self.pomodoro_item.set_text(pomodoro_label(phase, minutes_left));
     }
 
+    pub fn set_resting(&self, resting: bool) {
+        let l = labels();
+        let _ = self
+            .rest_item
+            .set_text(if resting { &l.rest_stand } else { &l.rest_sit });
+    }
+
     pub fn presence(
         &self,
         quiet: bool,
         watch: crate::presence::Watch,
         _mode: crate::presence::Focus,
     ) {
-        use crate::presence::Watch;
-        let _ = self.watch_item.set_text(match watch {
-            Watch::Off => "陪看设置",
-            Watch::Active => "暂停陪看",
-            Watch::Paused => "恢复陪看",
-        });
-        let _ = self.focus_item.set_text(if quiet {
-            "退出专注"
-        } else {
-            "进入专注"
-        });
-    }
-    pub fn sync_variant(&self, variant: HumanoidVariant) {
-        self.saved_white
-            .store(variant == HumanoidVariant::White, Ordering::Relaxed);
-        self.restore_checks();
+        let l = labels();
+        let _ = self.watch_item.set_text(watch_label(watch));
+        let _ = self
+            .watch_stop_item
+            .set_enabled(watch != crate::presence::Watch::Off);
+        let _ = self
+            .focus_item
+            .set_text(if quiet { &l.focus_off } else { &l.focus_on });
     }
 
-    fn restore_checks(&self) {
-        let white = self.saved_white.load(Ordering::Relaxed);
-        for (item, checked) in [(&self.black_item, !white), (&self.white_item, white)] {
-            if let Err(error) = item.set_checked(checked) {
-                eprintln!("[tray] failed to update checkmark: {error}");
-            }
-        }
+    pub fn sync_variant(&self, variant: HumanoidVariant) {
+        let white = variant == HumanoidVariant::White;
+        self.saved_white.store(white, Ordering::Relaxed);
+        let _ = self.variant_item.set_text(variant_label(white));
     }
 
     pub fn set_boss_hidden(&self, hidden: bool) {
         if let Err(error) = self.boss_item.set_text(boss_label(hidden)) {
-            eprintln!("[tray] failed to set visibility label: {error}");
+            eprintln!("[tray] failed to set boss label: {error}");
         }
     }
 
@@ -151,9 +218,9 @@ impl TrayState {
         }
         *self.office_status.lock().unwrap_or_else(|e| e.into_inner()) = status;
         let tooltip = if status == OfficeTrayStatus::Idle {
-            "Project Xiaohei"
+            labels().tooltip.clone()
         } else {
-            status.label()
+            format!("{} · {}", labels().tooltip, status.label())
         };
         if let Err(error) = self.tray_icon.set_tooltip(Some(tooltip)) {
             eprintln!("[tray] failed to set office tooltip: {error}");
@@ -162,60 +229,67 @@ impl TrayState {
 }
 
 fn boss_label(hidden: bool) -> &'static str {
+    let l = labels();
     if hidden {
-        "老板键显示"
+        &l.boss_show
     } else {
-        "老板键隐身"
+        &l.boss_hide
     }
 }
 
 pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Result<TrayState> {
+    let l = labels();
     let white = variant == HumanoidVariant::White;
-    let black_item =
-        CheckMenuItem::with_id(app, MENU_BLACK, "黑发小黑", true, !white, None::<&str>)?;
-    let white_item =
-        CheckMenuItem::with_id(app, MENU_WHITE, "白发小黑", true, white, None::<&str>)?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let chat_item = MenuItem::with_id(app, MENU_CHAT, "和小黑聊天", true, None::<&str>)?;
-    let office_item = MenuItem::with_id(
+    let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
+    // 主菜单只放最常用的几项，不常用的收进“更多”
+    let chat_item = item(MENU_CHAT, &l.chat)?;
+    let rest_item = item(MENU_REST, &l.rest_sit)?;
+    let focus_item = item(MENU_FOCUS, &l.focus_on)?;
+    let pomodoro_item = item(MENU_POMODORO, &pomodoro_label("idle", 0))?;
+    let watch_item = item(MENU_WATCH, &l.watch_start)?;
+    let watch_stop_item = MenuItem::with_id(app, MENU_WATCH_STOP, &l.watch_stop, false, None::<&str>)?;
+    let boss_item = item(MENU_BOSS, boss_label(false))?;
+    let reminder_item = item(MENU_REMINDER, &l.reminder)?;
+    let office_item = item(MENU_OFFICE, OfficeTrayStatus::Idle.label())?;
+    let variant_item = item(MENU_VARIANT, variant_label(white))?;
+    let guide_item = item(MENU_GUIDE, &l.guide)?;
+    let settings_item = item(MENU_SETTINGS, &l.settings)?;
+    let more_menu = Submenu::with_items(
         app,
-        MENU_OFFICE,
-        OfficeTrayStatus::Idle.label(),
+        &l.more,
         true,
-        None::<&str>,
+        &[
+            &reminder_item,
+            &office_item,
+            &variant_item,
+            &guide_item,
+            &settings_item,
+        ],
     )?;
-    let settings_item = MenuItem::with_id(app, MENU_SETTINGS, "打开设置", true, None::<&str>)?;
-    let boss_item = MenuItem::with_id(app, MENU_BOSS, boss_label(false), true, None::<&str>)?;
-    let watch_item = MenuItem::with_id(app, MENU_WATCH, "陪看设置", true, None::<&str>)?;
-    let focus_item = MenuItem::with_id(app, MENU_FOCUS, "进入专注", true, None::<&str>)?;
-    let rest_item = MenuItem::with_id(app, MENU_REST, "坐下休息 / 起身", true, None::<&str>)?;
-    let pomodoro_item =
-        MenuItem::with_id(app, MENU_POMODORO, pomodoro_label("idle", 0), true, None::<&str>)?;
-    let reminder_item = MenuItem::with_id(app, MENU_REMINDER, "定个提醒…", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, MENU_QUIT, "退出", true, None::<&str>)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let quit_item = item(MENU_QUIT, &l.quit)?;
     let menu = Menu::with_items(
         app,
         &[
-            &black_item,
-            &white_item,
-            &sep1,
             &chat_item,
-            &office_item,
             &rest_item,
             &focus_item,
             &pomodoro_item,
-            &reminder_item,
+            &sep1,
             &watch_item,
-            &settings_item,
+            &watch_stop_item,
             &boss_item,
             &sep2,
+            &more_menu,
+            &sep3,
             &quit_item,
         ],
     )?;
     let mut builder = TrayIconBuilder::with_id("xiaohei-tray")
         .menu(&menu)
-        .tooltip("Project Xiaohei")
+        .tooltip(&l.tooltip)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
@@ -236,8 +310,9 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
         watch_item,
         focus_item,
         pomodoro_item,
-        black_item,
-        white_item,
+        watch_stop_item,
+        rest_item,
+        variant_item,
         boss_item,
         office_item,
         office_status: Mutex::new(OfficeTrayStatus::Idle),
@@ -250,6 +325,16 @@ fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
     let variant = match menu_id {
         MENU_BLACK => HumanoidVariant::Black,
         MENU_WHITE => HumanoidVariant::White,
+        MENU_VARIANT => match app.try_state::<TrayState>() {
+            Some(tray) if tray.saved_white.load(Ordering::Relaxed) => HumanoidVariant::Black,
+            _ => HumanoidVariant::White,
+        },
+        MENU_WATCH_STOP => {
+            if let Err(error) = crate::presence::stop_watch(app) {
+                eprintln!("[tray] {error}");
+            }
+            return;
+        }
         MENU_BOSS => {
             win_platform::toggle_boss_key(app);
             return;
@@ -289,6 +374,13 @@ fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
             });
             return;
         }
+        MENU_GUIDE => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::ui_windows::open_onboarding(&app);
+            });
+            return;
+        }
         MENU_WATCH if crate::presence::watch_started(app) => {
             let _ = crate::presence::toggle_watch(app);
             return;
@@ -318,11 +410,6 @@ fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
         ..Default::default()
     };
     if let Err(error) = crate::apply_settings(app, &app.state::<SettingsStore>(), &patch) {
-        // CheckMenuItem toggles automatically. Restore from the last committed selection,
-        // including when the failing database cannot be queried again.
-        if let Some(tray) = app.try_state::<TrayState>() {
-            tray.restore_checks();
-        }
         eprintln!("[tray] failed to change appearance: {error}");
     } else if let Err(error) = app.emit(
         "evt_variant_changed",
@@ -364,6 +451,20 @@ pub fn cmd_tray_pomodoro(
     Ok(())
 }
 
+/// 桌宠窗口坐下/起身后告诉托盘，托盘那一项跟着写“坐下休息”或“起来走走”
+#[tauri::command]
+pub fn cmd_tray_rest(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, TrayState>,
+    resting: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("当前窗口无权更新托盘".into());
+    }
+    state.set_resting(resting);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn cmd_office_badge(
     window: tauri::WebviewWindow,
@@ -393,6 +494,9 @@ mod tests {
             "tray_reminder",
             "tray_open_settings",
             "tray_boss_toggle",
+            "tray_watch_stop",
+            "tray_variant",
+            "tray_guide",
             "tray_quit",
         ] {
             assert!(is_allowed_pet_menu_action(allowed), "应放行 {allowed}");
@@ -404,9 +508,20 @@ mod tests {
 
     #[test]
     fn pomodoro_tray_label_shows_minutes_left() {
-        assert_eq!(pomodoro_label("idle", 0), "番茄专注 25 分钟");
+        assert_eq!(pomodoro_label("idle", 0), "开始番茄钟");
         assert_eq!(pomodoro_label("focus", 12), "停止番茄钟（专注还剩 12 分钟）");
         assert_eq!(pomodoro_label("break", 0), "停止番茄钟（休息还剩 1 分钟）");
-        assert_eq!(pomodoro_label("bogus", 9), "番茄专注 25 分钟");
+        assert_eq!(pomodoro_label("bogus", 9), "开始番茄钟");
+    }
+
+    #[test]
+    fn shared_label_table_parses_and_reads_plainly() {
+        let l = labels();
+        assert_eq!(l.tooltip, "小黑");
+        assert_eq!(l.boss_hide, "隐藏小黑");
+        // 不再有省略号、半角括号、半角波浪号
+        for text in [&l.reminder, &l.settings, &l.watch_start, &l.pomodoro_stop_focus, &l.office] {
+            assert!(!text.contains('…') && !text.contains('(') && !text.contains('~'), "{text}");
+        }
     }
 }

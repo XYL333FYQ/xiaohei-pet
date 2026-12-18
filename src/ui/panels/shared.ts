@@ -72,17 +72,40 @@ export function shortcutTakenNote(action: string, shortcuts: Record<string, stri
   return `默认的 ${fallback} 被别的软件占用了，换一个组合试试。`;
 }
 
-export const GUIDE_STEPS: ReadonlyArray<{ title: string; text: string }> = [
-  {
-    title: '和小黑互动',
-    text: '轻点小黑打招呼、连点触发趣味动作，在头顶轻轻滑过抚摸，按住任意部位即可拎起换位置；双击小黑、点击气泡或按 Alt+C 打开聊天，右键可打开更多功能。',
-  },
-  {
-    title: '一起看屏幕',
-    text: '点击顶栏的陪看胶囊，选定想陪伴的窗口后开始。系统托盘可随时暂停，锁屏或进入专注后会温柔静默。',
-  },
-  {
-    title: '连接你的模型',
-    text: '支持 DeepSeek 官方或任意兼容 OpenAI 接口的模型地址与模型 ID。填好即可开始对话与表演编舞。',
-  },
-];
+export interface GuideStep {
+  title: string;
+  text: string;
+  icon: 'hand' | 'move' | 'chat' | 'menu';
+}
+
+/**
+ * 入门引导：每一步只讲一两件事，用大白话；聊天快捷键按设置里真正生效的那个写。
+ * 说法和鼠标悬停时的手势提示保持一致（“在头上来回晃鼠标就是摸头”）。
+ */
+export function guideSteps(shortcuts: Record<string, string | null | undefined> = {}): GuideStep[] {
+  const chatKey = typeof shortcuts.chat === 'string' ? shortcuts.chat.trim() : '';
+  return [
+    {
+      icon: 'hand',
+      title: '打个招呼',
+      text: '点一下小黑，她会跟你打招呼。鼠标在她头上来回晃，就是摸头。',
+    },
+    {
+      icon: 'move',
+      title: '换个地方',
+      text: '按住小黑拖到别处再松手。拖的时候轻轻一甩，还能把她扔出去。',
+    },
+    {
+      icon: 'chat',
+      title: '和她聊天',
+      text: chatKey
+        ? `双击小黑，或者按 ${chatKey}，就能聊天。第一次聊之前，要在设置的「模型」里填好 DeepSeek 的 Key。`
+        : '双击小黑就能聊天。第一次聊之前，要在设置的「模型」里填好 DeepSeek 的 Key。',
+    },
+    {
+      icon: 'menu',
+      title: '更多功能在右键',
+      text: '右键小黑，能让她坐下、开专注、开番茄钟，或者陪你看屏幕。想再看这份引导：右键 → 更多 → 入门引导。',
+    },
+  ];
+}

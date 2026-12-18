@@ -1774,6 +1774,7 @@ const ChatWindowApp: React.FC<{
         open={openPanel === 'onboarding'}
         onClose={() => setOpenPanel(null)}
         onOpenCloudSettings={() => showPanel('settings', 'cloud')}
+        shortcuts={shortcuts}
       />
 
       <ReminderSheet open={openPanel === 'reminder'} onClose={() => setOpenPanel(null)} />

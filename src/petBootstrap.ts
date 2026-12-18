@@ -66,6 +66,7 @@ import { PetEmoteOverlay } from './ui/petEmoteOverlay';
 import { PetGestureHintController } from './ui/petGestureHint';
 import { PetStatusCapsule } from './ui/petStatusCapsule';
 import { welcomeMessage } from './scene/welcome';
+import { CARE_SETTINGS_EVENT, normalizeCareSettings, readCareSettings } from './scene/careSettings';
 import type {
   HumanoidVariant,
   AppSettings,
@@ -718,6 +719,7 @@ export async function bootstrapPetWindow(): Promise<void> {
       }
     },
   });
+  companionTimer.configure(readCareSettings());
 
   // 桌宠窗口文件拖放感知提示卡片（仅用户确认点击后才打开聊天或办公区，绝不自动改动文件）
   ensureBubbleTheme();
@@ -828,12 +830,11 @@ export async function bootstrapPetWindow(): Promise<void> {
   const togglePomodoro = (): void => {
     petFSM.notifyActivity();
     const status = companionTimer.getPomodoroStatus();
+    // 开始/停止的那句话由计时器自己说（onEvent 里显示），这里不再重复说一句，免得两条气泡互相顶掉
     if (status.phase === 'idle') {
-      companionTimer.startPomodoro(25, 5);
-      director?.speakLocalNotice('开始专注 25 分钟，加油！', 3.5, true);
+      companionTimer.startPomodoro();
     } else {
       companionTimer.stopPomodoro();
-      director?.speakLocalNotice('好的，这次番茄钟已结束~', 3.5, true);
     }
     syncTrayPomodoro();
   };
@@ -999,6 +1000,7 @@ export async function bootstrapPetWindow(): Promise<void> {
         watch: menuWatch,
         bossHidden: menuBossHidden,
         pomodoroMinutesLeft: pom.phase !== 'idle' ? Math.max(1, Math.ceil(pom.remainingSec / 60)) : null,
+        pomodoroPhase: pom.phase,
         shortcuts: liveShortcuts,
       });
     },
@@ -1351,6 +1353,11 @@ export async function bootstrapPetWindow(): Promise<void> {
           ),
           registerListener(listen('evt_pomodoro_toggle', () => togglePomodoro())),
           registerListener(
+            listen<unknown>(CARE_SETTINGS_EVENT, ({ payload }) => {
+              companionTimer.configure(normalizeCareSettings(payload));
+            })
+          ),
+          registerListener(
             listen<unknown>('evt_reminder_add', ({ payload }) => {
               const request = normalizeReminderRequest(payload);
               if (!request) return;
@@ -1390,6 +1397,8 @@ export async function bootstrapPetWindow(): Promise<void> {
           registerListener(
             listen('evt_pet_toggle_seat', () => {
               menuResting = !menuResting;
+              // 托盘那一项跟着写“坐下休息”或“起来走走”
+              void invoke('cmd_tray_rest', { resting: menuResting }).catch(() => undefined);
             })
           ),
           registerListener(

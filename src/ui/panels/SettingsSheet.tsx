@@ -58,6 +58,17 @@ import {
 } from '../components/ApplePrimitives';
 import { readLocal, writeLocal } from '../localPreferences';
 import {
+  BREAK_MINUTE_OPTIONS,
+  FOCUS_MINUTE_OPTIONS,
+  LATE_NIGHT_OPTIONS,
+  SEDENTARY_MINUTE_OPTIONS,
+  formatClock,
+  parseClock,
+  readCareSettings,
+  writeCareSettings,
+  type CareSettings,
+} from '../../scene/careSettings';
+import {
   BEHAVIOR_PRESETS,
   behaviorPresetOf,
   type BehaviorPresetId,
@@ -131,6 +142,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
   // 陪伴偏好
   const [prefs, setPrefs] = useState<CompanionPreferences>(() => readCompanionPreferences());
+  // 关怀提醒与番茄钟（只存本机）
+  const [care, setCare] = useState<CareSettings>(() => readCareSettings());
 
   // 记忆管理
   const [rememberEnabled, setRememberEnabled] = useState(() => readLocal(REMEMBER_PREFS_KEY) !== 'false');
@@ -351,6 +364,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     void writeCompanionPreferences(next).catch((err) =>
       setStatusMsg(err instanceof Error ? err.message : String(err))
     );
+  };
+
+  const updateCare = (patch: Partial<CareSettings>) => {
+    const next = { ...care, ...patch };
+    setCare(next);
+    void writeCareSettings(next).catch(() => undefined);
   };
 
   const toggleSignal = (group: 'signals' | 'sharing', signal: CompanionSignal) => {
@@ -1040,6 +1059,97 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 ]}
               />
             </div>
+
+            <fieldset
+              data-group="care"
+              className="flex flex-col gap-3 rounded-[12px] border p-3"
+              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+            >
+              <legend className="px-1 text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                休息提醒和番茄钟
+              </legend>
+              <AppleSwitch
+                label="久坐提醒"
+                description="连续用电脑一段时间后，提醒你起来活动一下"
+                checked={care.sedentaryEnabled}
+                dataField="care-sedentary"
+                onChange={(checked) => updateCare({ sedentaryEnabled: checked })}
+              />
+              {care.sedentaryEnabled && (
+                <div className="flex items-center justify-between gap-3 text-[12px]">
+                  <span style={{ color: 'var(--text-secondary)' }}>多久提醒一次</span>
+                  <div className="w-[136px]">
+                    <AppleSelect
+                      ariaLabel="久坐提醒间隔"
+                      dataField="care-sedentary-minutes"
+                      value={String(care.sedentaryMinutes)}
+                      onChange={(v) => updateCare({ sedentaryMinutes: Number(v) })}
+                      options={withCurrent(SEDENTARY_MINUTE_OPTIONS, care.sedentaryMinutes).map((m) => ({
+                        value: String(m),
+                        label: `${m} 分钟`,
+                      }))}
+                    />
+                  </div>
+                </div>
+              )}
+              <AppleSwitch
+                label="深夜提醒"
+                description="每晚到点说一次，提醒你早点休息"
+                checked={care.lateNightEnabled}
+                dataField="care-late-night"
+                onChange={(checked) => updateCare({ lateNightEnabled: checked })}
+              />
+              {care.lateNightEnabled && (
+                <div className="flex items-center justify-between gap-3 text-[12px]">
+                  <span style={{ color: 'var(--text-secondary)' }}>几点提醒</span>
+                  <div className="w-[136px]">
+                    <AppleSelect
+                      ariaLabel="深夜提醒时间"
+                      dataField="care-late-night-time"
+                      value={formatClock(care.lateNightHour, care.lateNightMinute)}
+                      onChange={(v) => {
+                        const clock = parseClock(v);
+                        if (clock) updateCare({ lateNightHour: clock.hour, lateNightMinute: clock.minute });
+                      }}
+                      options={withCurrent(
+                        LATE_NIGHT_OPTIONS,
+                        formatClock(care.lateNightHour, care.lateNightMinute)
+                      ).map((t) => ({ value: t, label: t }))}
+                    />
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-3 text-[12px]">
+                <span style={{ color: 'var(--text-secondary)' }}>番茄钟专注</span>
+                <div className="w-[136px]">
+                  <AppleSelect
+                    ariaLabel="番茄钟专注时长"
+                    dataField="care-focus-minutes"
+                    value={String(care.focusMinutes)}
+                    onChange={(v) => updateCare({ focusMinutes: Number(v) })}
+                    options={withCurrent(FOCUS_MINUTE_OPTIONS, care.focusMinutes).map((m) => ({
+                      value: String(m),
+                      label: `${m} 分钟`,
+                    }))}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-3 text-[12px]">
+                <span style={{ color: 'var(--text-secondary)' }}>番茄钟休息</span>
+                <div className="w-[136px]">
+                  <AppleSelect
+                    ariaLabel="番茄钟休息时长"
+                    dataField="care-break-minutes"
+                    value={String(care.breakMinutes)}
+                    onChange={(v) => updateCare({ breakMinutes: Number(v) })}
+                    options={withCurrent(BREAK_MINUTE_OPTIONS, care.breakMinutes).map((m) => ({
+                      value: String(m),
+                      label: `${m} 分钟`,
+                    }))}
+                  />
+                </div>
+              </div>
+            </fieldset>
           </section>
         )}
 
@@ -1163,3 +1273,10 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     </ModalSheet>
   );
 };
+
+/** 下拉选项里补上当前值（比如以前存了 40 分钟，列表里没有也要能显示） */
+function withCurrent<T extends string | number>(options: readonly T[], current: T): T[] {
+  if (options.includes(current)) return [...options];
+  const list = [...options, current];
+  return typeof current === 'number' ? (list as number[]).sort((a, b) => a - b) as T[] : list;
+}
