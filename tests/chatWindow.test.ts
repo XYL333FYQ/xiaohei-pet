@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SOUND_MUTED_STORAGE_KEY } from '../src/scene/soundEffects';
-import { diagnoseChatError, mountChatWindow } from '../src/ui/ChatWindow';
+import { diagnoseChatError, mountChatWindow, tooLongMessage } from '../src/ui/ChatWindow';
 
 const tauri = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -819,6 +819,86 @@ describe('React ChatWindow', () => {
     await vi.waitFor(() => {
       expect(root.querySelector('[data-panel="settings"]')).not.toBeNull();
       expect(root.querySelector('[data-page="cloud"]')).not.toBeNull();
+    });
+
+    close();
+    root.remove();
+  });
+
+  it('tells the user why Send is grey when the key is missing but old messages are on screen', async () => {
+    tauri.invoke.mockImplementation(async (command: string) => {
+      if (command === 'cmd_cloud_status') return { chat_configured: false, model: 'deepseek-flash' };
+      if (command === 'cmd_chat_history')
+        return {
+          conversation_id: 3,
+          messages: [
+            { id: 1, role: 'user', text: '在吗' },
+            { id: 2, role: 'assistant', text: '在呀' },
+          ],
+        };
+      return [];
+    });
+
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+
+    const notice = await vi.waitFor(() => {
+      const el = root.querySelector('[data-ui="connect-notice"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(notice.textContent).toContain('还没连接 DeepSeek');
+    const send = root.querySelector<HTMLButtonElement>('.xchat-send')!;
+    expect(send.disabled).toBe(true);
+    expect(send.title).toContain('连接 DeepSeek');
+
+    notice.querySelector<HTMLButtonElement>('[data-action="connect-cloud"]')!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-page="cloud"]')).not.toBeNull();
+    });
+
+    close();
+    root.remove();
+  });
+
+  it('says how much to cut instead of "16 KB", and warns while typing', async () => {
+    expect(tooLongMessage('短消息')).toBeNull();
+    const longChinese = '字'.repeat(6000);
+    expect(tooLongMessage(longChinese)).toMatch(/大约要删掉 \d+ 个字/);
+    expect(tooLongMessage(longChinese)).not.toContain('KB');
+    // 6000 个汉字 = 18000 字节，上限 16000：大约要删 667 个字
+    expect(tooLongMessage(longChinese)).toContain('667');
+
+    tauri.invoke.mockImplementation(async (command: string) => {
+      if (command === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
+      if (command === 'cmd_chat_history') return { conversation_id: null, messages: [] };
+      return [];
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false);
+    });
+    const input = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="给小黑的消息"]')!;
+    setControlValue(input, longChinese);
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-ui="status"]')?.textContent).toContain('大约要删掉');
+    });
+    root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
+    expect(tauri.invoke).not.toHaveBeenCalledWith('cmd_chat_send', expect.anything());
+
+    // 粘贴一篇超过输入框上限的长文：说清楚截掉了多少，不再悄悄截断
+    setControlValue(input, '');
+    const paste = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
+      clipboardData: { items: unknown[]; getData: (type: string) => string };
+    };
+    paste.clipboardData = { items: [], getData: () => 'a'.repeat(12_500) };
+    input.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    await vi.waitFor(() => {
+      const status = root.querySelector('[data-ui="status"]')?.textContent ?? '';
+      expect(status).toContain('只放进了前 12,000 个字');
+      expect(status).toContain('后面 500 个字没放进来');
     });
 
     close();

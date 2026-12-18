@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -193,6 +193,18 @@ interface TurnErrorState {
 const DRAFT_PREFIX = 'xiaohei.chat.draft.';
 const IMAGE_TTL = 10 * 60_000;
 const MAX_INPUT_CHARS = 12_000;
+/** 后端单条消息上限（字节）。一个汉字占 3 字节，所以大约 5300 个汉字。 */
+const MAX_MESSAGE_BYTES = 16_000;
+
+/** 把“超过多少字节”换成普通人看得懂的话 */
+export function tooLongMessage(text: string): string | null {
+  const bytes = new TextEncoder().encode(text).length;
+  if (bytes <= MAX_MESSAGE_BYTES) return null;
+  // 按这条消息自己的平均字节数估算要删掉多少字
+  const chars = Array.from(text).length;
+  const over = Math.max(1, Math.ceil(((bytes - MAX_MESSAGE_BYTES) / bytes) * chars));
+  return `这条消息太长了，大约要删掉 ${over} 个字才能发送（上限约 5000 个汉字）。`;
+}
 
 function localDraftKey(id: number | null): string {
   return DRAFT_PREFIX + (id ?? 'new');
@@ -381,7 +393,11 @@ const ChatWindowApp: React.FC<{
   const pasteText = useCallback((value: string) => {
     if (!value) return;
     if (activeTurnRef.current) {
-      queuedPasteRef.current = (queuedPasteRef.current + value).slice(0, MAX_INPUT_CHARS);
+      const queued = queuedPasteRef.current + value;
+      if (queued.length > MAX_INPUT_CHARS) {
+        say(`粘贴的内容太长，只放进了前 ${MAX_INPUT_CHARS.toLocaleString('zh-CN')} 个字。`);
+      }
+      queuedPasteRef.current = queued.slice(0, MAX_INPUT_CHARS);
       return;
     }
     const el = inputRef.current;
@@ -390,6 +406,14 @@ const ChatWindowApp: React.FC<{
     const end = el?.selectionEnd ?? currentText.length;
     const room = Math.max(0, MAX_INPUT_CHARS - currentText.length + (end - start));
     const inserted = value.slice(0, room);
+    if (inserted.length < value.length) {
+      // 以前悄悄截掉，用户以为整篇都发出去了
+      say(
+        room > 0
+          ? `粘贴的内容太长，只放进了前 ${inserted.length.toLocaleString('zh-CN')} 个字，后面 ${(value.length - inserted.length).toLocaleString('zh-CN')} 个字没放进来。`
+          : '输入框已经满了，这次粘贴没有放进来。'
+      );
+    }
     const next = currentText.slice(0, start) + inserted + currentText.slice(end);
     draftTextRef.current = next;
     setDraftText(next);
@@ -401,7 +425,7 @@ const ChatWindowApp: React.FC<{
         el.setSelectionRange?.(caret, caret);
       }
     });
-  }, []);
+  }, [say]);
 
   const saveDraft = useCallback(() => {
     const convId = conversationIdRef.current;
@@ -671,6 +695,8 @@ const ChatWindowApp: React.FC<{
   }, [messages.length, scrollFeedToBottom]);
 
   const sendDisabled = !cloud.chat_configured || !ready || loading || Boolean(activeTurn);
+  // 输入时就提醒超长，不用等点了发送才知道
+  const draftTooLong = useMemo(() => tooLongMessage(draftText.trim()) ?? '', [draftText]);
 
   const submit = async (override?: {
     rawText: string;
@@ -682,8 +708,9 @@ const ChatWindowApp: React.FC<{
     const captured = override ? override.attachment : attachmentRef.current;
     const captureTime = override ? (override.attachedAt ?? Date.now()) : attachedAtRef.current;
     if (sendDisabled || (!typed && !captured)) return;
-    if (new TextEncoder().encode(typed).length > 16_000) {
-      say('这条消息超过 16 KB，请缩短后再发送。');
+    const tooLong = tooLongMessage(typed);
+    if (tooLong) {
+      say(tooLong);
       return;
     }
 
@@ -1372,6 +1399,29 @@ const ChatWindowApp: React.FC<{
             </div>
           )}
 
+          {!cloud.chat_configured && ready && messages.length > 0 && (
+            <div
+              data-ui="connect-notice"
+              className="mb-2 flex items-center justify-between gap-2 rounded-[11px] border px-3 py-1.5 text-[12px]"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                background: 'var(--accent-soft)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <span className="min-w-0">还没连接 DeepSeek，小黑现在回不了消息。</span>
+              <button
+                type="button"
+                data-action="connect-cloud"
+                onClick={() => showPanel('settings', 'cloud')}
+                className="shrink-0 rounded-[7px] px-2 py-0.5 text-[11.5px] font-medium"
+                style={{ color: 'var(--accent)' }}
+              >
+                去连接
+              </button>
+            </div>
+          )}
+
           <div
             className="rounded-[16px] border p-2.5 transition-shadow"
             style={{
@@ -1443,6 +1493,15 @@ const ChatWindowApp: React.FC<{
                 if (file) {
                   e.preventDefault();
                   handleImageFile(file);
+                  return;
+                }
+                // 放不下的长文本交给 pasteText：它会说明截掉了多少，而不是让输入框悄悄截断
+                const text = e.clipboardData?.getData('text/plain') ?? '';
+                const el = e.currentTarget;
+                const selected = (el.selectionEnd ?? 0) - (el.selectionStart ?? 0);
+                if (text && el.value.length - selected + text.length > MAX_INPUT_CHARS) {
+                  e.preventDefault();
+                  pasteText(text);
                 }
               }}
               onChange={(e) => {
@@ -1629,6 +1688,7 @@ const ChatWindowApp: React.FC<{
                   <button
                     type="submit"
                     disabled={sendDisabled}
+                    title={!cloud.chat_configured && ready ? '先连接 DeepSeek 才能发送' : undefined}
                     className="apple-btn-primary xchat-send inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[12.5px] font-medium"
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
@@ -1643,9 +1703,9 @@ const ChatWindowApp: React.FC<{
             data-ui="status"
             role="status"
             className="mt-1.5 min-h-[16px] truncate px-1 text-[11.5px]"
-            style={{ color: 'var(--text-tertiary)' }}
+            style={{ color: !statusMsg && draftTooLong ? 'var(--danger)' : 'var(--text-tertiary)' }}
           >
-            {statusMsg}
+            {statusMsg || draftTooLong}
           </p>
         </form>
       </main>
