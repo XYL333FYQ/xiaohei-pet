@@ -105,7 +105,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: 'API Key 无效或尚未配置',
-      hint: '请到「模型设置」检查 API Key 是否填写正确，确认前后没有多余空格或过期。',
+      hint: '请到「设置 → 模型」检查 API Key 有没有填对，前后不要带空格，也确认它没有过期。',
       openCloudSettings: true,
     };
   }
@@ -123,7 +123,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: '账户额度不足或无权限访问',
-      hint: '当前接口额度可能已用完，或该密钥无权调用当前模型；可到「模型设置」核对接口与模型。',
+      hint: '账户余额可能用完了，或者这个 API Key 用不了当前模型。可以到「设置 → 模型」看看。',
       openCloudSettings: true,
     };
   }
@@ -138,7 +138,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: '模型名称或接口地址不匹配',
-      hint: '请打开「模型设置」确认 Model ID（例如 gpt-4o-mini / deepseek-chat）与 Base URL 是否填写正确。',
+      hint: '请到「设置 → 模型 → 高级」检查模型名称和接口地址。用 DeepSeek 的话，点「恢复 DeepSeek 默认」就行。',
       openCloudSettings: true,
     };
   }
@@ -152,7 +152,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: '请求过于频繁（触发限流）',
-      hint: '请稍等几秒后点击「重新发送」，或在「模型设置」换用其他可用模型。',
+      hint: '请稍等几秒再点「重新发送」，或者到「设置 → 模型 → 高级」换一个模型。',
       openCloudSettings: true,
     };
   }
@@ -172,7 +172,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: '连接云端模型超时或网络受阻',
-      hint: '请检查当前网络、代理或 Base URL 是否可达，也可以先点「重新发送」再试一次。',
+      hint: '请检查网络或代理是否正常，也可以先点「重新发送」再试一次。',
       openCloudSettings: true,
     };
   }
@@ -270,7 +270,7 @@ const ThinkingCard: React.FC<{ text: string; streaming?: boolean }> = ({ text, s
       >
         {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
         <Brain className="h-3 w-3" />
-        <span>{streaming ? '本轮深思中…' : '本轮思考'}</span>
+        <span>{streaming ? '思考中…' : '思考过程'}</span>
       </button>
       {expanded && (
         <div
@@ -375,7 +375,7 @@ const ChatWindowApp: React.FC<{
         !/^data:image\/(jpeg|png|webp);base64,/.test(value.image) ||
         value.image.length > 4 * 1024 * 1024
       ) {
-        say('截图格式无效或超过 4 MiB，请重新框选。');
+        say('截图格式不对，或者超过 4 MB 了，请重新框选。');
         return;
       }
       clearImage();
@@ -875,7 +875,7 @@ const ChatWindowApp: React.FC<{
         return;
       }
       if (file.size > 3 * 1024 * 1024) {
-        say('图片原始大小建议不超过 3 MB，以免超出发送限制。');
+        say('图片最大 4 MB，这张太大了，换一张小一点的吧。');
         return;
       }
       const reader = new FileReader();
@@ -1045,7 +1045,7 @@ const ChatWindowApp: React.FC<{
             data-ui="settings"
             onClick={() => showPanel('settings', 'general')}
             aria-label="打开设置"
-            title="设置与记忆"
+            title="设置"
             className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-medium"
           >
             <Settings className="h-3.5 w-3.5" />
@@ -1216,7 +1216,7 @@ const ChatWindowApp: React.FC<{
                     <MarkdownView content={activeTurn.speechText} />
                   ) : (
                     <span className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
-                      正在组织语言…
+                      思考中…
                     </span>
                   )}
                 </div>
@@ -1363,7 +1363,7 @@ const ChatWindowApp: React.FC<{
                               className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
                             >
                               <Settings className="h-3 w-3" />
-                              <span>去模型设置检查</span>
+                              <span>打开「设置 → 模型」</span>
                             </button>
                           )}
                         </div>
@@ -1473,7 +1473,7 @@ const ChatWindowApp: React.FC<{
                         className="block truncate text-[11px]"
                         style={{ color: 'var(--accent)' }}
                       >
-                        本次截图将使用 DeepSeek Flash
+                        截图会发给云端模型看
                       </span>
                     )}
                   </div>
@@ -1566,7 +1566,7 @@ const ChatWindowApp: React.FC<{
                   }}
                 >
                   <Brain className="h-3.5 w-3.5" />
-                  <span>深思</span>
+                  <span>深度思考</span>
                 </button>
 
                 <div ref={toolsPopoverRef} className="xchat-tools relative">

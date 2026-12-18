@@ -111,7 +111,7 @@ export const QuickToolsPanel: React.FC<{
       >
         <span className="inline-flex items-center gap-1.5">
           <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-          <span>轻量工具箱（无需引擎）</span>
+          <span>离线小工具（不用联网）</span>
         </span>
         {open ? (
           <ChevronDown className="h-4 w-4" style={{ color: 'var(--text-secondary)' }} />

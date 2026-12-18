@@ -137,9 +137,9 @@ const INITIAL_VIEW: OfficeView = {
 };
 
 const TRUST_DESCRIPTIONS: Record<Trust, string> = {
-  plan: '只分析与规划方案，不修改任何工作区文件。',
-  ask: '读取或修改关键文件、执行命令前先弹出卡片询问你。',
-  full: '⚠️ 高风险：跳过文件修改与部分命令审批自动执行，请仅在可信隔离目录开启。',
+  plan: '只帮你看、出主意，不动文件夹里的任何文件。',
+  ask: '改文件或运行命令之前，先弹出卡片问你。',
+  full: '小黑会直接改文件、运行一部分命令，不再先问你。只在你放心的文件夹里打开。',
 };
 
 function draftKey(path: string | null, session: string | null): string {
@@ -891,9 +891,9 @@ const OfficeWindowApp: React.FC<{
                 });
               }}
               options={[
-                { value: 'plan', label: '计划' },
-                { value: 'ask', label: '询问' },
-                { value: 'full', label: '完全信任' },
+                { value: 'plan', label: '只出主意' },
+                { value: 'ask', label: '先问我' },
+                { value: 'full', label: '不用问我' },
               ]}
             />
             <p className="mt-2 text-[11.5px] leading-snug" style={{ color: view.trust === 'full' ? 'var(--danger)' : 'var(--text-secondary)' }}>
@@ -909,7 +909,7 @@ const OfficeWindowApp: React.FC<{
                   color: 'var(--danger)',
                 }}
               >
-                高风险自动授权已开启，请妥善看管工作区目录。
+                已选「不用问我」：小黑会直接改这个文件夹里的文件。
               </div>
             )}
           </section>
@@ -1042,7 +1042,7 @@ const OfficeWindowApp: React.FC<{
                 {!sourceShared && (
                   <div className="flex flex-col gap-2">
                     <label className="flex flex-col gap-1 text-[11.5px] font-medium">
-                      <span style={{ color: 'var(--text-secondary)' }}>API 地址</span>
+                      <span style={{ color: 'var(--text-secondary)' }}>接口地址</span>
                       <input
                         type="url"
                         value={endpointInput}
@@ -1052,7 +1052,7 @@ const OfficeWindowApp: React.FC<{
                       />
                     </label>
                     <label className="flex flex-col gap-1 text-[11.5px] font-medium">
-                      <span style={{ color: 'var(--text-secondary)' }}>模型 ID</span>
+                      <span style={{ color: 'var(--text-secondary)' }}>模型名称</span>
                       <input
                         type="text"
                         value={modelInput}
@@ -1164,11 +1164,7 @@ const OfficeWindowApp: React.FC<{
             {view.messages.length === 0 ? (
               <div className="xoffice-empty my-auto flex flex-col items-center gap-3 px-4 text-center">
                 <p className="max-w-[360px] text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  {view.connected
-                    ? '目录和办公会话已就绪，直接在下方输入需求后按 Enter 发送即可，或点选下方常用任务直接填入：'
-                    : view.path
-                      ? '工作目录已选中；你可以直接使用左侧「轻量工具箱」，或完成 API 密钥设置并重连 Crush 引擎。'
-                      : '先选择一个你想让小黑帮忙处理文件的文件夹，选好后即可立即开始对话办公。'}
+                  {officeEmptyHint(view.connected, Boolean(view.path))}
                 </p>
                 {view.connected && (
                   <div
@@ -1214,10 +1210,10 @@ const OfficeWindowApp: React.FC<{
                       className="apple-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-medium"
                     >
                       <FolderOpen className="h-4 w-4" />
-                      <span>选择工作目录开始办公</span>
+                      <span>选一个文件夹</span>
                     </button>
                     <p className="max-w-[360px] text-[11.5px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-                      常用场景：整理桌面/项目文件 · 提炼文档摘要 · 起草文章与脚本 · 排查大文件
+                      比如：整理下载文件夹、总结一份文档、帮你起草一篇稿子、找出占空间的大文件
                     </p>
                   </>
                 )}
@@ -1435,4 +1431,13 @@ export function mountOfficeWindow(container: HTMLElement): () => void {
     root.unmount();
     container.replaceChildren();
   };
+}
+
+/** 办公窗口空白时的说明：第一次打开也能看懂这个窗口是做什么的。 */
+export function officeEmptyHint(connected: boolean, hasFolder: boolean): string {
+  if (connected) return '把要做的事写在下面，按 Enter 发给小黑；也可以点一个常用任务先填进去。';
+  if (hasFolder) {
+    return '文件夹选好了。左边的「离线小工具」现在就能用；想让小黑动手改文件，先在「设置 → 模型」填好 API Key，再点「重连」。';
+  }
+  return '小黑可以帮你整理、总结、改写一个文件夹里的文件。先选一个文件夹，她只会动这个文件夹里的东西。';
 }

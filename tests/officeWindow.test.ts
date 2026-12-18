@@ -399,7 +399,7 @@ describe('React OfficeWindow', () => {
       expect(root.querySelector('[data-action="empty-pick-folder"]')).not.toBeNull();
     });
     expect(root.querySelector('[data-ui="office-templates"]')).toBeNull();
-    expect(root.textContent).toContain('常用场景');
+    expect(root.textContent).toContain('比如：整理下载文件夹');
 
     unmount();
     root.remove();

@@ -347,7 +347,7 @@ describe('React ChatWindow', () => {
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
 
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="vision"]')?.textContent).toContain('Flash'));
+    await vi.waitFor(() => expect(root.querySelector('[data-ui="vision"]')?.textContent).toContain('云端模型'));
     expect(tauri.invoke).not.toHaveBeenCalledWith('cmd_chat_send', expect.anything());
 
     root.querySelector<HTMLButtonElement>('.xchat-send')!.click();

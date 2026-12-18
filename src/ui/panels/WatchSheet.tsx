@@ -10,6 +10,13 @@ import {
 } from '../components/ApplePrimitives';
 /* ------------------ 2. 桌面陪看弹层 ------------------ */
 
+/** 陪看范围三个选项各自是什么意思，选中哪个就在下面写一句 */
+export const SCOPE_NOTES: Record<'window' | 'app' | 'foreground', string> = {
+  window: '只看你选的这一个窗口，切到别的窗口就不看。',
+  app: '只看这个软件的窗口，换到别的软件就不看。',
+  foreground: '看你当前在用的窗口，你切到哪个就看哪个。',
+};
+
 interface WatchSheetProps {
   open: boolean;
   presence: PresenceState;
@@ -165,11 +172,14 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               setTargetId('');
             }}
             options={[
-              { value: 'window', label: '锁定窗口' },
-              { value: 'app', label: '跟随应用' },
-              { value: 'foreground', label: '跟随前台' },
+              { value: 'window', label: '这一个窗口' },
+              { value: 'app', label: '这个软件' },
+              { value: 'foreground', label: '当前窗口' },
             ]}
           />
+          <span data-field="scope-note" className="text-[12px] font-normal" style={{ color: 'var(--text-tertiary)' }}>
+            {SCOPE_NOTES[scope]}
+          </span>
         </div>
 
         {scope !== 'foreground' && (

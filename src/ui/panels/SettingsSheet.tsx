@@ -79,7 +79,7 @@ import {
   shortcutTakenNote,
   SIGNAL_FIELDS,
 } from './shared';
-/* ------------------ 3. 设置与记忆弹层 ------------------ */
+/* ------------------ 3. 设置弹层 ------------------ */
 
 interface SettingsSheetProps {
   open: boolean;
@@ -350,7 +350,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       });
       setKeyInput('');
       onCloudChange(next);
-      setStatusMsg('密钥已清除。');
+      setStatusMsg('API Key 已清除。');
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -419,7 +419,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       open={open}
       onClose={onClose}
       panelName="settings"
-      title="设置与记忆"
+      title="设置"
       wide
       footer={
         statusMsg ? (
@@ -634,14 +634,14 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     .catch((err) => setStatusMsg(err instanceof Error ? err.message : String(err)));
                 }}
                 options={[
-                  { value: 'auto', label: '自动判断' },
-                  { value: 'quiet', label: '手动专注' },
-                  { value: 'normal', label: '手动恢复' },
+                  { value: 'auto', label: '自动' },
+                  { value: 'quiet', label: '一直专注' },
+                  { value: 'normal', label: '不专注' },
                 ]}
               />
               {presence.quiet && (
                 <p data-field="focus-state" className="text-[11.5px]" style={{ color: 'var(--accent)' }}>
-                  当前正在安静陪伴
+                  专注中：小黑不走动、不主动说话
                 </p>
               )}
             </div>
@@ -658,11 +658,11 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             />
 
             <AppleSwitch
-              label="语音朗读回复（实验）"
+              label="读出回复（试用）"
               description={
                 ttsSupported
-                  ? '气泡开口时同步驱动口型与本地系统语音（默认关闭）'
-                  : '当前环境不支持 Web Speech 语音合成'
+                  ? '用电脑自带的声音读出小黑说的话，小黑会跟着声音动嘴（默认关闭）'
+                  : '这台电脑不支持朗读'
               }
               checked={ttsEnabled}
               disabled={!ttsSupported}
@@ -871,63 +871,10 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         {activeTab === 'cloud' && (
           <section data-page="cloud" className="flex flex-col gap-3">
             <form data-cloud onSubmit={(e) => void handleSaveCloud(e)} className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  DeepSeek 快捷预设
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setBaseUrlInput(DEFAULT_DEEPSEEK_BASE_URL)}
-                    className="apple-btn-secondary rounded-full px-2.5 py-0.5 text-[11.5px]"
-                  >
-                    官方地址
-                  </button>
-                  {DEEPSEEK_PRESET_MODELS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setModelInput(preset)}
-                      className="rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors"
-                      style={{
-                        background: modelInput === preset ? 'var(--accent-soft)' : 'var(--bg-subtle)',
-                        color: modelInput === preset ? 'var(--accent)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <label className="flex flex-col gap-1.5 text-[12.5px] font-medium">
-                <span style={{ color: 'var(--text-secondary)' }}>API Base URL（OpenAI 兼容）</span>
-                <input
-                  data-field="base-url"
-                  type="url"
-                  value={baseUrlInput}
-                  onChange={(e) => setBaseUrlInput(e.target.value)}
-                  placeholder={DEFAULT_DEEPSEEK_BASE_URL}
-                  className="apple-input px-3 py-2 text-[13px] font-mono"
-                />
-              </label>
-
-              <label className="flex flex-col gap-1.5 text-[12.5px] font-medium">
-                <span style={{ color: 'var(--text-secondary)' }}>模型 ID</span>
-                <input
-                  data-field="model"
-                  type="text"
-                  value={modelInput}
-                  onChange={(e) => setModelInput(e.target.value)}
-                  placeholder="deepseek-flash"
-                  className="apple-input px-3 py-2 text-[13px] font-mono"
-                />
-              </label>
-
-              <label className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+              <label className="flex flex-col gap-1.5 text-[12px] font-medium">
                 <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
                   <KeyRound className="h-3.5 w-3.5" />
-                  <span>API 密钥</span>
+                  <span>DeepSeek API Key</span>
                 </span>
                 <input
                   data-field="key"
@@ -935,25 +882,88 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   autoComplete="off"
                   value={keyInput}
                   onChange={(e) => setKeyInput(e.target.value)}
-                  placeholder={cloud.chat_configured ? '已保存，留空沿用' : '未配置，请粘贴 sk-...'}
+                  placeholder={cloud.chat_configured ? '已保存，不改就留空' : '粘贴你的 DeepSeek API Key'}
                   className="apple-input px-3 py-2 text-[13px]"
                 />
+                <span className="text-[12px] font-normal" style={{ color: 'var(--text-tertiary)' }}>
+                  在 DeepSeek 开放平台创建一个 API Key，复制过来粘贴就行。只存在这台电脑里。
+                </span>
               </label>
+
+              <details data-field="advanced" className="rounded-[12px] border px-3 py-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                <summary className="cursor-pointer text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  高级（换别家模型时才用）
+                </summary>
+                <div className="mt-2 flex flex-col gap-3">
+                  <label className="flex flex-col gap-1.5 text-[12px] font-medium">
+                    <span className="flex items-center justify-between gap-2" style={{ color: 'var(--text-secondary)' }}>
+                      <span>接口地址</span>
+                      <button
+                        type="button"
+                        data-field="reset-deepseek"
+                        onClick={() => {
+                          setBaseUrlInput(DEFAULT_DEEPSEEK_BASE_URL);
+                          setModelInput(DEEPSEEK_PRESET_MODELS[0]);
+                        }}
+                        className="apple-btn-secondary rounded-full px-2.5 py-0.5 text-[12px] font-normal"
+                      >
+                        恢复 DeepSeek 默认
+                      </button>
+                    </span>
+                    <input
+                      data-field="base-url"
+                      type="url"
+                      value={baseUrlInput}
+                      onChange={(e) => setBaseUrlInput(e.target.value)}
+                      placeholder={DEFAULT_DEEPSEEK_BASE_URL}
+                      className="apple-input px-3 py-2 text-[13px] font-mono"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1.5 text-[12px] font-medium">
+                    <span style={{ color: 'var(--text-secondary)' }}>模型名称</span>
+                    <input
+                      data-field="model"
+                      type="text"
+                      value={modelInput}
+                      onChange={(e) => setModelInput(e.target.value)}
+                      placeholder="deepseek-flash"
+                      className="apple-input px-3 py-2 text-[13px] font-mono"
+                    />
+                    <span className="flex flex-wrap gap-1.5">
+                      {DEEPSEEK_PRESET_MODELS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setModelInput(preset)}
+                          className="rounded-full px-2.5 py-0.5 text-[12px] font-normal transition-colors"
+                          style={{
+                            background: modelInput === preset ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                            color: modelInput === preset ? 'var(--accent)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </span>
+                  </label>
+                </div>
+              </details>
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="submit"
                   disabled={cloudBusy}
-                  className="apple-btn-primary rounded-[11px] px-4 py-2 text-[13px] font-medium"
+                  className="apple-btn-primary rounded-[12px] px-4 py-2 text-[13px] font-medium"
                 >
-                  保存配置
+                  保存
                 </button>
                 <button
                   type="button"
                   data-field="test"
                   disabled={cloudBusy || !cloud.chat_configured}
                   onClick={() => void handleTestCloud()}
-                  className="apple-btn-secondary rounded-[11px] px-3.5 py-2 text-[13px] font-medium"
+                  className="apple-btn-secondary rounded-[12px] px-3.5 py-2 text-[13px] font-medium"
                 >
                   测试连接
                 </button>
@@ -962,10 +972,10 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   data-field="clear"
                   disabled={cloudBusy || !cloud.chat_configured}
                   onClick={() => void handleClearCloudKey()}
-                  className="ml-auto rounded-[11px] px-3 py-2 text-[12.5px] font-medium disabled:opacity-45"
+                  className="ml-auto rounded-[12px] px-3 py-2 text-[12px] font-medium disabled:opacity-45"
                   style={{ color: 'var(--danger)' }}
                 >
-                  清除密钥
+                  清除 API Key
                 </button>
               </div>
             </form>
