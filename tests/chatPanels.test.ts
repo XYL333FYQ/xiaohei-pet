@@ -1,7 +1,7 @@
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HistoryDrawer, SettingsSheet, WatchSheet } from '../src/ui/ChatPanels';
+import { HistoryDrawer, ReminderSheet, SettingsSheet, WatchSheet } from '../src/ui/ChatPanels';
 import { TTS_STORAGE_KEY } from '../src/scene/tts';
 
 const tauri = vi.hoisted(() => ({
@@ -185,6 +185,40 @@ describe('ChatPanels modules', () => {
     expect(host.querySelector<HTMLButtonElement>('[data-watch="start"]')!.disabled).toBe(false);
     expect(host.querySelector('[data-field="watch-needs-key"]')).toBeNull();
     expect(host.querySelector('[data-field="watch-privacy"]')).not.toBeNull();
+  });
+
+  it('ReminderSheet sends a checked reminder to Xiaohei, lists what is waiting and can cancel it', async () => {
+    let onChanged: ((e: { payload: unknown }) => void) | undefined;
+    tauri.listen.mockImplementation(async (name: string, handler: (e: { payload: unknown }) => void) => {
+      if (name === 'evt_reminders_changed') onChanged = handler;
+      return () => {};
+    });
+    tauri.emit.mockClear();
+    const host = mount(React.createElement(ReminderSheet, { open: true, onClose: vi.fn() }));
+    await vi.waitFor(() => expect(tauri.emit).toHaveBeenCalledWith('evt_reminders_request'));
+
+    const label = host.querySelector<HTMLInputElement>('[data-field="reminder-label"]')!;
+    React.act(() => setInputValue(label, '喝水'));
+    React.act(() => host.querySelector<HTMLButtonElement>('[data-preset="25"]')!.click());
+    await React.act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-action="reminder-add"]')!.click();
+    });
+    expect(tauri.emit).toHaveBeenCalledWith('evt_reminder_add', { label: '喝水', minutes: 25 });
+    await vi.waitFor(() =>
+      expect(host.querySelector('[data-field="reminder-status"]')?.textContent).toContain('25 分钟后小黑提醒你“喝水”'),
+    );
+
+    // 分钟数填错时不能提交
+    const minutes = host.querySelector<HTMLInputElement>('[data-field="reminder-minutes"]')!;
+    React.act(() => setInputValue(minutes, '0'));
+    expect(host.querySelector<HTMLButtonElement>('[data-action="reminder-add"]')!.disabled).toBe(true);
+
+    React.act(() => onChanged?.({ payload: [{ id: 'rem-1', label: '喝水', minutesLeft: 25 }] }));
+    const row = host.querySelector('[data-reminder="rem-1"]')!;
+    expect(row.textContent).toContain('还有 25 分钟');
+    React.act(() => row.querySelector<HTMLButtonElement>('[data-action="reminder-cancel"]')!.click());
+    expect(tauri.emit).toHaveBeenCalledWith('evt_reminder_cancel', { id: 'rem-1' });
+    tauri.listen.mockResolvedValue(() => {});
   });
 
   it('SettingsSheet renders default-off TTS toggle and emits preview event for custom animation', async () => {

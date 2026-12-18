@@ -4,6 +4,7 @@ export type PetMenuActionId =
   | 'tray_chat'
   | 'tray_office'
   | 'tray_pomodoro'
+  | 'tray_reminder'
   | 'tray_black'
   | 'tray_white'
   | 'tray_rest'
@@ -197,6 +198,7 @@ function ensureMenuStyles(): void {
 }
 
 const ICONS = {
+  bell: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
   chat: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
   office: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>',
   variant: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>',
@@ -278,6 +280,7 @@ function buildGroups(state: PetContextMenuState): MenuEntrySpec[][] {
             : '番茄专注 (25分)',
         iconSvg: ICONS.timer,
       },
+      { id: 'tray_reminder', label: '定个提醒…', iconSvg: ICONS.bell },
     ],
     [
       { id: 'tray_open_settings', label: '打开设置', iconSvg: ICONS.settings },

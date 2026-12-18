@@ -54,13 +54,13 @@ export interface Attachment extends Partial<DesktopRect> {
   image: string;
 }
 
-export type PanelKind = 'settings' | 'history' | 'watch' | 'onboarding';
+export type PanelKind = 'settings' | 'history' | 'watch' | 'onboarding' | 'reminder';
 export type SettingsTab = 'general' | 'cloud' | 'companion' | 'memory';
 
 export type PendingChatInput =
   | ({ kind: 'attachment' } & Attachment)
   | { kind: 'clipboard'; text: string }
-  | { kind: 'settings' | 'onboarding' | 'watch' };
+  | { kind: 'settings' | 'onboarding' | 'watch' | 'reminder' };
 
 export interface StreamChunk {
   turn_id: string;

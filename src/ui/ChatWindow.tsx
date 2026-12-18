@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
   AlertCircle,
+  BellRing,
   ArrowUp,
   Brain,
   Briefcase,
@@ -30,6 +31,7 @@ import { readCompanionPreferences, type CompanionSignal } from '../scene/compani
 import {
   HistoryDrawer,
   OnboardingSheet,
+  ReminderSheet,
   REMEMBER_PREFS_KEY,
   SettingsSheet,
   WatchSheet,
@@ -1029,6 +1031,17 @@ const ChatWindowApp: React.FC<{
 
           <button
             type="button"
+            data-ui="reminder"
+            onClick={() => showPanel('reminder')}
+            aria-label="定个提醒"
+            title="定个提醒"
+            className="apple-btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-[10px]"
+          >
+            <BellRing className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
             data-ui="settings"
             onClick={() => showPanel('settings', 'general')}
             aria-label="打开设置"
@@ -1762,6 +1775,8 @@ const ChatWindowApp: React.FC<{
         onClose={() => setOpenPanel(null)}
         onOpenCloudSettings={() => showPanel('settings', 'cloud')}
       />
+
+      <ReminderSheet open={openPanel === 'reminder'} onClose={() => setOpenPanel(null)} />
     </div>
   );
 };

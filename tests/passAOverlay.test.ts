@@ -107,6 +107,7 @@ describe('Pass A desktop overlay components', () => {
     expect(menuText).toContain('切换白发小黑');
     expect(menuText).toContain('退出专注');
     expect(menuText).toContain('暂停陪看');
+    expect(root.querySelector('[data-action="tray_reminder"]')?.textContent).toContain('定个提醒');
     // 在左下/右下极靠边点击时应向上翻转进窗口边界，绝不出界
     expect(parseFloat(root.querySelector<HTMLElement>('.xh-apple-menu')!.style.top)).toBeLessThanOrEqual(440 - box!.h);
 

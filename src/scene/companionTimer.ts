@@ -228,3 +228,44 @@ export class CompanionTimer {
     this.reminders.length = 0;
   }
 }
+
+/** 提醒面板发来的“新建提醒”请求，检查后才交给计时器：事项最多 40 字，时间 1 分钟到 12 小时。 */
+export interface ReminderRequest {
+  label: string;
+  minutes: number;
+}
+
+export const REMINDER_MAX_MINUTES = 12 * 60;
+
+export function normalizeReminderRequest(payload: unknown): ReminderRequest | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const { label, minutes } = payload as { label?: unknown; minutes?: unknown };
+  const rawMinutes = typeof minutes === 'string' ? Number(minutes) : minutes;
+  if (typeof rawMinutes !== 'number' || !Number.isFinite(rawMinutes)) return null;
+  const whole = Math.round(rawMinutes);
+  if (whole < 1 || whole > REMINDER_MAX_MINUTES) return null;
+  const text = typeof label === 'string' ? Array.from(label.replace(/\s+/g, ' ').trim()).slice(0, 40).join('') : '';
+  return { label: text || '该休息一下啦', minutes: whole };
+}
+
+/** 面板上显示的提醒列表：还剩几分钟（不足 1 分钟按 1 分钟算）。 */
+export interface ReminderListItem {
+  id: string;
+  label: string;
+  minutesLeft: number;
+}
+
+export function reminderListItems(list: readonly CompanionReminder[]): ReminderListItem[] {
+  return list
+    .map((r) => ({ id: r.id, label: r.label, minutesLeft: Math.max(1, Math.ceil(r.remainingSec / 60)) }))
+    .sort((a, b) => a.minutesLeft - b.minutesLeft);
+}
+
+/** 时长读成中文：45 分钟、1 小时、1 小时 30 分钟。 */
+export function formatReminderMinutes(minutes: number): string {
+  const m = Math.max(1, Math.round(minutes));
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return rest ? `${h} 小时 ${rest} 分钟` : `${h} 小时`;
+}

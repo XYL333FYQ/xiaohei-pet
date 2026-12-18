@@ -1,7 +1,12 @@
 import { emit, listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { CompanionTimer } from './scene/companionTimer';
+import {
+  CompanionTimer,
+  formatReminderMinutes,
+  normalizeReminderRequest,
+  reminderListItems,
+} from './scene/companionTimer';
 import { ensureBubbleTheme, PetDirector } from './scene/petDirector';
 import * as THREE from 'three';
 import {
@@ -704,6 +709,8 @@ export async function bootstrapPetWindow(): Promise<void> {
       if (event.kind === 'pomodoro' || event.kind === 'reminder') {
         petFSM.notifyActivity();
         director?.speakLocalNotice(event.message, 5.5, true, true);
+        if (event.kind === 'reminder') publishReminders();
+        else syncTrayPomodoro();
       } else if (event.kind === 'care') {
         director?.speakLocalNotice(event.message, 5.0, false);
       }
@@ -801,6 +808,34 @@ export async function bootstrapPetWindow(): Promise<void> {
       .catch(console.warn);
   };
 
+  // 提醒面板（聊天窗口里）和托盘只发请求，计时都在这里跑
+  const publishReminders = (): void => {
+    if (!inTauri) return;
+    void emit('evt_reminders_changed', reminderListItems(companionTimer.listReminders())).catch(() => undefined);
+  };
+  let trayPomodoroKey = '';
+  const syncTrayPomodoro = (): void => {
+    if (!inTauri) return;
+    const pom = companionTimer.getPomodoroStatus();
+    const minutesLeft = pom.phase === 'idle' ? 0 : Math.max(1, Math.ceil(pom.remainingSec / 60));
+    const key = `${pom.phase}:${minutesLeft}`;
+    if (key === trayPomodoroKey) return;
+    trayPomodoroKey = key;
+    void invoke('cmd_tray_pomodoro', { phase: pom.phase, minutesLeft }).catch(() => undefined);
+  };
+  const togglePomodoro = (): void => {
+    petFSM.notifyActivity();
+    const status = companionTimer.getPomodoroStatus();
+    if (status.phase === 'idle') {
+      companionTimer.startPomodoro(25, 5);
+      director?.speakLocalNotice('开始专注 25 分钟，加油！', 3.5, true);
+    } else {
+      companionTimer.stopPomodoro();
+      director?.speakLocalNotice('好的，这次番茄钟已结束~', 3.5, true);
+    }
+    syncTrayPomodoro();
+  };
+
   // 计时器按墙上时钟走：渲染循环和这个后台定时器都会调用 tick，但时间只算一遍
   // （以前两边各加一份，小黑可见时番茄钟快一倍）。小黑隐藏、渲染暂停时靠这里继续走。
   let inputIdleSec = 0;
@@ -814,6 +849,7 @@ export async function bootstrapPetWindow(): Promise<void> {
         .catch(() => undefined);
     }
     companionTimer.tick({ quiet: menuQuiet, hidden: isEffectivelyHidden(), idleSec: inputIdleSec });
+    syncTrayPomodoro();
   }, 15_000);
 
   const petContextMenu = new PetContextMenu({
@@ -822,13 +858,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     onAction: (action) => {
       petFSM.notifyActivity();
       if (action === 'tray_pomodoro') {
-        const status = companionTimer.getPomodoroStatus();
-        if (status.phase === 'idle') {
-          companionTimer.startPomodoro(25, 5);
-        } else {
-          companionTimer.stopPomodoro();
-          director?.speakLocalNotice('好的，这次番茄钟已结束~', 3.5, true);
-        }
+        togglePomodoro();
         return;
       }
       if (inTauri) {
@@ -1316,6 +1346,28 @@ export async function bootstrapPetWindow(): Promise<void> {
               }
             })
           ),
+          registerListener(listen('evt_pomodoro_toggle', () => togglePomodoro())),
+          registerListener(
+            listen<unknown>('evt_reminder_add', ({ payload }) => {
+              const request = normalizeReminderRequest(payload);
+              if (!request) return;
+              companionTimer.addReminder(request.label, request.minutes);
+              director?.speakLocalNotice(
+                `好，${formatReminderMinutes(request.minutes)}后提醒你：${request.label}`,
+                3.5,
+                true
+              );
+              publishReminders();
+            })
+          ),
+          registerListener(
+            listen<{ id?: unknown }>('evt_reminder_cancel', ({ payload }) => {
+              if (typeof payload?.id === 'string' && companionTimer.cancelReminder(payload.id)) {
+                publishReminders();
+              }
+            })
+          ),
+          registerListener(listen('evt_reminders_request', () => publishReminders())),
           registerListener(
             listen<AppSettings>('evt_settings_applied', ({ payload }) => {
               preferenceRevision++;

@@ -18,6 +18,8 @@ const MENU_QUIT: &str = "tray_quit";
 const MENU_WATCH: &str = "tray_watch";
 const MENU_FOCUS: &str = "tray_focus";
 const MENU_REST: &str = "tray_rest";
+const MENU_POMODORO: &str = "tray_pomodoro";
+const MENU_REMINDER: &str = "tray_reminder";
 
 pub fn is_allowed_pet_menu_action(action: &str) -> bool {
     matches!(
@@ -31,6 +33,8 @@ pub fn is_allowed_pet_menu_action(action: &str) -> bool {
             | MENU_WATCH
             | MENU_FOCUS
             | MENU_REST
+            | MENU_POMODORO
+            | MENU_REMINDER
             | MENU_QUIT
     )
 }
@@ -39,6 +43,7 @@ pub struct TrayState {
     _menu: Menu<tauri::Wry>,
     watch_item: MenuItem<tauri::Wry>,
     focus_item: MenuItem<tauri::Wry>,
+    pomodoro_item: MenuItem<tauri::Wry>,
     black_item: CheckMenuItem<tauri::Wry>,
     white_item: CheckMenuItem<tauri::Wry>,
     boss_item: MenuItem<tauri::Wry>,
@@ -79,7 +84,20 @@ impl OfficeTrayStatus {
     }
 }
 
+/// 托盘里番茄钟那一项的文字：没在计时写“番茄专注 25 分钟”，计时中写还剩几分钟、点了就停。
+fn pomodoro_label(phase: &str, minutes_left: u32) -> String {
+    match phase {
+        "focus" => format!("停止番茄钟（专注还剩 {} 分钟）", minutes_left.max(1)),
+        "break" => format!("停止番茄钟（休息还剩 {} 分钟）", minutes_left.max(1)),
+        _ => "番茄专注 25 分钟".into(),
+    }
+}
+
 impl TrayState {
+    pub fn set_pomodoro(&self, phase: &str, minutes_left: u32) {
+        let _ = self.pomodoro_item.set_text(pomodoro_label(phase, minutes_left));
+    }
+
     pub fn presence(
         &self,
         quiet: bool,
@@ -171,6 +189,9 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
     let watch_item = MenuItem::with_id(app, MENU_WATCH, "陪看设置", true, None::<&str>)?;
     let focus_item = MenuItem::with_id(app, MENU_FOCUS, "进入专注", true, None::<&str>)?;
     let rest_item = MenuItem::with_id(app, MENU_REST, "坐下休息 / 起身", true, None::<&str>)?;
+    let pomodoro_item =
+        MenuItem::with_id(app, MENU_POMODORO, pomodoro_label("idle", 0), true, None::<&str>)?;
+    let reminder_item = MenuItem::with_id(app, MENU_REMINDER, "定个提醒…", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "退出", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -183,6 +204,8 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
             &office_item,
             &rest_item,
             &focus_item,
+            &pomodoro_item,
+            &reminder_item,
             &watch_item,
             &settings_item,
             &boss_item,
@@ -212,6 +235,7 @@ pub fn setup_tray(app: &tauri::AppHandle, variant: HumanoidVariant) -> tauri::Re
         _menu: menu,
         watch_item,
         focus_item,
+        pomodoro_item,
         black_item,
         white_item,
         boss_item,
@@ -251,6 +275,18 @@ fn handle_menu(app: &tauri::AppHandle, menu_id: &str) {
         }
         MENU_FOCUS => {
             let _ = crate::presence::toggle_focus(app);
+            return;
+        }
+        MENU_POMODORO => {
+            // 番茄钟的计时在桌宠窗口里，托盘只负责通知它开始或停止
+            let _ = app.emit_to("main", "evt_pomodoro_toggle", ());
+            return;
+        }
+        MENU_REMINDER => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::ui_windows::open_reminders(&app);
+            });
             return;
         }
         MENU_WATCH if crate::presence::watch_started(app) => {
@@ -315,6 +351,20 @@ pub fn cmd_pet_menu_action(
 }
 
 #[tauri::command]
+pub fn cmd_tray_pomodoro(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, TrayState>,
+    phase: String,
+    minutes_left: u32,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("当前窗口无权更新托盘番茄钟".into());
+    }
+    state.set_pomodoro(&phase, minutes_left);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn cmd_office_badge(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, TrayState>,
@@ -339,6 +389,8 @@ mod tests {
             "tray_rest",
             "tray_focus",
             "tray_watch",
+            "tray_pomodoro",
+            "tray_reminder",
             "tray_open_settings",
             "tray_boss_toggle",
             "tray_quit",
@@ -348,5 +400,13 @@ mod tests {
         for rejected in ["", "shell", "../quit", "unknown", "tray_shell"] {
             assert!(!is_allowed_pet_menu_action(rejected), "应拒绝 {rejected}");
         }
+    }
+
+    #[test]
+    fn pomodoro_tray_label_shows_minutes_left() {
+        assert_eq!(pomodoro_label("idle", 0), "番茄专注 25 分钟");
+        assert_eq!(pomodoro_label("focus", 12), "停止番茄钟（专注还剩 12 分钟）");
+        assert_eq!(pomodoro_label("break", 0), "停止番茄钟（休息还剩 1 分钟）");
+        assert_eq!(pomodoro_label("bogus", 9), "番茄专注 25 分钟");
     }
 }

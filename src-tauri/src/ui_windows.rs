@@ -9,6 +9,7 @@ pub struct ChatInput(Mutex<Vec<Input>>);
 pub enum Input {
     Settings,
     Watch,
+    Reminder,
     Clipboard {
         text: String,
     },
@@ -209,6 +210,9 @@ pub fn open_preferences(app: &AppHandle) -> Result<(), String> {
 pub fn open_watch(app: &AppHandle) -> Result<(), String> {
     push_chat_input(app, Input::Watch)
 }
+pub fn open_reminders(app: &AppHandle) -> Result<(), String> {
+    push_chat_input(app, Input::Reminder)
+}
 /// 第一次启动时的欢迎气泡由前端在小黑真正显示出来以后再说，说过了才记下“介绍过了”。
 /// 这样启动时正在全屏或按了老板键，也不会把这次欢迎白白记成已经说过。
 fn welcome_marker(app: &AppHandle) -> std::path::PathBuf {
@@ -259,5 +263,7 @@ mod tests {
     fn watch_input_serializes_with_watch_kind() {
         let value = serde_json::to_value(Input::Watch).unwrap();
         assert_eq!(value, serde_json::json!({ "kind": "watch" }));
+        let value = serde_json::to_value(Input::Reminder).unwrap();
+        assert_eq!(value, serde_json::json!({ "kind": "reminder" }));
     }
 }

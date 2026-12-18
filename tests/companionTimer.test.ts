@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AWAY_IDLE_SEC, CompanionTimer, type CompanionTimerEvent } from '../src/scene/companionTimer';
+import { AWAY_IDLE_SEC, CompanionTimer, type CompanionTimerEvent, formatReminderMinutes, normalizeReminderRequest, reminderListItems } from '../src/scene/companionTimer';
 
 describe('CompanionTimer', () => {
   it('transitions pomodoro focus -> break -> idle even while quiet mode is active', () => {
@@ -183,5 +183,29 @@ describe('CompanionTimer', () => {
     // 第二天晚上照常再说一次
     timer.step(1, { quiet: false, hidden: false, nowDate: new Date(2026, 11, 19, 23, 45) });
     expect(events).toHaveLength(2);
+  });
+});
+
+describe('custom reminders from the reminder sheet', () => {
+  it('accepts a short label and 1 minute to 12 hours, nothing else', () => {
+    expect(normalizeReminderRequest({ label: '  喝水  ', minutes: '10' })).toEqual({ label: '喝水', minutes: 10 });
+    expect(normalizeReminderRequest({ label: '', minutes: 25 })).toEqual({ label: '该休息一下啦', minutes: 25 });
+    expect(normalizeReminderRequest({ label: '站'.repeat(80), minutes: 5 })?.label).toHaveLength(40);
+    expect(normalizeReminderRequest({ label: 'x', minutes: 0 })).toBeNull();
+    expect(normalizeReminderRequest({ label: 'x', minutes: 721 })).toBeNull();
+    expect(normalizeReminderRequest({ label: 'x', minutes: 'abc' })).toBeNull();
+    expect(normalizeReminderRequest(null)).toBeNull();
+  });
+
+  it('lists reminders soonest first and says the time in plain words', () => {
+    let now = 0;
+    const timer = new CompanionTimer({ now: () => now, onEvent: () => {} });
+    timer.addReminder('开会', 30);
+    timer.addReminder('喝水', 5);
+    const items = reminderListItems(timer.listReminders());
+    expect(items.map((i) => [i.label, i.minutesLeft])).toEqual([['喝水', 5], ['开会', 30]]);
+    expect(formatReminderMinutes(45)).toBe('45 分钟');
+    expect(formatReminderMinutes(60)).toBe('1 小时');
+    expect(formatReminderMinutes(90)).toBe('1 小时 30 分钟');
   });
 });

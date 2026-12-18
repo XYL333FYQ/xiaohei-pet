@@ -242,6 +242,7 @@ fn main() {
             win_platform::cmd_double_click_ms,
             ui_windows::cmd_welcome_pending,
             ui_windows::cmd_welcome_shown,
+            tray::cmd_tray_pomodoro,
             animations::cmd_list_custom_animations,
             animations::cmd_read_custom_animation,
             animations::cmd_open_animations_dir,
