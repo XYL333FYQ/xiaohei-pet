@@ -71,7 +71,7 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
       subtitle="到点了小黑会在头顶说一声"
     >
       <form className="flex flex-col gap-3.5" onSubmit={submit}>
-        <label className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+        <label className="flex flex-col gap-1.5 text-[13px] font-medium">
           <span style={{ color: 'var(--text-secondary)' }}>提醒我做什么</span>
           <input
             data-field="reminder-label"
@@ -84,7 +84,7 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
           />
         </label>
 
-        <div className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+        <div className="flex flex-col gap-1.5 text-[13px] font-medium">
           <span style={{ color: 'var(--text-secondary)' }}>多久以后</span>
           <div className="flex flex-wrap items-center gap-1.5">
             {PRESETS.map((m) => (
@@ -113,7 +113,7 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
                 max={REMINDER_MAX_MINUTES}
                 value={minutes}
                 onChange={(e) => setMinutes(e.target.value)}
-                className="apple-input w-[72px] px-2 py-1 text-[12.5px]"
+                className="apple-input w-[72px] px-2 py-1 text-[13px]"
                 aria-label="分钟数"
                 aria-invalid={minutesError ? true : undefined}
                 aria-describedby={minutesError ? minutesErrorId : undefined}
@@ -137,7 +137,7 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
           type="submit"
           data-action="reminder-add"
           disabled={!request}
-          className="apple-btn-primary inline-flex items-center justify-center gap-1.5 rounded-[11px] px-3.5 py-2 text-[13px] font-medium"
+          className="apple-btn-primary inline-flex items-center justify-center gap-1.5 rounded-[12px] px-3.5 py-2 text-[13px] font-medium"
         >
           <BellRing className="h-3.5 w-3.5" />
           <span>提醒我</span>
@@ -150,14 +150,14 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
         )}
 
         <section className="flex flex-col gap-1.5">
-          <h3 className="text-[12.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <h3 className="text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>
             {items.length ? '等着提醒的' : '现在没有等着的提醒'}
           </h3>
           {items.map((item) => (
             <div
               key={item.id}
               data-reminder={item.id}
-              className="flex items-center gap-2 rounded-[10px] border px-3 py-2 text-[13px]"
+              className="flex items-center gap-2 rounded-[12px] border px-3 py-2 text-[13px]"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               <span className="min-w-0 flex-1 truncate">{item.label}</span>
@@ -176,7 +176,7 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
               </button>
             </div>
           ))}
-          <p className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+          <p className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
             退出小黑后，还没到点的提醒会清空。
           </p>
         </section>

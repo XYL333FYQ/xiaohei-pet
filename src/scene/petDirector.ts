@@ -175,7 +175,7 @@ export class PetDirector {
       'margin:0',
       'padding:9px 13px',
       'box-sizing:border-box',
-      'border-radius:14px',
+      'border-radius:16px',
       'color:var(--xh-bubble-text)',
       'background:var(--xh-bubble-bg)',
       'backdrop-filter:blur(12px)',
@@ -450,11 +450,11 @@ export class PetDirector {
         this.officeStatus = nextStatus;
         this.updateOfficeBadge();
         if (nextStatus === 'waiting') {
-          this.speakLocalNotice('办公区有需要你确认的操作哦~', 5.0, true);
+          this.speakLocalNotice('文件那边有一步要你确认，点我头上的小牌子。', 5.0, true);
         } else if (nextStatus === 'completed') {
-          this.speakLocalNotice('办公任务完成啦，点右上方徽章去查看吧！', 5.0, false);
+          this.speakLocalNotice('文件弄好了，点我头上的小牌子看看。', 5.0, false);
         } else if (nextStatus === 'failed') {
-          this.speakLocalNotice('办公过程遇到了一点状况，打开看看吧。', 5.0, true);
+          this.speakLocalNotice('文件那边出了点问题，点我头上的小牌子看看。', 5.0, true);
         }
       }).then(attach),
     ]);
@@ -529,10 +529,10 @@ export class PetDirector {
 
   private updateOfficeBadge(): void {
     const labels: Record<string, { text: string; color: string }> = {
-      working: { text: '小黑办公中…', color: '#10b981' },
-      waiting: { text: '办公待确认 · 点我', color: '#f59e0b' },
-      completed: { text: '办公完成 · 查看', color: '#0071e3' },
-      failed: { text: '办公出错 · 查看', color: '#ef4444' },
+      working: { text: '正在整理文件…', color: '#10b981' },
+      waiting: { text: '等你确认 · 点我', color: '#f59e0b' },
+      completed: { text: '整理好了 · 点我看', color: '#0071e3' },
+      failed: { text: '出了点问题 · 点我看', color: '#ef4444' },
     };
     const meta = labels[this.officeStatus];
     const urgent = this.officeStatus === 'waiting' || this.officeStatus === 'failed';

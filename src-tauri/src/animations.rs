@@ -265,7 +265,7 @@ fn validate_vrma_file(path: &Path, canonical_dir: &Path) -> Result<(PathBuf, u64
     }
     let file_len = meta.len();
     if !(GLB_HEADER_LEN..=MAX_VRMA_FILE_BYTES).contains(&file_len) {
-        return Err("动作文件大小超出限制（仅支持 12B~10MB）".into());
+        return Err("动作文件太大或太小了（要在 12 字节到 10 MB 之间）".into());
     }
     let canonical = fs::canonicalize(path).map_err(|_| "无法解析动作文件路径".to_string())?;
     if canonical.parent() != Some(canonical_dir) {

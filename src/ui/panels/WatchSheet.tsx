@@ -137,7 +137,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               background: 'var(--accent-soft)',
             }}
           >
-            <h3 className="flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--accent)' }}>
+            <h3 className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: 'var(--accent)' }}>
               <Eye className="h-3.5 w-3.5" />
               <span>最近的陪看回应</span>
             </h3>
@@ -151,7 +151,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
                   onContinueInChat(`关于你刚才陪我看的画面${target}：「${presence.comment}」\n我想继续聊聊：`);
                   onClose();
                 }}
-                className="apple-btn-secondary mt-2 inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium"
+                className="apple-btn-secondary mt-2 inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
               >
                 <MessageSquare className="h-3 w-3" />
                 <span>在对话中继续聊</span>
@@ -160,7 +160,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
           </section>
         )}
 
-        <div className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+        <div className="flex flex-col gap-1.5 text-[13px] font-medium">
           <span style={{ color: 'var(--text-secondary)' }}>陪看范围</span>
           <SegmentedControl
             ariaLabel="陪看范围"
@@ -183,7 +183,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
         </div>
 
         {scope !== 'foreground' && (
-          <div data-field="target-label" className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+          <div data-field="target-label" className="flex flex-col gap-1.5 text-[13px] font-medium">
             <span style={{ color: 'var(--text-secondary)' }}>选择目标</span>
             <AppleSelect
               ariaLabel="选择目标"
@@ -205,7 +205,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
         {watchState === 'off' && (
           <p
             data-field="watch-privacy"
-            className="rounded-[10px] px-3 py-2 text-[12px] leading-relaxed"
+            className="rounded-[12px] px-3 py-2 text-[12px] leading-relaxed"
             style={{ background: 'var(--bg-canvas)', color: 'var(--text-secondary)' }}
           >
             {WATCH_PRIVACY_NOTE}
@@ -215,7 +215,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
         {watchState === 'off' && !cloudReady && (
           <div
             data-field="watch-needs-key"
-            className="flex items-center gap-2 rounded-[10px] px-3 py-2 text-[12.5px]"
+            className="flex items-center gap-2 rounded-[12px] px-3 py-2 text-[13px]"
             style={{ background: 'var(--warning-soft)', color: 'var(--text-primary)' }}
           >
             <span className="min-w-0 flex-1">陪看要用云端模型看画面，先连接 DeepSeek 才能开始。</span>
@@ -239,7 +239,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               data-watch="start"
               disabled={busyAction !== null || !cloudReady}
               onClick={() => void handleWatch('start')}
-              className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[11px] px-3.5 py-2 text-[13px] font-medium"
+              className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] px-3.5 py-2 text-[13px] font-medium"
             >
               <Play className="h-3.5 w-3.5" />
               <span>开始陪看</span>
@@ -251,7 +251,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               data-watch="pause"
               disabled={busyAction !== null}
               onClick={() => void handleWatch('pause')}
-              className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[11px] px-3.5 py-2 text-[13px] font-medium"
+              className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] px-3.5 py-2 text-[13px] font-medium"
             >
               <Pause className="h-3.5 w-3.5" />
               <span>暂停</span>
@@ -263,7 +263,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               data-watch="resume"
               disabled={busyAction !== null}
               onClick={() => void handleWatch('resume')}
-              className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[11px] px-3.5 py-2 text-[13px] font-medium"
+              className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] px-3.5 py-2 text-[13px] font-medium"
             >
               <Play className="h-3.5 w-3.5" />
               <span>恢复</span>
@@ -275,7 +275,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               data-watch="stop"
               disabled={busyAction !== null}
               onClick={() => void handleWatch('stop')}
-              className="inline-flex items-center justify-center gap-1.5 rounded-[11px] px-3.5 py-2 text-[13px] font-medium transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 rounded-[12px] px-3.5 py-2 text-[13px] font-medium transition-colors"
               style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
             >
               <Square className="h-3.5 w-3.5" />

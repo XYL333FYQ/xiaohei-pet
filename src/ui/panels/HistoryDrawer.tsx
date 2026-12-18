@@ -86,14 +86,14 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
       variant="drawer"
       panelName="history"
       title="对话历史"
-      subtitle={`共 ${conversations.length} 段记录`}
+      subtitle={`共 ${conversations.length} 条聊天记录`}
     >
       <div className="flex flex-col gap-3">
         <button
           type="button"
           data-ui="new"
           onClick={onNew}
-          className="apple-btn-primary inline-flex w-full items-center justify-center gap-2 rounded-[11px] px-3.5 py-2.5 text-[13px] font-medium"
+          className="apple-btn-primary inline-flex w-full items-center justify-center gap-2 rounded-[12px] px-3.5 py-2.5 text-[13px] font-medium"
         >
           <MessageSquarePlus className="h-4 w-4" />
           <span>新对话</span>
@@ -112,14 +112,14 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
               placeholder="搜索历史消息或标题…"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
-              className="apple-input w-full py-1.5 pl-8 pr-7 text-[12.5px]"
+              className="apple-input w-full py-1.5 pl-8 pr-7 text-[13px]"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="清空搜索"
                 onClick={() => handleSearchChange('')}
-                className="absolute right-2 rounded p-0.5 opacity-70 hover:opacity-100"
+                className="absolute right-2 rounded-[8px] p-0.5 opacity-70 hover:opacity-100"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -135,7 +135,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
 
         <nav data-ui="conversations" aria-label="对话历史" className="flex flex-col gap-1">
           {conversations.length === 0 ? (
-            <p className="py-6 text-center text-[12.5px]" style={{ color: 'var(--text-tertiary)' }}>
+            <p className="py-6 text-center text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
               {searchQuery ? '没有匹配的对话记录' : '暂无历史对话'}
             </p>
           ) : (
@@ -146,7 +146,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
               return (
                 <div
                   key={c.id}
-                  className="group flex items-center gap-1 rounded-[10px] pr-1 transition-colors"
+                  className="group flex items-center gap-1 rounded-[12px] pr-1 transition-colors"
                   style={{
                     background: current ? 'var(--accent-soft)' : 'transparent',
                   }}
@@ -165,13 +165,13 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                         maxLength={64}
                         aria-label="新对话标题"
                         onChange={(e) => setEditTitle(e.target.value)}
-                        className="apple-input min-w-0 flex-1 px-2 py-1 text-[12.5px]"
+                        className="apple-input min-w-0 flex-1 px-2 py-1 text-[13px]"
                       />
                       <button
                         type="submit"
                         disabled={busyId === c.id}
                         aria-label="保存标题"
-                        className="apple-btn-primary inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
+                        className="apple-btn-primary inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
                       >
                         <Check className="h-3.5 w-3.5" />
                       </button>
@@ -179,7 +179,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                         type="button"
                         aria-label="取消重命名"
                         onClick={() => setEditingId(null)}
-                        className="apple-btn-secondary inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
+                        className="apple-btn-secondary inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -190,7 +190,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                         type="button"
                         aria-current={current ? 'true' : undefined}
                         onClick={() => onSelect(c.id)}
-                        className="flex min-w-0 flex-1 items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition-colors"
+                        className="flex min-w-0 flex-1 items-center justify-between rounded-[12px] px-3 py-2 text-left text-[13px] transition-colors"
                         style={{
                           color: current ? 'var(--accent)' : 'var(--text-primary)',
                           fontWeight: current ? 600 : 400,
@@ -206,7 +206,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                               data-action={`confirm-delete-conv-${c.id}`}
                               disabled={busyId === c.id}
                               onClick={() => void commitDelete(c.id)}
-                              className="rounded-[7px] px-2 py-1 text-[11px] font-medium"
+                              className="rounded-[8px] px-2 py-1 text-[11px] font-medium"
                               style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
                             >
                               确认删除
@@ -224,7 +224,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                                     setEditingId(c.id);
                                     setEditTitle(c.title || '');
                                   }}
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] hover:bg-[var(--bg-subtle)]"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] hover:bg-[var(--bg-subtle)]"
                                   style={{ color: 'var(--text-secondary)' }}
                                 >
                                   <Pencil className="h-3 w-3" />
@@ -240,7 +240,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                                     setEditingId(null);
                                     setConfirmDeleteId(c.id);
                                   }}
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] hover:bg-[var(--danger-soft)]"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] hover:bg-[var(--danger-soft)]"
                                   style={{ color: 'var(--text-secondary)' }}
                                 >
                                   <Trash2 className="h-3 w-3" />

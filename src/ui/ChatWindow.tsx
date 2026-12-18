@@ -258,14 +258,14 @@ const ThinkingCard: React.FC<{ text: string; streaming?: boolean }> = ({ text, s
 
   return (
     <div
-      className="xchat-thinking mb-2 overflow-hidden rounded-[10px] border transition-colors"
+      className="xchat-thinking mb-2 overflow-hidden rounded-[12px] border transition-colors"
       style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
     >
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11.5px] font-medium"
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px] font-medium"
         style={{ color: 'var(--text-secondary)' }}
       >
         {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
@@ -976,7 +976,7 @@ const ChatWindowApp: React.FC<{
             onClick={() => showPanel('history')}
             aria-label="打开对话历史"
             title="对话历史"
-            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-medium"
+            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[12px] px-2.5 text-[13px] font-medium"
           >
             <History className="h-3.5 w-3.5" />
             <span>历史</span>
@@ -1035,7 +1035,7 @@ const ChatWindowApp: React.FC<{
             onClick={() => showPanel('reminder')}
             aria-label="定个提醒"
             title="定个提醒"
-            className="apple-btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-[10px]"
+            className="apple-btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-[12px]"
           >
             <BellRing className="h-3.5 w-3.5" />
           </button>
@@ -1046,7 +1046,7 @@ const ChatWindowApp: React.FC<{
             onClick={() => showPanel('settings', 'general')}
             aria-label="打开设置"
             title="设置"
-            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-medium"
+            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[12px] px-2.5 text-[13px] font-medium"
           >
             <Settings className="h-3.5 w-3.5" />
             <span>设置</span>
@@ -1073,7 +1073,7 @@ const ChatWindowApp: React.FC<{
                 <Sparkles className="h-5 w-5" />
               </div>
               <h2 className="text-[16px] font-semibold tracking-[-0.01em]">今天想聊些什么？</h2>
-              <p className="max-w-[300px] text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              <p className="max-w-[300px] text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 可以直接聊天、让我跳一段舞，或者把桌面截图丢给我看。
               </p>
               {!cloud.chat_configured && ready && (
@@ -1107,10 +1107,10 @@ const ChatWindowApp: React.FC<{
                     <button
                       type="button"
                       data-action={`copy-msg-${msg.id}`}
-                      aria-label="复制消息"
-                      title="复制内容"
+                      aria-label="复制这条消息"
+                      title="复制这条消息"
                       onClick={() => handleCopyMessage(msg.id, msg.text)}
-                      className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10.5px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100"
+                      className="inline-flex h-5 items-center gap-0.5 rounded-[8px] px-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       {copiedMsgId === msg.id ? (
@@ -1125,7 +1125,7 @@ const ChatWindowApp: React.FC<{
                   )}
                 </div>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: isUser ? 'var(--user-bubble)' : 'var(--assistant-bubble)',
                     color: isUser ? 'var(--user-bubble-text)' : 'var(--text-primary)',
@@ -1135,7 +1135,7 @@ const ChatWindowApp: React.FC<{
                 >
                   {!isUser && msg.reasoning && <ThinkingCard text={msg.reasoning} />}
                   {isUser ? (
-                    <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">
+                    <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
                       {msg.text || '截图'}
                     </p>
                   ) : (
@@ -1163,11 +1163,11 @@ const ChatWindowApp: React.FC<{
                         onClick={() => openOfficeSuggestion(msg.office_suggestion!)}
                         className="apple-btn-primary rounded-full px-2.5 py-1 text-[11px] font-medium"
                       >
-                        交给小黑办公
+                        交给小黑处理
                       </button>
                     </div>
                     {msg.office_suggestion.reason && (
-                      <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                      <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
                         {msg.office_suggestion.reason}
                       </p>
                     )}
@@ -1184,14 +1184,14 @@ const ChatWindowApp: React.FC<{
                   你
                 </small>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
                     boxShadow: 'var(--shadow-sm)',
                   }}
                 >
-                  <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">
+                  <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
                     {activeTurn.userText}
                   </p>
                 </div>
@@ -1202,7 +1202,7 @@ const ChatWindowApp: React.FC<{
                   小黑
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[15px] border px-3.5 py-2.5"
+                  className="max-w-[88%] rounded-[16px] border px-3.5 py-2.5"
                   style={{
                     background: 'var(--assistant-bubble)',
                     borderColor: 'var(--border-subtle)',
@@ -1231,14 +1231,14 @@ const ChatWindowApp: React.FC<{
                   你 · 已停止
                 </small>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5 opacity-85"
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
                     boxShadow: 'var(--shadow-sm)',
                   }}
                 >
-                  <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">{stoppedTurn.userText}</p>
+                  <p className="whitespace-pre-wrap text-[14px] leading-relaxed">{stoppedTurn.userText}</p>
                 </div>
               </article>
               <article data-role="assistant" className="xchat-message flex flex-col items-start">
@@ -1246,7 +1246,7 @@ const ChatWindowApp: React.FC<{
                   小黑 · 未完成，不会保存到历史
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[15px] border px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] rounded-[16px] border px-3.5 py-2.5 opacity-85"
                   style={{
                     background: 'var(--assistant-bubble)',
                     borderColor: 'var(--border-subtle)',
@@ -1267,14 +1267,14 @@ const ChatWindowApp: React.FC<{
                   你 · 未发送成功
                 </small>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5 opacity-85"
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
                     boxShadow: 'var(--shadow-sm)',
                   }}
                 >
-                  <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">
+                  <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
                     {turnError.userText}
                   </p>
                 </div>
@@ -1286,7 +1286,7 @@ const ChatWindowApp: React.FC<{
                 className="xchat-message flex flex-col items-start"
               >
                 <div
-                  className="max-w-[92%] min-w-0 rounded-[14px] border px-3.5 py-2.5"
+                  className="max-w-[92%] min-w-0 rounded-[16px] border px-3.5 py-2.5"
                   style={{
                     background: 'var(--danger-soft)',
                     borderColor: 'var(--danger)',
@@ -1300,10 +1300,10 @@ const ChatWindowApp: React.FC<{
                         <div className="flex items-start gap-2">
                           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--danger)' }} />
                           <div className="min-w-0 flex-1">
-                            <div className="text-[12.5px] font-semibold" style={{ color: 'var(--danger)' }}>
+                            <div className="text-[13px] font-semibold" style={{ color: 'var(--danger)' }}>
                               {diagnosis.title}
                             </div>
-                            <p className="mt-0.5 break-words text-[12.5px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                            <p className="mt-0.5 break-words text-[13px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
                               {diagnosis.hint}
                             </p>
                             {turnError.message.trim() && (
@@ -1329,7 +1329,7 @@ const ChatWindowApp: React.FC<{
                                 attachedAt: failed.attachedAt,
                               });
                             }}
-                            className="apple-btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                            className="apple-btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium"
                           >
                             <RotateCw className="h-3 w-3" />
                             <span>重新发送</span>
@@ -1350,7 +1350,7 @@ const ChatWindowApp: React.FC<{
                               setTurnError(null);
                               window.requestAnimationFrame(() => inputRef.current?.focus());
                             }}
-                            className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                            className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium"
                           >
                             <Pencil className="h-3 w-3" />
                             <span>放回输入栏修改</span>
@@ -1360,7 +1360,7 @@ const ChatWindowApp: React.FC<{
                               type="button"
                               data-ui="error-open-cloud"
                               onClick={() => showPanel('settings', 'cloud')}
-                              className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                              className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium"
                             >
                               <Settings className="h-3 w-3" />
                               <span>打开「设置 → 模型」</span>
@@ -1388,7 +1388,7 @@ const ChatWindowApp: React.FC<{
           {remembered.length > 0 && (
             <div
               data-ui="notice"
-              className="mb-2 flex items-center justify-between gap-2 rounded-[11px] border px-3 py-1.5 text-[12px]"
+              className="mb-2 flex items-center justify-between gap-2 rounded-[12px] border px-3 py-1.5 text-[12px]"
               style={{
                 borderColor: 'var(--border-subtle)',
                 background: 'var(--accent-soft)',
@@ -1403,7 +1403,7 @@ const ChatWindowApp: React.FC<{
                 data-ui="undo"
                 disabled={undoBusy}
                 onClick={() => void handleUndoMemories()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11.5px] font-medium"
+                className="inline-flex shrink-0 items-center gap-1 rounded-[8px] px-2 py-0.5 text-[12px] font-medium"
                 style={{ color: 'var(--accent)' }}
               >
                 <Undo2 className="h-3 w-3" />
@@ -1415,7 +1415,7 @@ const ChatWindowApp: React.FC<{
           {!cloud.chat_configured && ready && messages.length > 0 && (
             <div
               data-ui="connect-notice"
-              className="mb-2 flex items-center justify-between gap-2 rounded-[11px] border px-3 py-1.5 text-[12px]"
+              className="mb-2 flex items-center justify-between gap-2 rounded-[12px] border px-3 py-1.5 text-[12px]"
               style={{
                 borderColor: 'var(--border-subtle)',
                 background: 'var(--accent-soft)',
@@ -1427,7 +1427,7 @@ const ChatWindowApp: React.FC<{
                 type="button"
                 data-action="connect-cloud"
                 onClick={() => showPanel('settings', 'cloud')}
-                className="shrink-0 rounded-[7px] px-2 py-0.5 text-[11.5px] font-medium"
+                className="shrink-0 rounded-[8px] px-2 py-0.5 text-[12px] font-medium"
                 style={{ color: 'var(--accent)' }}
               >
                 去连接
@@ -1446,7 +1446,7 @@ const ChatWindowApp: React.FC<{
             {attachment && (
               <div
                 data-ui="attachment"
-                className="mb-2 flex items-center justify-between gap-2.5 rounded-[11px] border p-2"
+                className="mb-2 flex items-center justify-between gap-2.5 rounded-[12px] border p-2"
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
@@ -1536,7 +1536,7 @@ const ChatWindowApp: React.FC<{
                   void submit();
                 }
               }}
-              className="apple-scroll w-full resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-relaxed focus:outline-none"
+              className="apple-scroll w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed focus:outline-none"
             />
             <input
               ref={fileInputRef}
@@ -1597,7 +1597,7 @@ const ChatWindowApp: React.FC<{
                           setToolsOpen(false);
                           void invoke<string>('cmd_read_clipboard').then(pasteText).catch(say);
                         }}
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--bg-subtle)]"
                       >
                         <ClipboardPaste className="h-3.5 w-3.5" />
                         <span>剪贴板</span>
@@ -1609,7 +1609,7 @@ const ChatWindowApp: React.FC<{
                           setToolsOpen(false);
                           fileInputRef.current?.click();
                         }}
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--bg-subtle)]"
                       >
                         <Image className="h-3.5 w-3.5" />
                         <span>选择本地图片</span>
@@ -1630,7 +1630,7 @@ const ChatWindowApp: React.FC<{
                             })
                             .catch(say);
                         }}
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--bg-subtle)]"
                       >
                         <Camera className="h-3.5 w-3.5" />
                         <span>截取活动窗口</span>
@@ -1644,7 +1644,7 @@ const ChatWindowApp: React.FC<{
                           setToolsOpen(false);
                           void Promise.resolve().then(options.selectRegion).catch(say);
                         }}
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-45"
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-45"
                       >
                         <Crop className="h-3.5 w-3.5" />
                         <span>框选截图</span>
@@ -1691,7 +1691,7 @@ const ChatWindowApp: React.FC<{
                       say('已停止，你可以编辑消息后重试。');
                       setCanRetry(true);
                     }}
-                    className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium"
+                    className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[13px] font-medium"
                     style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
                   >
                     <Square className="h-3 w-3" />
@@ -1702,7 +1702,7 @@ const ChatWindowApp: React.FC<{
                     type="submit"
                     disabled={sendDisabled}
                     title={!cloud.chat_configured && ready ? '先连接 DeepSeek 才能发送' : undefined}
-                    className="apple-btn-primary xchat-send inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[12.5px] font-medium"
+                    className="apple-btn-primary xchat-send inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[13px] font-medium"
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
                     <span>发送</span>
@@ -1715,7 +1715,7 @@ const ChatWindowApp: React.FC<{
           <p
             data-ui="status"
             role="status"
-            className="mt-1.5 min-h-[16px] truncate px-1 text-[11.5px]"
+            className="mt-1.5 min-h-[16px] truncate px-1 text-[12px]"
             style={{ color: !statusMsg && draftTooLong ? 'var(--danger)' : 'var(--text-tertiary)' }}
           >
             {statusMsg || draftTooLong}

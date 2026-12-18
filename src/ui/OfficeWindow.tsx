@@ -31,15 +31,15 @@ export const OFFICE_QUICK_TEMPLATES = [
     prompt: '请先列出当前工作目录的文件结构，并给出合理的分类整理方案；在我确认后再执行移动或重命名。',
   },
   {
-    label: '总结目录文档要点',
+    label: '总结文档要点',
     prompt: '请扫描当前目录里的主要文档和笔记文件，提炼核心要点并整理成一份清晰摘要。',
   },
   {
-    label: '起草文档草稿',
+    label: '起草一篇文档',
     prompt: '请帮我在当前目录起草一份结构清晰的 Markdown 文档，主题是：',
   },
   {
-    label: '排查目录大文件',
+    label: '找出大文件',
     prompt: '请统计当前目录内体积最大的前 15 个文件或子目录，并标注可能可以清理的临时文件或缓存。',
   },
 ] as const;
@@ -167,7 +167,7 @@ const CollapsibleToolOutput: React.FC<{ msg: OfficeMessage }> = ({ msg }) => {
   const lines = raw.split(/\r?\n/);
   const preview =
     lines.find((line) => line.trim() && line.trim() !== '<file>' && !/^\s*\d+\|---$/.test(line))?.trim() ||
-    (msg.tools.length ? msg.tools.join(' · ') : '过程执行记录');
+    (msg.tools.length ? msg.tools.join(' · ') : '处理过程');
   const titleLabel =
     msg.role === 'tool'
       ? `工具输出${msg.tools.length ? ` · ${msg.tools.join(', ')}` : ''}`
@@ -196,7 +196,7 @@ const CollapsibleToolOutput: React.FC<{ msg: OfficeMessage }> = ({ msg }) => {
         )}
         <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
         <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium">
+          <div className="flex items-center justify-between gap-2 text-[12px] font-medium">
             <span className="truncate">{titleLabel}</span>
             <span className="shrink-0 tabular-nums text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
               {expanded ? '收起' : `展开（${lines.length} 行）`}
@@ -216,7 +216,7 @@ const CollapsibleToolOutput: React.FC<{ msg: OfficeMessage }> = ({ msg }) => {
         >
           {raw ? (
             msg.role === 'tool' ? (
-              <pre className="m-0 max-w-full overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11.5px] leading-relaxed">
+              <pre className="m-0 max-w-full overflow-x-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed">
                 {raw}
               </pre>
             ) : (
@@ -268,7 +268,7 @@ const ApprovalCard: React.FC<{
 
   return (
     <article
-      className="xoffice-review-card apple-animate-sheet flex min-w-0 max-w-full flex-col gap-2.5 overflow-hidden rounded-[14px] border p-3.5"
+      className="xoffice-review-card apple-animate-sheet flex min-w-0 max-w-full flex-col gap-2.5 overflow-hidden rounded-[16px] border p-3.5"
       style={{
         background: 'var(--bg-surface)',
         borderColor: hasDanger ? 'var(--danger)' : 'var(--warning)',
@@ -277,7 +277,7 @@ const ApprovalCard: React.FC<{
     >
       <div className="flex min-w-0 items-start gap-2.5">
         <div
-          className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]"
+          className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
           style={{
             background: hasDanger ? 'var(--danger-soft)' : 'var(--warning-soft)',
             color: hasDanger ? 'var(--danger)' : 'var(--warning)',
@@ -297,7 +297,7 @@ const ApprovalCard: React.FC<{
 
       {details && (
         <pre
-          className="apple-scroll max-w-full overflow-x-auto whitespace-pre-wrap break-all rounded-[10px] border px-3 py-2 text-[12px] font-mono leading-relaxed"
+          className="apple-scroll max-w-full overflow-x-auto whitespace-pre-wrap break-all rounded-[12px] border px-3 py-2 text-[12px] font-mono leading-relaxed"
           style={{
             background: 'var(--bg-canvas)',
             borderColor: 'var(--border-subtle)',
@@ -310,7 +310,7 @@ const ApprovalCard: React.FC<{
       )}
 
       {request.params != null && (
-        <div className="min-w-0 max-w-full overflow-hidden rounded-[10px] border" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="min-w-0 max-w-full overflow-hidden rounded-[12px] border" style={{ borderColor: 'var(--border-subtle)' }}>
           <button
             type="button"
             onClick={() => setShowParams((v) => !v)}
@@ -318,11 +318,11 @@ const ApprovalCard: React.FC<{
             style={{ color: 'var(--text-secondary)' }}
           >
             {showParams ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            <span>查看调用参数</span>
+            <span>查看详细内容</span>
           </button>
           {showParams && (
             <pre
-              className="apple-scroll max-h-40 max-w-full overflow-auto whitespace-pre-wrap break-all border-t px-3 py-2 text-[11.5px] font-mono"
+              className="apple-scroll max-h-40 max-w-full overflow-auto whitespace-pre-wrap break-all border-t px-3 py-2 text-[12px] font-mono"
               style={{
                 borderColor: 'var(--border-subtle)',
                 background: 'var(--code-bg)',
@@ -340,7 +340,7 @@ const ApprovalCard: React.FC<{
           type="button"
           disabled={disabled}
           onClick={() => onApprove(request.id, 'allow')}
-          className="apple-btn-primary inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium"
+          className="apple-btn-primary inline-flex items-center gap-1.5 rounded-[12px] px-3 py-1.5 text-[13px] font-medium"
         >
           <Check className="h-3.5 w-3.5" />
           <span>允许</span>
@@ -348,17 +348,17 @@ const ApprovalCard: React.FC<{
         <button
           type="button"
           disabled={disabled || isDangerous}
-          title={isDangerous ? '危险操作仅支持单次确认，不允许本会话自动放行' : undefined}
+          title={isDangerous ? '这一步有风险，每次都要你单独确认' : undefined}
           onClick={() => onApprove(request.id, 'allow_session')}
-          className="apple-btn-secondary rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-40"
+          className="apple-btn-secondary rounded-[12px] px-3 py-1.5 text-[13px] font-medium disabled:opacity-40"
         >
-          本会话允许
+          这次对话里都允许
         </button>
         <button
           type="button"
           disabled={disabled}
           onClick={() => onApprove(request.id, 'deny')}
-          className="ml-auto rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-45"
+          className="ml-auto rounded-[12px] px-3 py-1.5 text-[13px] font-medium disabled:opacity-45"
           style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
         >
           拒绝
@@ -416,7 +416,7 @@ const QuestionCard: React.FC<{
   return (
     <form
       onSubmit={handleSubmit}
-      className="xoffice-review-card apple-animate-sheet flex min-w-0 max-w-full flex-col gap-3 overflow-hidden rounded-[14px] border p-3.5"
+      className="xoffice-review-card apple-animate-sheet flex min-w-0 max-w-full flex-col gap-3 overflow-hidden rounded-[16px] border p-3.5"
       style={{
         background: 'var(--bg-surface)',
         borderColor: 'var(--accent)',
@@ -425,13 +425,13 @@ const QuestionCard: React.FC<{
     >
       <div className="flex min-w-0 items-start gap-2.5">
         <div
-          className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]"
+          className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
           style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
         >
           <HelpCircle className="h-4 w-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <strong className="block break-words [overflow-wrap:anywhere] text-[13.5px] font-semibold">
+          <strong className="block break-words [overflow-wrap:anywhere] text-[14px] font-semibold">
             {question.confirm_title || '小黑需要你补充信息'}
           </strong>
           {question.confirm_description && (
@@ -457,12 +457,12 @@ const QuestionCard: React.FC<{
         return (
           <fieldset
             key={item.id}
-            className="flex flex-col gap-2 rounded-[11px] border p-3"
+            className="flex flex-col gap-2 rounded-[12px] border p-3"
             style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
           >
-            <legend className="px-1 text-[12.5px] font-medium">{item.question}</legend>
+            <legend className="px-1 text-[13px] font-medium">{item.question}</legend>
             {item.description && (
-              <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+              <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
                 {item.description}
               </p>
             )}
@@ -474,7 +474,7 @@ const QuestionCard: React.FC<{
                   return (
                     <label
                       key={choice.id}
-                      className="flex cursor-pointer items-center gap-2 rounded-[8px] border px-2.5 py-1.5 text-[12.5px]"
+                      className="flex cursor-pointer items-center gap-2 rounded-[8px] border px-2.5 py-1.5 text-[13px]"
                       style={{
                         borderColor: checked ? 'var(--accent)' : 'var(--border-subtle)',
                         background: checked ? 'var(--accent-soft)' : 'var(--bg-surface)',
@@ -513,14 +513,14 @@ const QuestionCard: React.FC<{
           type="button"
           disabled={disabled}
           onClick={() => onSubmit(question.id, null)}
-          className="apple-btn-secondary rounded-[10px] px-3 py-1.5 text-[12.5px] font-medium"
+          className="apple-btn-secondary rounded-[12px] px-3 py-1.5 text-[13px] font-medium"
         >
           取消问题
         </button>
         <button
           type="submit"
           disabled={disabled}
-          className="apple-btn-primary rounded-[10px] px-3.5 py-1.5 text-[12.5px] font-medium"
+          className="apple-btn-primary rounded-[12px] px-3.5 py-1.5 text-[13px] font-medium"
         >
           提交回答
         </button>
@@ -725,12 +725,12 @@ const OfficeWindowApp: React.FC<{
     reviewCount > 0
       ? '等待确认'
       : view.busy
-        ? '小黑办公中'
+        ? '小黑正在处理'
         : pending
           ? '正在处理'
           : view.connected
-            ? '小黑办公已就绪'
-            : '离线工具可用';
+            ? '可以开始了'
+            : '离线小工具可用';
   const statusTone =
     reviewCount > 0
       ? 'warning'
@@ -783,15 +783,15 @@ const OfficeWindowApp: React.FC<{
       >
         <div className="flex items-center gap-2.5">
           <div
-            className="flex h-7 w-7 items-center justify-center rounded-[9px]"
+            className="flex h-7 w-7 items-center justify-center rounded-[8px]"
             style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
           >
             <Briefcase className="h-4 w-4" />
           </div>
-          <h1 className="text-[14.5px] font-semibold tracking-[-0.01em]">小黑办公</h1>
+          <h1 className="text-[14px] font-semibold tracking-[-0.01em]">小黑办公</h1>
           <span
             role="status"
-            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium"
+            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] font-medium"
             style={{
               borderColor: 'var(--border-subtle)',
               background: 'var(--bg-surface)',
@@ -828,18 +828,18 @@ const OfficeWindowApp: React.FC<{
         >
           {/* 工作目录 */}
           <section
-            className="shrink-0 rounded-[13px] border p-3"
+            className="shrink-0 rounded-[12px] border p-3"
             style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
           >
-            <h2 className="text-[11.5px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>
-              工作目录
+            <h2 className="text-[12px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>
+              文件夹
             </h2>
             <div
               title={view.path || ''}
               className="xoffice-path mt-1.5 truncate rounded-[8px] px-2.5 py-1.5 text-[12px] font-mono"
               style={{ background: 'var(--bg-canvas)', color: view.path ? 'var(--text-primary)' : 'var(--text-tertiary)' }}
             >
-              {view.path || '未选择目录'}
+              {view.path || '还没选文件夹'}
             </div>
             <div className="xoffice-actions mt-2.5 flex gap-2">
               <button
@@ -851,10 +851,10 @@ const OfficeWindowApp: React.FC<{
                     if (folder) await connectPath(folder);
                   });
                 }}
-                className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[12px] font-medium"
+                className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
-                <span>选择目录</span>
+                <span>选文件夹</span>
               </button>
               {!view.connected && view.path && (
                 <button
@@ -863,7 +863,7 @@ const OfficeWindowApp: React.FC<{
                   onClick={() => {
                     if (view.path) void runOperation(() => connectPath(view.path!));
                   }}
-                  className="apple-btn-primary inline-flex items-center gap-1 rounded-[9px] px-2.5 py-1.5 text-[12px] font-medium"
+                  className="apple-btn-primary inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>重连</span>
@@ -874,14 +874,14 @@ const OfficeWindowApp: React.FC<{
 
           {/* 信任档位 */}
           <section
-            className="shrink-0 rounded-[13px] border p-3"
+            className="shrink-0 rounded-[12px] border p-3"
             style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
           >
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-[12px] font-semibold">信任档位</span>
+              <span className="text-[12px] font-semibold">小黑动手前要不要问你</span>
             </div>
             <SegmentedControl
-              ariaLabel="信任档位"
+              ariaLabel="小黑动手前要不要问你"
               dataPrefix="trust"
               disabled={blocked || !view.connected}
               value={view.trust}
@@ -896,7 +896,7 @@ const OfficeWindowApp: React.FC<{
                 { value: 'full', label: '不用问我' },
               ]}
             />
-            <p className="mt-2 text-[11.5px] leading-snug" style={{ color: view.trust === 'full' ? 'var(--danger)' : 'var(--text-secondary)' }}>
+            <p className="mt-2 text-[12px] leading-snug" style={{ color: view.trust === 'full' ? 'var(--danger)' : 'var(--text-secondary)' }}>
               {TRUST_DESCRIPTIONS[view.trust]}
             </p>
             {view.trust === 'full' && (
@@ -917,15 +917,15 @@ const OfficeWindowApp: React.FC<{
           {view.workspaceConfigWarning && (
             <div
               data-ui="workspace-config-warning"
-              className="shrink-0 rounded-[11px] border px-3 py-2 text-[11.5px] leading-snug"
+              className="shrink-0 rounded-[12px] border px-3 py-2 text-[12px] leading-snug"
               style={{
                 borderColor: 'var(--warning)',
                 background: 'var(--warning-soft)',
                 color: 'var(--text-primary)',
               }}
             >
-              ⚠️ 检测到当前目录包含 <code className="font-mono">.crush.json</code> /{' '}
-              <code className="font-mono">crush.json</code>，请确认目录来源可信后再授权工具或命令运行。
+              ⚠️ 这个文件夹里有 <code className="font-mono">.crush.json</code> /{' '}
+              <code className="font-mono">crush.json</code>（它能改变小黑在这里的做法），确认是你信得过的文件夹，再允许她动手。
             </div>
           )}
 
@@ -934,8 +934,8 @@ const OfficeWindowApp: React.FC<{
           {/* 聊天转交开关 */}
           <div className="shrink-0">
             <AppleSwitch
-              label="允许聊天任务转交"
-              description="小黑可将聊天里交代的任务交到此目录"
+              label="聊天里交代的事也交到这里"
+              description="在聊天里让小黑整理文件时，她会在这个文件夹里做"
               checked={view.ambientAllowed}
               disabled={pending || !view.connected}
               dataField="office-ambient"
@@ -949,11 +949,11 @@ const OfficeWindowApp: React.FC<{
 
           {/* 会话列表 */}
           <section
-            className="shrink-0 rounded-[13px] border p-3"
+            className="shrink-0 rounded-[12px] border p-3"
             style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
           >
             <div className="xoffice-session-heading mb-2 flex items-center justify-between">
-              <h2 className="text-[12px] font-semibold">会话</h2>
+              <h2 className="text-[12px] font-semibold">对话</h2>
               <button
                 type="button"
                 disabled={blocked || !view.connected}
@@ -962,13 +962,13 @@ const OfficeWindowApp: React.FC<{
                     applyView(await invoke<OfficeView>('office_create_session'));
                   });
                 }}
-                className="apple-btn-secondary inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[11.5px] font-medium"
+                className="apple-btn-secondary inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[12px] font-medium"
               >
                 <MessageSquarePlus className="h-3 w-3" />
-                <span>新会话</span>
+                <span>新对话</span>
               </button>
             </div>
-            <nav aria-label="办公会话" className="flex max-h-40 flex-col gap-1 overflow-y-auto apple-scroll">
+            <nav aria-label="整理文件的对话" className="flex max-h-40 flex-col gap-1 overflow-y-auto apple-scroll">
               {view.sessions.length === 0 ? (
                 <p className="py-2 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
                   暂无会话
@@ -987,14 +987,14 @@ const OfficeWindowApp: React.FC<{
                           applyView(await invoke<OfficeView>('office_view_session', { id: s.id }));
                         });
                       }}
-                      className="w-full truncate rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors disabled:opacity-50"
+                      className="w-full truncate rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors disabled:opacity-50"
                       style={{
                         background: active ? 'var(--accent-soft)' : 'transparent',
                         color: active ? 'var(--accent)' : 'var(--text-primary)',
                         fontWeight: active ? 600 : 400,
                       }}
                     >
-                      {s.title || '未命名会话'}
+                      {s.title || '未命名对话'}
                     </button>
                   );
                 })
@@ -1004,13 +1004,13 @@ const OfficeWindowApp: React.FC<{
 
           {/* 办公模型配置 */}
           <section
-            className="xoffice-model shrink-0 overflow-hidden rounded-[13px] border"
+            className="xoffice-model shrink-0 overflow-hidden rounded-[12px] border"
             style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
           >
             <button
               type="button"
               onClick={() => setModelOpen((v) => !v)}
-              className="flex w-full items-center justify-between px-3 py-2.5 text-[12.5px] font-semibold"
+              className="flex w-full items-center justify-between px-3 py-2.5 text-[13px] font-semibold"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Cpu className="h-3.5 w-3.5" style={{ color: 'var(--text-secondary)' }} />
@@ -1030,18 +1030,18 @@ const OfficeWindowApp: React.FC<{
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <SegmentedControl
-                  ariaLabel="模型配置来源"
+                  ariaLabel="用哪套模型设置"
                   value={sourceShared ? 'shared' : 'separate'}
                   onChange={(v) => setSourceShared(v === 'shared')}
                   options={[
                     { value: 'shared', label: '沿用聊天' },
-                    { value: 'separate', label: '单独配置' },
+                    { value: 'separate', label: '单独设置' },
                   ]}
                 />
 
                 {!sourceShared && (
                   <div className="flex flex-col gap-2">
-                    <label className="flex flex-col gap-1 text-[11.5px] font-medium">
+                    <label className="flex flex-col gap-1 text-[12px] font-medium">
                       <span style={{ color: 'var(--text-secondary)' }}>接口地址</span>
                       <input
                         type="url"
@@ -1051,7 +1051,7 @@ const OfficeWindowApp: React.FC<{
                         className="apple-input px-2.5 py-1.5 text-[12px] font-mono"
                       />
                     </label>
-                    <label className="flex flex-col gap-1 text-[11.5px] font-medium">
+                    <label className="flex flex-col gap-1 text-[12px] font-medium">
                       <span style={{ color: 'var(--text-secondary)' }}>模型名称</span>
                       <input
                         type="text"
@@ -1061,7 +1061,7 @@ const OfficeWindowApp: React.FC<{
                         className="apple-input px-2.5 py-1.5 text-[12px] font-mono"
                       />
                     </label>
-                    <label className="flex flex-col gap-1 text-[11.5px] font-medium">
+                    <label className="flex flex-col gap-1 text-[12px] font-medium">
                       <span style={{ color: 'var(--text-secondary)' }}>API Key</span>
                       <input
                         type="password"
@@ -1075,11 +1075,11 @@ const OfficeWindowApp: React.FC<{
                   </div>
                 )}
 
-                <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                  {provider.hasKey ? 'API Key 已配置' : '尚未配置 API Key'}
+                <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                  {provider.hasKey ? 'API Key 已填好' : '还没填 API Key'}
                 </p>
                 {providerNotice && (
-                  <p className="text-[11.5px]" style={{ color: 'var(--accent)' }}>
+                  <p className="text-[12px]" style={{ color: 'var(--accent)' }}>
                     {providerNotice}
                   </p>
                 )}
@@ -1101,7 +1101,7 @@ const OfficeWindowApp: React.FC<{
                         setProviderNotice(res || '连接测试通过');
                       });
                     }}
-                    className="apple-btn-secondary whitespace-nowrap rounded-[9px] px-2.5 py-1.5 text-[11.5px] font-medium"
+                    className="apple-btn-secondary whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
                   >
                     测试连接
                   </button>
@@ -1121,10 +1121,10 @@ const OfficeWindowApp: React.FC<{
                           });
                           setKeyInput('');
                           applyProvider(nextProfile);
-                          setProviderNotice('已清除单独配置的 API Key。');
+                          setProviderNotice('已清除这里单独填的 API Key。');
                         });
                       }}
-                      className="whitespace-nowrap rounded-[9px] px-2.5 py-1.5 text-[11.5px] font-medium"
+                      className="whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
                       style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
                     >
                       清除密钥
@@ -1137,14 +1137,14 @@ const OfficeWindowApp: React.FC<{
                         await invoke('cmd_open_preferences');
                       });
                     }}
-                    className="apple-btn-secondary whitespace-nowrap rounded-[9px] px-2.5 py-1.5 text-[11.5px] font-medium"
+                    className="apple-btn-secondary whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
                   >
                     小黑设置
                   </button>
                   <button
                     type="submit"
                     disabled={blocked}
-                    className="apple-btn-primary ml-auto whitespace-nowrap rounded-[9px] px-3 py-1.5 text-[11.5px] font-medium"
+                    className="apple-btn-primary ml-auto whitespace-nowrap rounded-[8px] px-3 py-1.5 text-[12px] font-medium"
                   >
                     保存模型
                   </button>
@@ -1212,7 +1212,7 @@ const OfficeWindowApp: React.FC<{
                       <FolderOpen className="h-4 w-4" />
                       <span>选一个文件夹</span>
                     </button>
-                    <p className="max-w-[360px] text-[11.5px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+                    <p className="max-w-[360px] text-[12px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
                       比如：整理下载文件夹、总结一份文档、帮你起草一篇稿子、找出占空间的大文件
                     </p>
                   </>
@@ -1243,7 +1243,7 @@ const OfficeWindowApp: React.FC<{
                       {roleLabel}
                     </small>
                     <div
-                      className="max-w-[92%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[14px] px-3.5 py-2.5"
+                      className="max-w-[92%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                       style={{
                         background: isUser ? 'var(--user-bubble)' : 'var(--assistant-bubble)',
                         color: isUser ? 'var(--user-bubble-text)' : 'var(--text-primary)',
@@ -1253,7 +1253,7 @@ const OfficeWindowApp: React.FC<{
                     >
                       {msg.text &&
                         (isUser ? (
-                          <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed">
+                          <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
                             {msg.text}
                           </p>
                         ) : (
@@ -1320,7 +1320,7 @@ const OfficeWindowApp: React.FC<{
           {displayedProblem && (
             <div
               role="alert"
-              className="xoffice-error mx-4 mt-2 flex items-center gap-2 rounded-[11px] border px-3 py-2 text-[12.5px]"
+              className="xoffice-error mx-4 mt-2 flex items-center gap-2 rounded-[12px] border px-3 py-2 text-[13px]"
               style={{
                 background: 'var(--danger-soft)',
                 borderColor: 'var(--danger)',
@@ -1338,7 +1338,7 @@ const OfficeWindowApp: React.FC<{
             className="xoffice-composer shrink-0 px-4 pb-3.5 pt-2"
           >
             <div
-              className="rounded-[15px] border p-2.5"
+              className="rounded-[16px] border p-2.5"
               style={{
                 background: 'var(--bg-surface)',
                 borderColor: 'var(--border-subtle)',
@@ -1350,8 +1350,8 @@ const OfficeWindowApp: React.FC<{
                 aria-label="办公任务"
                 placeholder={
                   promptDisabled
-                    ? '请先在左侧选择工作目录并连接引擎…'
-                    : '告诉小黑你想在当前目录处理什么任务…（Enter 发送，Shift+Enter 换行）'
+                    ? '先在左边选一个文件夹…'
+                    : '想让小黑在这个文件夹里做什么？（Enter 发送，Shift+Enter 换行）'
                 }
                 rows={3}
                 maxLength={80_000}
@@ -1375,10 +1375,10 @@ const OfficeWindowApp: React.FC<{
                     handleSubmitPrompt();
                   }
                 }}
-                className="apple-scroll w-full resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-relaxed focus:outline-none disabled:opacity-50"
+                className="apple-scroll w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed focus:outline-none disabled:opacity-50"
               />
               <div className="xoffice-actions mt-1.5 flex items-center justify-between gap-2">
-                <span className="xoffice-keyhint text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                <span className="xoffice-keyhint text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
                   Enter 发送 · Shift+Enter 换行
                 </span>
                 <div className="flex items-center gap-2">
@@ -1399,7 +1399,7 @@ const OfficeWindowApp: React.FC<{
                   <button
                     type="submit"
                     disabled={sendDisabled}
-                    className="apple-btn-primary inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[12.5px] font-medium"
+                    className="apple-btn-primary inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[13px] font-medium"
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
                     <span>发送</span>

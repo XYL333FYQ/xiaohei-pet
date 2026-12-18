@@ -97,7 +97,7 @@
   background: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: 12px;
   transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
 }
 
@@ -204,7 +204,7 @@
 
 /* Markdown 轻量排版规范 */
 .apple-prose {
-  font-size: 13.75px;
+  font-size: 14px;
   line-height: 1.6;
   word-break: break-word;
 }

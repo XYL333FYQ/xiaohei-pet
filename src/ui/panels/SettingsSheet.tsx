@@ -444,7 +444,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         {/* -------- 桌面页 -------- */}
         {activeTab === 'general' && (
           <section data-page="general" className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+            <div className="flex flex-col gap-1.5 text-[13px] font-medium">
               <span style={{ color: 'var(--text-secondary)' }}>小黑的发色</span>
               <SegmentedControl
                 ariaLabel="小黑的发色"
@@ -460,7 +460,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               />
             </div>
 
-            <div className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+            <div className="flex flex-col gap-1.5 text-[13px] font-medium">
               <span style={{ color: 'var(--text-secondary)' }}>全屏时</span>
               <SegmentedControl
                 ariaLabel="全屏行为"
@@ -483,7 +483,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               className="rounded-[12px] border px-3 py-2.5"
               style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
             >
-              <div className="flex items-center justify-between text-[12.5px] font-medium">
+              <div className="flex items-center justify-between text-[13px] font-medium">
                 <span>角色大小</span>
                 <output data-field="scale-value" className="tabular-nums" style={{ color: 'var(--accent)' }}>
                   {Math.round(scaleDraft * 100)}%
@@ -622,7 +622,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               );
             })()}
 
-            <div className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+            <div className="flex flex-col gap-1.5 text-[13px] font-medium">
               <span style={{ color: 'var(--text-secondary)' }}>专注模式</span>
               <SegmentedControl
                 ariaLabel="专注模式"
@@ -640,7 +640,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 ]}
               />
               {presence.quiet && (
-                <p data-field="focus-state" className="text-[11.5px]" style={{ color: 'var(--accent)' }}>
+                <p data-field="focus-state" className="text-[12px]" style={{ color: 'var(--accent)' }}>
                   专注中：小黑不走动、不主动说话
                 </p>
               )}
@@ -703,7 +703,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 </span>
                 <span
                   data-field="anim-counts"
-                  className="rounded-full px-2.5 py-0.5 text-[11.5px] font-medium tabular-nums"
+                  className="rounded-full px-2.5 py-0.5 text-[12px] font-medium tabular-nums"
                   style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
                 >
                   内置 {BUILTIN_VRMA_CLIPS.length} 个 · 自定义 {customAnimations.length} 个
@@ -721,7 +721,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                         void emit('evt_preview_animation', { clipId: item.id }).catch(() => undefined);
                         setStatusMsg(`已发送动作预览：${item.label}`);
                       }}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] transition-colors hover:opacity-80"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] transition-colors hover:opacity-80"
                       style={{
                         borderColor: 'var(--border-subtle)',
                         background: 'var(--bg-elevated)',
@@ -730,7 +730,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     >
                       <Play className="h-2.5 w-2.5 shrink-0" style={{ color: 'var(--accent)' }} />
                       <span>{item.label}</span>
-                      <code className="font-mono text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+                      <code className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                         {item.id}
                       </code>
                     </button>
@@ -742,7 +742,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   )}
                 </div>
               ) : (
-                <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                <p className="text-[12px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                   将 <code className="font-mono">.vrma</code> 动作文件放入目录并点击「重新扫描」，即可直接在聊天中让小黑表演。
                 </p>
               )}
@@ -751,7 +751,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   type="button"
                   data-action="open-animations-dir"
                   onClick={() => void handleOpenAnimationsDir()}
-                  className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[12px] font-medium"
+                  className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
                   <span>打开动作文件夹</span>
@@ -761,7 +761,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   data-action="rescan-animations"
                   disabled={animBusy}
                   onClick={() => void handleRescanAnimations()}
-                  className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-50"
+                  className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5${animBusy ? ' animate-spin' : ''}`} />
                   <span>{animBusy ? '扫描中…' : '重新扫描'}</span>
@@ -813,7 +813,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           .finally(() => setShortcutBusyKey(null));
                       }}
                     >
-                      <span className="w-20 shrink-0 text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="w-20 shrink-0 text-[13px]" style={{ color: 'var(--text-secondary)' }}>
                         {label}
                       </span>
                       <input
@@ -822,7 +822,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           setShortcutDrafts((prev) => ({ ...prev, [action]: e.target.value }))
                         }
                         placeholder="未绑定"
-                        className="apple-input min-w-0 flex-1 px-2.5 py-1 text-[12.5px] font-mono"
+                        className="apple-input min-w-0 flex-1 px-2.5 py-1 text-[13px] font-mono"
                       />
                       <button
                         type="submit"
@@ -848,7 +848,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               type="button"
               data-field="guide"
               onClick={onOpenOnboarding}
-              className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[11px] px-3 py-2 text-[12.5px] font-medium"
+              className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[12px] px-3 py-2 text-[13px] font-medium"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>重看入门引导</span>
@@ -859,7 +859,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               data-action="open-log-dir"
               title="包含 crash.log 与办公 Crush 日志，反馈问题时可附上"
               onClick={() => void handleOpenLogDir()}
-              className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[11px] px-3 py-2 text-[12.5px] font-medium"
+              className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[12px] px-3 py-2 text-[13px] font-medium"
             >
               <FolderOpen className="h-3.5 w-3.5" />
               <span>打开日志目录（反馈问题用）</span>
@@ -985,7 +985,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         {/* -------- 陪伴页 -------- */}
         {activeTab === 'companion' && (
           <section data-page="companion" className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+            <div className="flex flex-col gap-1.5 text-[13px] font-medium">
               <span style={{ color: 'var(--text-secondary)' }}>主动陪伴节奏</span>
               <SegmentedControl
                 ariaLabel="主动陪伴节奏"
@@ -1011,7 +1011,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </legend>
               <div className="mt-1 grid grid-cols-2 gap-2">
                 {SIGNAL_FIELDS.map(({ key, label }) => (
-                  <label key={key} className="inline-flex cursor-pointer items-center gap-2 text-[12.5px]">
+                  <label key={key} className="inline-flex cursor-pointer items-center gap-2 text-[13px]">
                     <input
                       type="checkbox"
                       name="trigger"
@@ -1037,7 +1037,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 {SIGNAL_FIELDS.map(({ key, label }) => {
                   const activeList = prefs.sharing ?? [...DEFAULT_SIGNALS];
                   return (
-                    <label key={key} className="inline-flex cursor-pointer items-center gap-2 text-[12.5px]">
+                    <label key={key} className="inline-flex cursor-pointer items-center gap-2 text-[13px]">
                       <input
                         type="checkbox"
                         name="sharing"
@@ -1053,7 +1053,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </div>
             </fieldset>
 
-            <div className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+            <div className="flex flex-col gap-1.5 text-[13px] font-medium">
               <span style={{ color: 'var(--text-secondary)' }}>明确指令时允许</span>
               <AppleSelect
                 ariaLabel="明确指令时允许"
@@ -1188,7 +1188,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     <p
                       data-field="memory-full-warning"
                       role="status"
-                      className="rounded-[10px] px-3 py-2 text-[12.5px] leading-relaxed"
+                      className="rounded-[12px] px-3 py-2 text-[13px] leading-relaxed"
                       style={{ background: 'var(--warning-soft)', color: 'var(--text-secondary)' }}
                     >
                       {capacity.warning}
@@ -1200,7 +1200,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
             <div data-field="memories" className="flex flex-col gap-2">
               {memories.length === 0 ? (
-                <p className="py-4 text-center text-[12.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                <p className="py-4 text-center text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
                   还没有保存的记忆。
                 </p>
               ) : (
@@ -1240,7 +1240,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             </div>
 
             <form data-memory onSubmit={(e) => void handleSaveMemory(e)} className="flex flex-col gap-2">
-              <label className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+              <label className="flex flex-col gap-1.5 text-[13px] font-medium">
                 <span style={{ color: 'var(--text-secondary)' }}>
                   {editingMemoryId ? '编辑记忆' : '新增记忆'}
                 </span>
@@ -1258,7 +1258,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 <button
                   type="submit"
                   disabled={memoryBusy || !memoryDraft.trim()}
-                  className="apple-btn-primary rounded-[10px] px-3.5 py-1.5 text-[12.5px] font-medium"
+                  className="apple-btn-primary rounded-[12px] px-3.5 py-1.5 text-[13px] font-medium"
                 >
                   保存记忆
                 </button>
@@ -1270,7 +1270,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                       setEditingMemoryId(undefined);
                       setMemoryDraft('');
                     }}
-                    className="apple-btn-secondary rounded-[10px] px-3 py-1.5 text-[12.5px]"
+                    className="apple-btn-secondary rounded-[12px] px-3 py-1.5 text-[13px]"
                   >
                     取消编辑
                   </button>

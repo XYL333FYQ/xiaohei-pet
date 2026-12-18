@@ -93,7 +93,7 @@ describe('React OfficeWindow', () => {
 
     await vi.waitFor(() => {
       expect(root.querySelector('.xoffice-path')?.textContent).toBe('D:/projects/demo');
-      expect(root.textContent).toContain('小黑办公已就绪');
+      expect(root.textContent).toContain('可以开始了');
     });
 
     expect(root.querySelector('strong')?.textContent).toBe('状态检查');
@@ -103,7 +103,7 @@ describe('React OfficeWindow', () => {
     await vi.waitFor(() => {
       expect(tauri.invoke).toHaveBeenCalledWith('office_set_trust', { trust: 'plan' });
       expect(root.querySelector('[data-trust="plan"]')?.getAttribute('aria-pressed')).toBe('true');
-      expect(root.querySelector('[role="status"]')?.textContent).toBe('小黑办公已就绪');
+      expect(root.querySelector('[role="status"]')?.textContent).toBe('可以开始了');
     });
 
     // 切换允许聊天任务转交开关
@@ -111,20 +111,20 @@ describe('React OfficeWindow', () => {
     await vi.waitFor(() => {
       expect(tauri.invoke).toHaveBeenCalledWith('office_set_ambient', { allowed: true });
       expect(root.querySelector<HTMLInputElement>('[data-field="office-ambient"]')?.checked).toBe(true);
-      expect(root.querySelector('[role="status"]')?.textContent).toBe('小黑办公已就绪');
+      expect(root.querySelector('[role="status"]')?.textContent).toBe('可以开始了');
     });
 
     // 在 sess-1 输入草稿后切到 sess-2，再切回 sess-1 验证草稿恢复
     const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]')!;
     setControlValue(textarea, '修改 CHANGELOG.md');
-    const sess2Btn = [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="办公会话"] button')].find(
+    const sess2Btn = [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="整理文件的对话"] button')].find(
       (b) => b.textContent?.includes('核对单元测试'),
     )!;
     await vi.waitFor(() => expect(sess2Btn.disabled).toBe(false));
     sess2Btn.click();
     await vi.waitFor(() => expect(textarea.value).toBe(''));
 
-    const sess1Btn = [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="办公会话"] button')].find(
+    const sess1Btn = [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="整理文件的对话"] button')].find(
       (b) => b.textContent?.includes('整理发布清单'),
     )!;
     await vi.waitFor(() => expect(sess1Btn.disabled).toBe(false));
@@ -138,7 +138,7 @@ describe('React OfficeWindow', () => {
     modelToggle.click();
     await vi.waitFor(() => expect(root.querySelector('.xoffice-model form')).not.toBeNull());
     const separateTab = [...root.querySelectorAll<HTMLButtonElement>('.xoffice-model button')].find(
-      (b) => b.textContent === '单独配置',
+      (b) => b.textContent === '单独设置',
     )!;
     separateTab.click();
     await vi.waitFor(() => expect(root.querySelector('.xoffice-model input[type="url"]')).not.toBeNull());
@@ -215,7 +215,7 @@ describe('React OfficeWindow', () => {
     const preTexts = [...root.querySelectorAll('.xoffice-review-card pre')].map((el) => el.textContent).join('\n');
     expect(preTexts).toContain('"line": 42');
     const sessionAllowBtn = [...root.querySelectorAll<HTMLButtonElement>('.xoffice-review-card button')].find(
-      (b) => b.textContent === '本会话允许',
+      (b) => b.textContent === '这次对话里都允许',
     )!;
     expect(sessionAllowBtn.disabled).toBe(true);
 

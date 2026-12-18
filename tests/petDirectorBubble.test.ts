@@ -341,7 +341,7 @@ describe('PetDirector adaptive clickable bubble', () => {
 
     tauri.listeners.get('evt_office_badge')?.({ payload: 'waiting' });
     expect(officeBadge.style.display).toBe('inline-flex');
-    expect(officeBadge.textContent).toContain('办公待确认');
+    expect(officeBadge.textContent).toContain('等你确认');
     expect(officeBadge.style.bottom).toBe('212px');
     // 小三角和徽章同一套颜色，深色模式下不会留一个白色尖角
     const pointer = officeBadge.lastElementChild as HTMLElement;

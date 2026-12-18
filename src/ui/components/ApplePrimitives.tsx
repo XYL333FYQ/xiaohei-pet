@@ -147,11 +147,11 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           <div className="min-w-0">
-            <h2 id={titleId} className="truncate text-[14.5px] font-semibold tracking-[-0.01em]">
+            <h2 id={titleId} className="truncate text-[14px] font-semibold tracking-[-0.01em]">
               {title}
             </h2>
             {subtitle && (
-              <p className="truncate text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+              <p className="truncate text-[12px]" style={{ color: 'var(--text-secondary)' }}>
                 {subtitle}
               </p>
             )}
@@ -210,7 +210,7 @@ export const AppleSwitch: React.FC<AppleSwitchProps> = ({
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-medium leading-snug">{label}</div>
         {description && (
-          <div className="mt-0.5 text-[11.5px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+          <div className="mt-0.5 text-[12px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
             {description}
           </div>
         )}
@@ -301,7 +301,7 @@ export function SegmentedControl<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       onKeyDown={onKeyDown}
-      className="grid gap-1 rounded-[10px] p-1"
+      className="grid gap-1 rounded-[12px] p-1"
       style={{
         gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`,
         background: 'var(--bg-subtle)',
@@ -507,7 +507,7 @@ export function AppleSelect<T extends string = string>({
                   onChange(opt.value);
                   setOpen(false);
                 }}
-                className="flex cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 py-1.5 text-[12.5px] transition-colors"
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-[13px] transition-colors"
                 style={{
                   background: active
                     ? 'var(--accent-soft)'
