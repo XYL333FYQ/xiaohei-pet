@@ -134,6 +134,34 @@ describe('Pass A desktop overlay components', () => {
     menu.dispose();
   });
 
+  it('does not bounce the status capsule when the system asks for reduced motion', () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('prefers-reduced-motion'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList);
+    const reflow = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get');
+    const root = document.body.appendChild(document.createElement('div'));
+    const capsule = new PetStatusCapsule(root);
+
+    capsule.setText('音量 46%');
+    capsule.setText('音量 48%');
+
+    const el = root.querySelector<HTMLElement>('.xh-status-capsule')!;
+    expect(el.style.display).toBe('inline-flex');
+    expect(el.textContent).toContain('音量 48%');
+    // 不强制重排重播动画
+    expect(reflow).not.toHaveBeenCalled();
+    const css = document.getElementById('xiaohei-status-capsule-styles')?.textContent ?? '';
+    expect(css).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.xh-status-capsule\s*\{\s*animation: none/);
+    capsule.dispose();
+  });
+
   it('shows PetStatusCapsule cleanly and dodges overhead long speech bubble', () => {
     const root = document.body.appendChild(document.createElement('div'));
     const capsule = new PetStatusCapsule(root);

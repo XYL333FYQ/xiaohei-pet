@@ -171,14 +171,19 @@ pub fn cmd_update_hitboxes(
 pub fn cmd_adjust_system_volume(
     window: tauri::WebviewWindow,
     delta_steps: i32,
-) -> Result<(), String> {
+) -> Result<Option<u32>, String> {
     if window.label() != "main" {
         return Err("当前窗口无权调节系统音量".into());
     }
     if delta_steps == 0 {
-        return Ok(());
+        return Ok(None);
     }
-    adjust_system_volume_impl(delta_steps.clamp(-50, 50))
+    adjust_system_volume_impl(delta_steps.clamp(-50, 50)).map(Some)
+}
+
+/// 调完后的音量换成 0–100 的整数百分比，给小黑头顶的小胶囊显示。
+fn volume_percent(scalar: f32) -> u32 {
+    (scalar.clamp(0.0, 1.0) * 100.0).round() as u32
 }
 
 #[derive(Clone)]
@@ -762,7 +767,7 @@ fn detect_foreground_fullscreen(_self_hwnd_raw: Option<isize>) -> bool {
 }
 
 #[cfg(windows)]
-fn adjust_system_volume_impl(delta_steps: i32) -> Result<(), String> {
+fn adjust_system_volume_impl(delta_steps: i32) -> Result<u32, String> {
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
@@ -814,19 +819,26 @@ fn adjust_system_volume_impl(delta_steps: i32) -> Result<(), String> {
         endpoint
             .SetMasterVolumeLevelScalar(next, std::ptr::null())
             .map_err(|e| format!("SetMasterVolumeLevelScalar failed: {e}"))?;
+        Ok(volume_percent(next))
     }
-
-    Ok(())
 }
 
 #[cfg(not(windows))]
-fn adjust_system_volume_impl(_delta_steps: i32) -> Result<(), String> {
-    Ok(())
+fn adjust_system_volume_impl(delta_steps: i32) -> Result<u32, String> {
+    Ok(volume_percent(0.5 + delta_steps as f32 * 0.02))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_percent_rounds_and_clamps() {
+        assert_eq!(volume_percent(0.456), 46);
+        assert_eq!(volume_percent(0.0), 0);
+        assert_eq!(volume_percent(1.3), 100);
+        assert_eq!(volume_percent(-0.2), 0);
+    }
 
     #[test]
     fn physical_to_logical_scales_and_guards_invalid_factor() {

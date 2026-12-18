@@ -14,6 +14,8 @@ import {
   computeEffectiveHidden,
   computeEffectivePetScale,
   MAX_PET_SCALE,
+  formatVolumeLabel,
+  wheelVolumeSteps,
 } from '../src/ui/desktopOverlayUtils';
 import type { AppSettings, HitboxRect } from '../src/types/protocol';
 
@@ -285,5 +287,33 @@ describe('SettingsSyncCoordinator', () => {
       sync.dispose();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('wheel volume over Xiaohei', () => {
+  const wheel = (over: Partial<{ deltaX: number; deltaY: number; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }>) => ({
+    deltaX: 0, deltaY: 0, shiftKey: false, altKey: false, ctrlKey: false, ...over,
+  });
+
+  it('turns volume with Alt+wheel as well as Shift+wheel, only over the pet', () => {
+    expect(wheelVolumeSteps(wheel({ altKey: true, deltaY: -100 }), true)).toBe(1);
+    expect(wheelVolumeSteps(wheel({ altKey: true, deltaY: 100 }), true)).toBe(-1);
+    expect(wheelVolumeSteps(wheel({ shiftKey: true, deltaY: -100 }), true)).toBe(1);
+    // 不在小黑身上、没按修饰键、或者按着 Ctrl（留给后面窗口缩放）都不调音量
+    expect(wheelVolumeSteps(wheel({ altKey: true, deltaY: -100 }), false)).toBe(0);
+    expect(wheelVolumeSteps(wheel({ deltaY: -100 }), true)).toBe(0);
+    expect(wheelVolumeSteps(wheel({ altKey: true, ctrlKey: true, deltaY: -100 }), true)).toBe(0);
+  });
+
+  it('still works when the system turns Shift+wheel into a sideways scroll', () => {
+    expect(wheelVolumeSteps(wheel({ shiftKey: true, deltaX: -120 }), true)).toBe(1);
+    expect(wheelVolumeSteps(wheel({ shiftKey: true, deltaX: 120 }), true)).toBe(-1);
+    expect(wheelVolumeSteps(wheel({ shiftKey: true }), true)).toBe(0);
+  });
+
+  it('shows the new volume as a whole percent', () => {
+    expect(formatVolumeLabel(46.4)).toBe('音量 46%');
+    expect(formatVolumeLabel(130)).toBe('音量 100%');
+    expect(formatVolumeLabel(Number.NaN)).toBe('音量 0%');
   });
 });

@@ -50,9 +50,11 @@ export async function updateHitboxes(boxes: HitboxRect[]): Promise<void> {
   if (isTauriRuntime()) await invoke('cmd_update_hitboxes', { boxes });
 }
 
-export async function adjustSystemVolume(deltaSteps: number): Promise<void> {
-  if (!isTauriRuntime() || !Number.isFinite(deltaSteps) || !Math.trunc(deltaSteps)) return;
-  await invoke('cmd_adjust_system_volume', { delta_steps: Math.trunc(deltaSteps) });
+/** 调系统音量，返回调完后的百分比（0–100）；不在桌面版或没调时返回 null。 */
+export async function adjustSystemVolume(deltaSteps: number): Promise<number | null> {
+  if (!isTauriRuntime() || !Number.isFinite(deltaSteps) || !Math.trunc(deltaSteps)) return null;
+  const level = await invoke<number | null>('cmd_adjust_system_volume', { delta_steps: Math.trunc(deltaSteps) });
+  return typeof level === 'number' && Number.isFinite(level) ? level : null;
 }
 
 function onEvent<T>(name: string, handler: (event: T) => void): Promise<UnlistenFn> {

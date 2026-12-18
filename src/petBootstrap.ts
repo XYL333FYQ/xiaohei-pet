@@ -51,6 +51,8 @@ import {
   areHitboxesEqual,
   buildHitboxes,
   computeEffectivePetScale,
+  formatVolumeLabel,
+  wheelVolumeSteps,
 } from './ui/desktopOverlayUtils';
 import { PetContextMenu } from './ui/petContextMenu';
 import { PetEmoteOverlay } from './ui/petEmoteOverlay';
@@ -846,10 +848,25 @@ export async function bootstrapPetWindow(): Promise<void> {
 
   let activeSignText: string | undefined;
   let activeGestureHint: string | undefined;
+  let activeVolumeText: string | undefined;
+  let volumeTextTimer: ReturnType<typeof setTimeout> | undefined;
   const syncStatusCapsule = (): void => {
-    statusCapsule.setText(activeSignText ?? activeGestureHint);
+    statusCapsule.setText(activeVolumeText ?? activeSignText ?? activeGestureHint);
     statusCapsule.updatePosition(cachedPetHitbox, director?.bubbleHitbox() ?? null);
   };
+
+  // 滚轮调音量时系统不会弹音量条，在小黑头顶用小胶囊显示一下当前音量，停手 1.2 秒后收起。
+  const showVolumeLevel = (level: number): void => {
+    activeVolumeText = formatVolumeLabel(level);
+    if (volumeTextTimer) clearTimeout(volumeTextTimer);
+    volumeTextTimer = setTimeout(() => {
+      activeVolumeText = undefined;
+      volumeTextTimer = undefined;
+      syncStatusCapsule();
+    }, 1200);
+    syncStatusCapsule();
+  };
+  ac.signal.addEventListener('abort', () => { if (volumeTextTimer) clearTimeout(volumeTextTimer); });
 
   const gestureHint = new PetGestureHintController({
     canShow: () =>
@@ -960,11 +977,15 @@ export async function bootstrapPetWindow(): Promise<void> {
           6.0
         );
         applyCameraOrbit();
-      } else if (evt.shiftKey && evt.deltaY !== 0 && isPointInCachedHitbox(evt.clientX, evt.clientY)) {
+      } else if (
+        (evt.shiftKey || evt.altKey)
+        && wheelVolumeSteps(evt, isPointInCachedHitbox(evt.clientX, evt.clientY)) !== 0
+      ) {
         evt.preventDefault();
         petFSM.notifyActivity();
-        const steps = evt.deltaY < 0 ? 1 : -1;
-        void adjustSystemVolume(steps);
+        void adjustSystemVolume(wheelVolumeSteps(evt, true))
+          .then((level) => { if (level !== null) showVolumeLevel(level); })
+          .catch((error) => console.debug('Volume wheel', error));
       } else if (inTauri) {
         evt.preventDefault();
         void invoke('cmd_forward_wheel', {

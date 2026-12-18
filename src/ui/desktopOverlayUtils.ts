@@ -102,6 +102,32 @@ export function computeEffectiveHidden(state: EffectiveHiddenState): boolean {
  * 结合全屏“缩到角落”策略计算有效的舞台缩放比例。
  */
 /** 角色大小范围。小黑窗口是 360×440，145% 已经顶满，再大会被窗口裁掉。 */
+export interface WheelLike {
+  deltaX: number;
+  deltaY: number;
+  shiftKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+}
+
+/**
+ * Alt+滚轮 / Shift+滚轮 悬停在小黑身上时调系统音量，返回要调几格（+1 调大，-1 调小，0 表示不调、照常把滚轮转给后面的窗口）。
+ * 有的系统按住 Shift 时会把竖向滚动换成横向，所以 deltaY 为 0 时看 deltaX。Ctrl 组合留给后面的窗口缩放用。
+ */
+export function wheelVolumeSteps(evt: WheelLike, overPet: boolean): number {
+  if (!overPet || evt.ctrlKey) return 0;
+  if (!evt.shiftKey && !evt.altKey) return 0;
+  const delta = evt.deltaY !== 0 ? evt.deltaY : evt.deltaX;
+  if (delta === 0) return 0;
+  return delta < 0 ? 1 : -1;
+}
+
+/** 小胶囊里显示的音量文字，例如“音量 46%”。 */
+export function formatVolumeLabel(level: number): string {
+  const pct = Number.isFinite(level) ? Math.round(Math.min(100, Math.max(0, level))) : 0;
+  return `音量 ${pct}%`;
+}
+
 export const MIN_PET_SCALE = 0.5;
 export const MAX_PET_SCALE = 1.45;
 
