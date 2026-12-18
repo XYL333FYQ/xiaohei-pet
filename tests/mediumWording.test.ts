@@ -32,13 +32,43 @@ function visibleText(src: string): string {
 
 describe('中等问题：界面文案改成大白话（体验找茬 中1–中16）', () => {
   it('界面上不再出现术语和旧名字', () => {
-    const banned = ['设置与记忆', '模型 ID', 'Base URL', 'MiB', '本轮深思', '组织语言', 'DeepSeek Flash', 'Crush 引擎', '轻量工具箱', 'API 地址'];
+    const banned = ['设置与记忆', '模型 ID', 'Base URL', 'MiB', '本轮深思', '组织语言', 'DeepSeek Flash', 'Crush 引擎', '轻量工具箱', 'API 地址', 'Crush'];
     for (const file of UI_FILES) {
       const text = visibleText(read(file));
       for (const word of banned) {
         expect(`${file}: ${text.includes(word) ? word : ''}`).toBe(`${file}: `);
       }
     }
+  });
+
+  it('后台报给用户的错误提示也不用术语（Rust 端）', () => {
+    const rustFiles = [
+      'src-tauri/src/cloud.rs',
+      'src-tauri/src/office.rs',
+      'src-tauri/src/office/transport.rs',
+      'src-tauri/src/office/process.rs',
+      'src-tauri/src/office/local_tools.rs',
+    ];
+    const banned = ['Base URL', 'DeepSeek Flash', 'Crush', '轻量工具箱', '非顶层'];
+    for (const file of rustFiles) {
+      // 只看字符串字面量，不看注释和测试断言
+      const literals = (read(file).match(/"[^"\n]*"/g) ?? []).join('\n');
+      for (const word of banned) {
+        expect(`${file}: ${literals.includes(word) ? word : ''}`).toBe(`${file}: `);
+      }
+    }
+  });
+
+  it('动作库和日志目录收进设置底部默认折叠的「高级」（体验找茬 大16）', () => {
+    const src = read('src/ui/panels/SettingsSheet.tsx');
+    const start = src.indexOf('data-section="desktop-advanced"');
+    expect(start).toBeGreaterThan(0);
+    const openTag = src.slice(src.lastIndexOf('<details', start), src.indexOf('>', start));
+    expect(openTag).not.toMatch(/\bopen\b/);
+    const block = src.slice(start, src.indexOf('</details>', start));
+    expect(block).toContain('data-section="animations"');
+    expect(block).toContain('data-action="open-log-dir"');
+    expect(block).not.toContain('crash.log');
   });
 
   it('陪看范围三个选项都有一句说明', () => {

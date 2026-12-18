@@ -501,7 +501,7 @@ fn apply_organize(root: &Path, moves: &[OrganizeMove]) -> Result<OrganizeApplyRe
         let src = match resolve_confined_existing(root, &item.from_rel) {
             Ok(p) if p.parent() == Some(root) && p.is_file() => p,
             Ok(_) => {
-                skipped.push(format!("{}（非顶层普通文件）", item.from_rel));
+                skipped.push(format!("{}（不在文件夹第一层，或不是普通文件）", item.from_rel));
                 continue;
             }
             Err(err) => {

@@ -307,10 +307,10 @@ fn normalize_base_url(raw: &str) -> Result<String, String> {
         trimmed = stripped.trim_end_matches('/');
     }
     if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
-        return Err("模型服务地址需要有效的 HTTPS 或本机 HTTP Base URL".into());
+        return Err("接口地址要以 https:// 开头（本机地址可以用 http://）".into());
     }
     let candidate = reqwest::Url::parse(trimmed)
-        .map_err(|_| "模型服务地址需要有效的 HTTPS 或本机 HTTP Base URL".to_string())?;
+        .map_err(|_| "接口地址要以 https:// 开头（本机地址可以用 http://）".to_string())?;
     let loopback = matches!(
         candidate.host_str(),
         Some("localhost" | "127.0.0.1" | "[::1]")
@@ -322,7 +322,7 @@ fn normalize_base_url(raw: &str) -> Result<String, String> {
         || candidate.query().is_some()
         || candidate.fragment().is_some()
     {
-        return Err("模型服务地址需要有效的 HTTPS 或本机 HTTP Base URL".into());
+        return Err("接口地址要以 https:// 开头（本机地址可以用 http://）".into());
     }
     Ok(trimmed.to_string())
 }
@@ -803,7 +803,7 @@ pub async fn cmd_chat_send(
         let base_url = current_profile.base_url;
         if image.is_some() && base_url == DEFAULT_BASE_URL && model == "deepseek-v4-pro" {
             if !use_flash_for_image {
-                return Err("图片对话需要选择 DeepSeek Flash".into());
+                return Err("这次带了图片，当前模型看不了图。可以在「设置 → 模型」里换回默认模型。".into());
             }
             model = DEFAULT_MODEL.into();
         }

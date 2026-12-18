@@ -692,84 +692,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             />
 
             <div
-              data-section="animations"
-              className="flex flex-col gap-2.5 rounded-[12px] border p-3"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 text-[13px] font-medium">
-                  <Clapperboard className="h-3.5 w-3.5" style={{ color: 'var(--text-secondary)' }} />
-                  <span>动作库</span>
-                </span>
-                <span
-                  data-field="anim-counts"
-                  className="rounded-full px-2.5 py-0.5 text-[12px] font-medium tabular-nums"
-                  style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                >
-                  内置 {BUILTIN_VRMA_CLIPS.length} 个 · 自定义 {customAnimations.length} 个
-                </span>
-              </div>
-              {customAnimations.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5" data-field="custom-anim-list">
-                  {customAnimations.slice(0, 6).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-action={`preview-anim-${item.id}`}
-                      title={`点击让小黑试跳「${item.label}」`}
-                      onClick={() => {
-                        void emit('evt_preview_animation', { clipId: item.id }).catch(() => undefined);
-                        setStatusMsg(`已发送动作预览：${item.label}`);
-                      }}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] transition-colors hover:opacity-80"
-                      style={{
-                        borderColor: 'var(--border-subtle)',
-                        background: 'var(--bg-elevated)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      <Play className="h-2.5 w-2.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                      <span>{item.label}</span>
-                      <code className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        {item.id}
-                      </code>
-                    </button>
-                  ))}
-                  {customAnimations.length > 6 && (
-                    <span className="px-1.5 py-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                      +{customAnimations.length - 6} 个
-                    </span>
-                  )}
-                </div>
-              ) : (
-                <p className="text-[12px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  将 <code className="font-mono">.vrma</code> 动作文件放入目录并点击「重新扫描」，即可直接在聊天中让小黑表演。
-                </p>
-              )}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-action="open-animations-dir"
-                  onClick={() => void handleOpenAnimationsDir()}
-                  className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  <span>打开动作文件夹</span>
-                </button>
-                <button
-                  type="button"
-                  data-action="rescan-animations"
-                  disabled={animBusy}
-                  onClick={() => void handleRescanAnimations()}
-                  className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5${animBusy ? ' animate-spin' : ''}`} />
-                  <span>{animBusy ? '扫描中…' : '重新扫描'}</span>
-                </button>
-              </div>
-            </div>
-
-            <div
               className="overflow-hidden rounded-[12px] border"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
@@ -854,16 +776,102 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               <span>重看入门引导</span>
             </button>
 
-            <button
-              type="button"
-              data-action="open-log-dir"
-              title="包含 crash.log 与办公 Crush 日志，反馈问题时可附上"
-              onClick={() => void handleOpenLogDir()}
-              className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[12px] px-3 py-2 text-[13px] font-medium"
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              <span>打开日志目录（反馈问题用）</span>
-            </button>
+
+            <details data-section="desktop-advanced" className="rounded-[12px] border px-3 py-2" style={{ borderColor: 'var(--border-subtle)' }}>
+              <summary className="cursor-pointer select-none py-1 text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                高级（自定义动作、反馈问题时用）
+              </summary>
+              <div className="mt-2 flex flex-col gap-3">
+                <div
+                  data-section="animations"
+                  className="flex flex-col gap-2.5 rounded-[12px] border p-3"
+                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-[13px] font-medium">
+                      <Clapperboard className="h-3.5 w-3.5" style={{ color: 'var(--text-secondary)' }} />
+                      <span>动作库</span>
+                    </span>
+                    <span
+                      data-field="anim-counts"
+                      className="rounded-full px-2.5 py-0.5 text-[12px] font-medium tabular-nums"
+                      style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                    >
+                      内置 {BUILTIN_VRMA_CLIPS.length} 个 · 自定义 {customAnimations.length} 个
+                    </span>
+                  </div>
+                  {customAnimations.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5" data-field="custom-anim-list">
+                      {customAnimations.slice(0, 6).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-action={`preview-anim-${item.id}`}
+                          title={`点击让小黑试跳「${item.label}」`}
+                          onClick={() => {
+                            void emit('evt_preview_animation', { clipId: item.id }).catch(() => undefined);
+                            setStatusMsg(`已发送动作预览：${item.label}`);
+                          }}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] transition-colors hover:opacity-80"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            background: 'var(--bg-elevated)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <Play className="h-2.5 w-2.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                          <span>{item.label}</span>
+                          <code className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                            {item.id}
+                          </code>
+                        </button>
+                      ))}
+                      {customAnimations.length > 6 && (
+                        <span className="px-1.5 py-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          +{customAnimations.length - 6} 个
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[12px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      将 <code className="font-mono">.vrma</code> 动作文件放入目录并点击「重新扫描」，即可直接在聊天中让小黑表演。
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-action="open-animations-dir"
+                      onClick={() => void handleOpenAnimationsDir()}
+                      className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>打开动作文件夹</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-action="rescan-animations"
+                      disabled={animBusy}
+                      onClick={() => void handleRescanAnimations()}
+                      className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5${animBusy ? ' animate-spin' : ''}`} />
+                      <span>{animBusy ? '扫描中…' : '重新扫描'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  data-action="open-log-dir"
+                  title="遇到问题时，可以把这里的文件发给开发者"
+                  onClick={() => void handleOpenLogDir()}
+                  className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[12px] px-3 py-2 text-[13px] font-medium"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>打开日志目录（反馈问题用）</span>
+                </button>
+              </div>
+            </details>
           </section>
         )}
 
@@ -1065,7 +1073,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 options={[
                   { value: 'performance', label: '仅人物动作', description: '只响应表演、眼神和移动' },
                   { value: 'open', label: '打开或切换应用', description: '允许聚焦或启动桌面应用' },
-                  { value: 'files', label: '打开应用或委派办公任务', description: '可向 Crush 转交文件夹工作任务' },
+                  { value: 'files', label: '打开应用，或帮你整理文件', description: '还可以让小黑帮你整理文件夹' },
                 ]}
               />
             </div>

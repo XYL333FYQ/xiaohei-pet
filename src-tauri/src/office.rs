@@ -343,7 +343,7 @@ impl OfficeRuntime {
                 })),
             )
             .await?;
-        let id = response["id"].as_str().ok_or("Crush 没有返回工作区标识")?;
+        let id = response["id"].as_str().ok_or("办公助手没有返回工作区信息")?;
         *lock(&self.workspace) = identifier(id)?.to_owned();
         Ok(())
     }
@@ -591,7 +591,7 @@ fn launch_crush(
         .creation_flags(0x08000000)
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("无法启动 Crush：{e}"))
+        .map_err(|e| format!("办公助手启动失败：{e}"))
 }
 
 #[cfg(not(windows))]
@@ -683,15 +683,15 @@ async fn connect_workspace(
         {
             let tail = read_log_tail(&log_path, 4);
             return Err(if tail.is_empty() {
-                "Crush 启动后退出，请检查办公模型设置。".into()
+                "办公助手刚启动就退出了，请检查「设置 → 模型」里的 API Key。".into()
             } else {
-                format!("Crush 启动后退出：{tail}")
+                format!("办公助手刚启动就退出了：{tail}")
             });
         }
         sleep(Duration::from_millis(100)).await;
     }
     if !ready {
-        return Err("Crush 未能在 20 秒内启动".into());
+        return Err("办公助手 20 秒内没启动起来，请稍后再试".into());
     }
     let version = runtime
         .transport
@@ -700,7 +700,7 @@ async fn connect_workspace(
     let returned_version = version["version"].as_str().unwrap_or_default();
     if returned_version.trim_start_matches('v') != CRUSH_VERSION {
         return Err(format!(
-            "需要 Crush {CRUSH_VERSION}，实际版本为 {returned_version}"
+            "办公助手版本不对（需要 {CRUSH_VERSION}，现在是 {returned_version}），请重新安装小黑"
         ));
     }
     runtime.attach_workspace().await?;
@@ -746,7 +746,7 @@ async fn consume_stream(
             }
         }
     }
-    Err("Crush 事件流已断开".into())
+    Err("和办公助手的连接断了，请重新发一次".into())
 }
 
 async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: Incoming) {
@@ -1163,7 +1163,7 @@ pub async fn office_create_session(
         .await?;
     let selected = response["id"]
         .as_str()
-        .ok_or("Crush 没有返回会话标识")?
+        .ok_or("办公助手没有返回对话信息")?
         .to_owned();
     let sessions = runtime.read_sessions().await?;
     lock(&runtime.view).sessions = sessions;
@@ -1211,7 +1211,7 @@ async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<()
             || !view.permissions.is_empty()
             || !view.questions.is_empty()
         {
-            return Err("Crush 正忙或正在重新连接".into());
+            return Err("办公助手正忙，或者正在重新连接，请稍等".into());
         }
         view.session.clone()
     };
@@ -1229,7 +1229,7 @@ async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<()
                 .await?;
             let id = created["id"]
                 .as_str()
-                .ok_or("Crush 没有返回会话标识")?
+                .ok_or("办公助手没有返回对话信息")?
                 .to_owned();
             if let Ok(sessions) = runtime.read_sessions().await {
                 lock(&runtime.view).sessions = sessions;
