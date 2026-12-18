@@ -61,7 +61,11 @@ impl DesktopState {
     }
 
     pub fn set_pet_scale(&self, pet_scale: f32) {
-        self.guard().pet_scale = pet_scale;
+        let mut state = self.guard();
+        state.pet_scale = pet_scale;
+        if let Some(world) = state.world.as_mut() {
+            world.set_pet_scale(f64::from(pet_scale));
+        }
     }
 
     pub fn set_patrol_config(&self, config: PatrolConfig) {
@@ -90,9 +94,11 @@ impl DesktopState {
             let bottom = top.saturating_add(rect.size.height as i32);
             if right > left && bottom > top {
                 let floor = Surface::floor(format!("floor-{left}-{top}"), left, right, bottom, top);
-                // The pet camera backs away after 1.45x, capping projected height.
-                let headroom =
-                    (248.0 * f64::from(pet_scale.min(1.45)) * monitor.scale_factor()).ceil() as i32;
+                // 角色大小最大 145%（窗口 360×440 装不下更大的小黑）。
+                let headroom = (crate::desktop_world::PET_HEIGHT_PX
+                    * f64::from(pet_scale.min(1.45))
+                    * monitor.scale_factor())
+                .ceil() as i32;
                 floors.push((floor, headroom));
             }
         }
@@ -123,6 +129,7 @@ impl DesktopState {
                     floor,
                 );
                 world.set_patrol_config(state.patrol_config);
+                world.set_pet_scale(f64::from(state.pet_scale));
                 state.world = Some(world);
             }
         }

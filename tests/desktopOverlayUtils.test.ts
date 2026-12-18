@@ -13,6 +13,7 @@ import {
   buildHitboxes,
   computeEffectiveHidden,
   computeEffectivePetScale,
+  MAX_PET_SCALE,
 } from '../src/ui/desktopOverlayUtils';
 import type { AppSettings, HitboxRect } from '../src/types/protocol';
 
@@ -176,6 +177,9 @@ describe('buildHitboxes, computeEffectiveHidden, and computeEffectivePetScale', 
     expect(computeEffectivePetScale(1.0, true, 'corner_mini')).toBeGreaterThanOrEqual(0.35);
     expect(computeEffectivePetScale(1.2, true, 'keep')).toBeCloseTo(1.2, 5);
     expect(computeEffectivePetScale(1.2, false, 'corner_mini')).toBeCloseTo(1.2, 5);
+    // 145% 以上窗口装不下：旧设置里存的 250% 按 145% 显示，滑块上限也是 145%
+    expect(computeEffectivePetScale(2.5, false, 'keep')).toBeCloseTo(MAX_PET_SCALE, 5);
+    expect(MAX_PET_SCALE).toBe(1.45);
   });
 });
 

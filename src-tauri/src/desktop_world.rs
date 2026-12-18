@@ -16,6 +16,9 @@ const FLING_STUMBLE_VX: f64 = 350.0;
 /// 撞屏幕边缘后保留的水平速度比例
 const FLING_WALL_BOUNCE: f64 = 0.35;
 
+/// 100% 大小时小黑在屏幕上的高度（逻辑像素），和 desktop_runtime 的 headroom 一致
+pub const PET_HEIGHT_PX: f64 = 248.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoamRange {
@@ -263,6 +266,8 @@ pub struct World {
     patrol_config: PatrolConfig,
     /// 拖拽中按帧平滑的指针速度（px/s），松手时用作抛出初速度
     fling: (f64, f64),
+    /// 设置里的角色大小（1.0 = 100%），决定甩高时屏幕顶要留多少空
+    pet_scale: f64,
 }
 
 impl World {
@@ -302,6 +307,13 @@ impl World {
             gait_distance: 0.0,
             patrol_config,
             fling: (0.0, 0.0),
+            pet_scale: 1.0,
+        }
+    }
+
+    pub fn set_pet_scale(&mut self, pet_scale: f64) {
+        if pet_scale.is_finite() {
+            self.pet_scale = pet_scale.clamp(0.35, 1.45);
         }
     }
 
@@ -587,7 +599,7 @@ impl World {
         }
     }
 
-    /// 抛得太高时在屏幕顶部挡住，保证整只小黑（约 240px 高）留在可见区域里
+    /// 抛得太高时在屏幕顶部挡住，保证整只小黑（100% 时约 248px 高，跟着角色大小变）留在可见区域里
     fn stop_at_ceiling(&mut self, surfaces: &[Surface], scale: f64) {
         let top = surfaces
             .iter()
@@ -595,7 +607,7 @@ impl World {
             .map(|s| s.monitor_top)
             .min();
         if let Some(top) = top {
-            let ceiling = f64::from(top) + 240.0 * scale;
+            let ceiling = f64::from(top) + PET_HEIGHT_PX * self.pet_scale * scale;
             if self.y < ceiling && self.vy < 0.0 {
                 self.y = ceiling;
                 self.vy = 0.0;
@@ -1292,8 +1304,33 @@ mod tests {
             world.step(&[floor()], 1.0 / 60.0, 1.0);
             highest = highest.min(world.y);
         }
-        assert!(highest >= 240.0 - 1e-9, "flew above the screen: {highest}");
+        assert!(highest >= 248.0 - 1e-9, "flew above the screen: {highest}");
         assert_eq!(world.y, 900.0);
+    }
+
+    #[test]
+    fn ceiling_leaves_room_for_a_bigger_pet() {
+        let throw = |pet_scale: f64| {
+            let mut world = World::new(800.0, &floor());
+            world.set_pet_scale(pet_scale);
+            let path: Vec<_> = (0..8)
+                .map(|i| (800.0 + 10.0 * i as f64, 400.0 - 18.0 * i as f64))
+                .collect();
+            drag_path(&mut world, &path);
+            world.release();
+            // 松手后的第二帧起算（第一帧还在松手的位置）
+            world.step(&[floor()], 1.0 / 60.0, 1.0);
+            let mut highest = f64::INFINITY;
+            for _ in 0..150 {
+                world.step(&[floor()], 1.0 / 60.0, 1.0);
+                highest = highest.min(world.y);
+            }
+            highest
+        };
+        // 145% 时脚底至少离屏幕顶 248 × 1.45 px，头不会被甩出屏幕
+        assert!(throw(1.45) >= 248.0 * 1.45 - 1e-9);
+        let (small, big) = (throw(0.5), throw(1.45));
+        assert!(small < big, "{small} vs {big}");
     }
 
     #[test]

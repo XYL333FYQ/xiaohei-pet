@@ -203,6 +203,10 @@ describe('ChatPanels modules', () => {
       }),
     );
 
+    // 角色大小滑块只到 145%：再往上窗口装不下，以前拖到 250% 看起来和 145% 一样大
+    const scaleSlider = host.querySelector<HTMLInputElement>('input[data-field="scale"]');
+    expect(scaleSlider?.max).toBe('1.45');
+
     const ttsToggle = host.querySelector<HTMLInputElement>('input[data-field="tts-enabled"]')!;
     expect(ttsToggle).not.toBeNull();
     expect(ttsToggle.disabled).toBe(false);

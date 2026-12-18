@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
 
 const MIN_PET_SCALE: f32 = 0.5;
-const MAX_PET_SCALE: f32 = 2.5;
+/// 小黑窗口是 360×440，145% 已经顶满；以前滑块能拉到 250%，但 145% 以上看起来一样大。
+const MAX_PET_SCALE: f32 = 1.45;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -276,7 +277,7 @@ mod tests {
             AppSettings {
                 humanoid_variant: HumanoidVariant::White,
                 fullscreen_mode: FullscreenMode::Keep,
-                pet_scale: 2.5,
+                pet_scale: 1.45,
                 roam_range: RoamRange::Wide,
                 roam_frequency: RoamFrequency::High,
                 window_interaction: false,

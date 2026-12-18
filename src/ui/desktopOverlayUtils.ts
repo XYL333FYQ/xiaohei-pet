@@ -101,13 +101,17 @@ export function computeEffectiveHidden(state: EffectiveHiddenState): boolean {
 /**
  * 结合全屏“缩到角落”策略计算有效的舞台缩放比例。
  */
+/** 角色大小范围。小黑窗口是 360×440，145% 已经顶满，再大会被窗口裁掉。 */
+export const MIN_PET_SCALE = 0.5;
+export const MAX_PET_SCALE = 1.45;
+
 export function computeEffectivePetScale(
   baseScale: number,
   fullscreenActive: boolean,
   fullscreenMode: FullscreenMode
 ): number {
   const safeBase = Number.isFinite(baseScale)
-    ? Math.min(Math.max(baseScale, 0.5), 2.5)
+    ? Math.min(Math.max(baseScale, MIN_PET_SCALE), MAX_PET_SCALE)
     : 1.0;
   if (fullscreenActive && fullscreenMode === 'corner_mini') {
     return Math.max(0.35, Number((safeBase * 0.55).toFixed(4)));

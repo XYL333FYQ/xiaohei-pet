@@ -1018,7 +1018,8 @@ export async function bootstrapPetWindow(): Promise<void> {
     const ndcY = -(pos.y / h) * 2 + 1;
 
     if (inTauri) {
-      const distance = 3.0 * Math.max(1, scaleFactor / 1.45);
+      // 角色大小最大 145%，相机不再往后退（以前 145% 以上放大和后退互相抵消，拖了没用）
+      const distance = 3.0;
       if (distance !== camera.position.z) {
         camera.position.z = distance;
         camera.updateMatrixWorld();

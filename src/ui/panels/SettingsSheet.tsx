@@ -26,6 +26,7 @@ import {
   type CompanionSignal,
 } from '../../scene/companion';
 import { isSoundMuted, setSoundMuted } from '../../scene/soundEffects';
+import { MAX_PET_SCALE, MIN_PET_SCALE } from '../desktopOverlayUtils';
 import {
   isTtsEnabled,
   isTtsSupported,
@@ -153,7 +154,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         .then((v) => {
           if (rev === loadVersionRef.current && v) {
             setSettings(v);
-            setScaleDraft(v.pet_scale);
+            setScaleDraft(Math.min(MAX_PET_SCALE, v.pet_scale));
           }
         })
         .catch(() => undefined),
@@ -273,7 +274,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     try {
       const next = await request;
       setSettings(next);
-      setScaleDraft(next.pet_scale);
+      setScaleDraft(Math.min(MAX_PET_SCALE, next.pet_scale));
       await emit('evt_settings_applied', next);
     } catch (err) {
       await loadGeneralData();
@@ -467,8 +468,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               <input
                 data-field="scale"
                 type="range"
-                min={0.5}
-                max={2.5}
+                min={MIN_PET_SCALE}
+                max={MAX_PET_SCALE}
                 step={0.05}
                 value={scaleDraft}
                 onChange={(e) => setScaleDraft(Number(e.target.value))}
