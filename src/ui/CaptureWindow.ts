@@ -2,6 +2,37 @@ import { invoke } from '@tauri-apps/api/core';
 import type { DesktopCapture, DesktopRect } from '../bridge/desktopBridge';
 import './CaptureWindow.css';
 
+export interface SelectionBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * 把框选窗口里的选区（CSS 像素）换算成桌面物理像素。
+ * 截图窗口铺满整个虚拟桌面，左边或上面还有显示器时 geometry.x / y 是负数；
+ * 结果的左上角向下取整、右下角向上取整，保证框到的内容一点不少，且不会超出桌面。
+ */
+export function selectionToDesktopRegion(
+  box: SelectionBox,
+  geometry: DesktopRect,
+  viewport: { width: number; height: number },
+): { x: number; y: number; width: number; height: number } {
+  const sx = geometry.width / Math.max(1, viewport.width);
+  const sy = geometry.height / Math.max(1, viewport.height);
+  const left = Math.max(0, Math.floor(box.left * sx));
+  const top = Math.max(0, Math.floor(box.top * sy));
+  const right = Math.min(geometry.width, Math.ceil((box.left + box.width) * sx));
+  const bottom = Math.min(geometry.height, Math.ceil((box.top + box.height) * sy));
+  return {
+    x: geometry.x + left,
+    y: geometry.y + top,
+    width: Math.max(1, right - left),
+    height: Math.max(1, bottom - top),
+  };
+}
+
 export async function mountCaptureWindow(root: HTMLElement): Promise<void> {
   const geometry = await invoke<DesktopRect>('cmd_capture_geometry');
   const guide = document.createElement('div');
@@ -49,17 +80,15 @@ export async function mountCaptureWindow(root: HTMLElement): Promise<void> {
     start = undefined;
     if (rect.width < 8 || rect.height < 8) { frame.style.display = 'none'; return; }
     finishing = true;
-    const sx = geometry.width / window.innerWidth;
-    const sy = geometry.height / window.innerHeight;
-    const left = Math.floor(rect.left * sx);
-    const top = Math.floor(rect.top * sy);
-    const width = Math.min(geometry.width - left, Math.ceil(rect.width * sx));
-    const height = Math.min(geometry.height - top, Math.ceil(rect.height * sy));
+    const region = selectionToDesktopRegion(rect, geometry, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
     void (async () => {
       await invoke('cmd_set_capture_visible', { visible: false });
       await new Promise(resolve => setTimeout(resolve, 140));
       const attachment = await invoke<DesktopCapture>('cmd_capture_desktop', {
-        target: { kind: 'region', x: geometry.x + left, y: geometry.y + top, width, height },
+        target: { kind: 'region', ...region },
       });
       await close(attachment);
     })().catch(async reason => {

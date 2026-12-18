@@ -599,18 +599,27 @@ impl World {
         }
     }
 
-    /// 抛得太高时在屏幕顶部挡住，保证整只小黑（100% 时约 248px 高，跟着角色大小变）留在可见区域里
+    /// 抛得太高时在屏幕顶部挡住，保证整只小黑（100% 时约 248px 高，跟着角色大小变）留在可见区域里。
+    /// 多块显示器上下不对齐时，按小黑脚下那块屏的顶来挡：不然在矮的那块屏上会被甩进
+    /// 高屏顶部和矮屏顶部之间那块谁也看不见的区域。横着飞进另一块更矮的屏时也一样往下收。
     fn stop_at_ceiling(&mut self, surfaces: &[Surface], scale: f64) {
-        let top = surfaces
-            .iter()
-            .filter(|s| s.kind == SurfaceKind::Floor && s.monitor_top > i32::MIN)
+        let floors_with_top = || {
+            surfaces
+                .iter()
+                .filter(|s| s.kind == SurfaceKind::Floor && s.monitor_top > i32::MIN)
+        };
+        let top = floors_with_top()
+            .filter(|s| s.contains(self.x))
             .map(|s| s.monitor_top)
-            .min();
+            .min()
+            .or_else(|| floors_with_top().map(|s| s.monitor_top).min());
         if let Some(top) = top {
             let ceiling = f64::from(top) + PET_HEIGHT_PX * self.pet_scale * scale;
-            if self.y < ceiling && self.vy < 0.0 {
+            if self.y < ceiling {
                 self.y = ceiling;
-                self.vy = 0.0;
+                if self.vy < 0.0 {
+                    self.vy = 0.0;
+                }
             }
         }
     }
@@ -1331,6 +1340,30 @@ mod tests {
         assert!(throw(1.45) >= 248.0 * 1.45 - 1e-9);
         let (small, big) = (throw(0.5), throw(1.45));
         assert!(small < big, "{small} vs {big}");
+    }
+
+    #[test]
+    fn misaligned_monitors_use_the_ceiling_of_the_screen_under_the_pet() {
+        // 左屏 0..1920，顶在 0；右屏 1920..3840，比左屏低 400px（顶在 400）
+        let left = Surface::floor("floor:left".into(), 0, 1920, 1040, 0);
+        let right = Surface::floor("floor:right".into(), 1920, 3840, 1440, 400);
+        let surfaces = vec![left.clone(), right.clone()];
+        let mut world = World::new(2600.0, &right);
+        let path: Vec<_> = (0..8)
+            .map(|i| (2600.0 + 10.0 * i as f64, 800.0 - 18.0 * i as f64))
+            .collect();
+        drag_path(&mut world, &path);
+        world.release();
+        assert!(world.vy < 0.0);
+        let mut min_y = f64::MAX;
+        for _ in 0..240 {
+            world.step(&surfaces, 1.0 / 60.0, 1.0);
+            min_y = min_y.min(world.y);
+        }
+        assert!(
+            min_y >= 400.0 + PET_HEIGHT_PX - 0.5,
+            "在右边那块较低的屏上，头不能高过它的屏幕顶：min_y={min_y}"
+        );
     }
 
     #[test]

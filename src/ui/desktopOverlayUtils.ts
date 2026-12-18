@@ -316,3 +316,29 @@ export class SettingsSyncCoordinator {
     this.disposed = true;
   }
 }
+
+/**
+ * 盯住 devicePixelRatio 的变化（例如把窗口拖到缩放比例不同的显示器）。
+ * matchMedia 只能监听“当前这个 DPR 不再成立”，所以每次变化后要按新值重新挂一次。
+ */
+export function watchDevicePixelRatio(
+  onChange: (dpr: number) => void,
+  signal?: AbortSignal,
+  win: Pick<Window, 'devicePixelRatio' | 'matchMedia'> = window,
+): void {
+  if (typeof win.matchMedia !== 'function') return;
+  let current: MediaQueryList | null = null;
+  const handler = () => {
+    if (signal?.aborted) return;
+    arm();
+    onChange(win.devicePixelRatio || 1);
+  };
+  const arm = () => {
+    current?.removeEventListener('change', handler);
+    if (signal?.aborted) return;
+    current = win.matchMedia(`(resolution: ${win.devicePixelRatio || 1}dppx)`);
+    current.addEventListener('change', handler);
+  };
+  signal?.addEventListener('abort', () => current?.removeEventListener('change', handler), { once: true });
+  arm();
+}

@@ -27,6 +27,9 @@ const MIN_INTERVAL_MS: Record<InteractionSoundKind, number> = {
   bonk: 700,
 };
 
+/** 挂起的音频恢复得太慢时就放弃这次音效（毫秒）。 */
+const STALE_SOUND_MS = 400;
+
 let audioContext: AudioContext | null = null;
 const lastPlayedAt: Partial<Record<InteractionSoundKind, number>> = {};
 
@@ -117,28 +120,55 @@ export function playInteractionSound(kind: InteractionSoundKind): boolean {
   }
 
   try {
-    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-      void ctx.resume().catch(() => undefined);
-    }
-    const base = ctx.currentTime;
-    if (kind === 'greet') {
-      scheduleTone(ctx, base, 0.065, 1046.5, 1174.66, 0.036, 'sine');
-      scheduleTone(ctx, base + 0.055, 0.085, 1318.51, 1318.51, 0.032, 'sine');
-    } else if (kind === 'pet') {
-      scheduleTone(ctx, base, 0.08, 392.0, 440.0, 0.028, 'triangle');
-      scheduleTone(ctx, base + 0.06, 0.095, 493.88, 523.25, 0.024, 'sine');
-    } else if (kind === 'bonk') {
-      // 摔狠了：一声闷闷的“咚”，接一个往下滑的小“啵～”，音量比其他音效更轻
-      scheduleTone(ctx, base, 0.11, 180.0, 70.0, 0.045, 'sine');
-      scheduleTone(ctx, base + 0.08, 0.22, 660.0, 330.0, 0.018, 'triangle');
-    } else {
-      scheduleTone(ctx, base, 0.14, 320.0, 640.0, 0.032, 'sine');
-      scheduleTone(ctx, base + 0.09, 0.13, 640.0, 440.0, 0.024, 'triangle');
-    }
     lastPlayedAt[kind] = nowMs;
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      // WebView 还没被点过时 AudioContext 会被挂起。等它恢复了再排音，
+      // 恢复太慢（超过 STALE_SOUND_MS）就不播了，免得过一会儿冒出一声不相干的音效。
+      const askedAt = Date.now();
+      void ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === 'running' && Date.now() - askedAt <= STALE_SOUND_MS) {
+            scheduleKind(ctx, kind);
+          }
+        })
+        .catch(() => undefined);
+      return true;
+    }
+    scheduleKind(ctx, kind);
     return true;
   } catch {
     return false;
+  }
+}
+
+function scheduleKind(ctx: AudioContext, kind: InteractionSoundKind): void {
+  const base = ctx.currentTime;
+  if (kind === 'greet') {
+    scheduleTone(ctx, base, 0.065, 1046.5, 1174.66, 0.036, 'sine');
+    scheduleTone(ctx, base + 0.055, 0.085, 1318.51, 1318.51, 0.032, 'sine');
+  } else if (kind === 'pet') {
+    scheduleTone(ctx, base, 0.08, 392.0, 440.0, 0.028, 'triangle');
+    scheduleTone(ctx, base + 0.06, 0.095, 493.88, 523.25, 0.024, 'sine');
+  } else if (kind === 'bonk') {
+    // 摔狠了：一声闷闷的“咚”，接一个往下滑的小“啵～”，音量比其他音效更轻
+    scheduleTone(ctx, base, 0.11, 180.0, 70.0, 0.045, 'sine');
+    scheduleTone(ctx, base + 0.08, 0.22, 660.0, 330.0, 0.018, 'triangle');
+  } else {
+    scheduleTone(ctx, base, 0.14, 320.0, 640.0, 0.032, 'sine');
+    scheduleTone(ctx, base + 0.09, 0.13, 640.0, 440.0, 0.024, 'triangle');
+  }
+}
+
+/**
+ * 在用户第一次按下鼠标时调用：趁这次手势把 AudioContext 建好并恢复，
+ * 后面的传送门、摔晕等不是由点击直接触发的音效也能正常出声。
+ */
+export function primeSoundEffects(): void {
+  if (isSoundMuted()) return;
+  const ctx = getOrCreateContext();
+  if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+    void ctx.resume().catch(() => undefined);
   }
 }
 

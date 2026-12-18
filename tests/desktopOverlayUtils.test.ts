@@ -16,6 +16,7 @@ import {
   MAX_PET_SCALE,
   formatVolumeLabel,
   wheelVolumeSteps,
+  watchDevicePixelRatio,
 } from '../src/ui/desktopOverlayUtils';
 import type { AppSettings, HitboxRect } from '../src/types/protocol';
 
@@ -315,5 +316,44 @@ describe('wheel volume over Xiaohei', () => {
     expect(formatVolumeLabel(46.4)).toBe('音量 46%');
     expect(formatVolumeLabel(130)).toBe('音量 100%');
     expect(formatVolumeLabel(Number.NaN)).toBe('音量 0%');
+  });
+});
+
+describe('watchDevicePixelRatio', () => {
+  it('re-arms on every DPR change and stops after abort', () => {
+    const queries: string[] = [];
+    const lists: Array<{ fire: () => void; removed: boolean }> = [];
+    const win = {
+      devicePixelRatio: 1,
+      matchMedia(query: string) {
+        queries.push(query);
+        let handler: (() => void) | null = null;
+        const entry = { fire: () => handler?.(), removed: false };
+        lists.push(entry);
+        return {
+          addEventListener: (_: string, h: () => void) => {
+            handler = h;
+          },
+          removeEventListener: () => {
+            entry.removed = true;
+          },
+        } as unknown as MediaQueryList;
+      },
+    };
+    const seen: number[] = [];
+    const ac = new AbortController();
+    watchDevicePixelRatio((dpr) => seen.push(dpr), ac.signal, win);
+    expect(queries).toEqual(['(resolution: 1dppx)']);
+
+    win.devicePixelRatio = 1.5;
+    lists[0].fire();
+    expect(seen).toEqual([1.5]);
+    expect(queries[1]).toBe('(resolution: 1.5dppx)');
+    expect(lists[0].removed).toBe(true);
+
+    ac.abort();
+    expect(lists[1].removed).toBe(true);
+    lists[1].fire();
+    expect(seen).toEqual([1.5]);
   });
 });

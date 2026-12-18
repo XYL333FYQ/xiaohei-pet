@@ -40,6 +40,7 @@ import { HeixiuEffect } from './scene/heixiuEffect';
 import {
   disposeSoundEffects,
   playInteractionSound,
+  primeSoundEffects,
 } from './scene/soundEffects';
 import {
   HeadRubDetector,
@@ -57,6 +58,7 @@ import {
   buildHitboxes,
   computeEffectivePetScale,
   formatVolumeLabel,
+  watchDevicePixelRatio,
   wheelVolumeSteps,
 } from './ui/desktopOverlayUtils';
 import { PetContextMenu } from './ui/petContextMenu';
@@ -1288,27 +1290,28 @@ export async function bootstrapPetWindow(): Promise<void> {
     { signal: ac.signal }
   );
 
-  window.addEventListener(
-    'resize',
-    () => {
-      const w = Math.max(1, window.innerWidth);
-      const h = Math.max(1, window.innerHeight);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.setSize(w, h);
-      petPixels = [];
-      silhouette?.reset();
-      petFSM.setViewportSize(w, h);
-      if (cornerMiniActive) {
-        petFSM.setPosition(Math.max(60, w - 96), Math.max(60, h - 32));
-      }
-      syncPetStageTransform();
-      director?.refreshLayoutHitboxes();
-      refreshHitboxes(true);
-    },
-    { signal: ac.signal }
-  );
+  const applyViewport = () => {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(w, h);
+    petPixels = [];
+    silhouette?.reset();
+    petFSM.setViewportSize(w, h);
+    if (cornerMiniActive) {
+      petFSM.setPosition(Math.max(60, w - 96), Math.max(60, h - 32));
+    }
+    syncPetStageTransform();
+    director?.refreshLayoutHitboxes();
+    refreshHitboxes(true);
+  };
+  window.addEventListener('resize', applyViewport, { signal: ac.signal });
+  // 第一次按到小黑时顺手把音频解锁，之后不是点击直接触发的音效（传送门、摔晕）也有声音
+  window.addEventListener('pointerdown', () => primeSoundEffects(), { capture: true, once: true, signal: ac.signal });
+  // 拖到缩放比例不同的显示器时，逻辑尺寸可能不变、resize 不一定触发；单独盯住 DPR 变化，防止画面发糊
+  watchDevicePixelRatio(applyViewport, ac.signal);
 
   // Tauri IPC event listeners (graceful no-ops in browser mode)
   const registerListener = async (

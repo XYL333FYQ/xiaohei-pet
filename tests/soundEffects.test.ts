@@ -6,6 +6,7 @@ import {
   disposeSoundEffects,
   isSoundMuted,
   playInteractionSound,
+  primeSoundEffects,
   setSoundMuted,
 } from '../src/scene/soundEffects';
 
@@ -117,5 +118,47 @@ describe('interaction sound description', () => {
       expect(interactionSoundDescription()).toContain(INTERACTION_SOUND_LABELS[kind]);
     }
     expect(interactionSoundDescription()).toContain('咚');
+  });
+});
+
+describe('suspended audio (WebView autoplay rule)', () => {
+  it('waits for the context to resume, then plays', async () => {
+    const { FakeAudioContext, peakGains, resume } = createAudioContextMock();
+    class Suspended extends FakeAudioContext {
+      state: AudioContextState = 'suspended';
+    }
+    resume.mockImplementation(async function (this: { state: AudioContextState }) {
+      this.state = 'running';
+    });
+    vi.stubGlobal('AudioContext', Suspended);
+    vi.stubGlobal('localStorage', createStorageMock());
+    expect(playInteractionSound('portal')).toBe(true);
+    expect(peakGains).toHaveLength(0);
+    await vi.waitFor(() => expect(peakGains.length).toBeGreaterThan(0));
+  });
+
+  it('drops the sound instead of playing it late when the context stays blocked', async () => {
+    const { FakeAudioContext, peakGains, resume } = createAudioContextMock();
+    class Suspended extends FakeAudioContext {
+      state: AudioContextState = 'suspended';
+    }
+    resume.mockRejectedValue(new Error('blocked'));
+    vi.stubGlobal('AudioContext', Suspended);
+    vi.stubGlobal('localStorage', createStorageMock());
+    playInteractionSound('bonk');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(peakGains).toHaveLength(0);
+  });
+
+  it('primeSoundEffects resumes the context on the first press', () => {
+    const { FakeAudioContext, resume } = createAudioContextMock();
+    class Suspended extends FakeAudioContext {
+      state: AudioContextState = 'suspended';
+    }
+    vi.stubGlobal('AudioContext', Suspended);
+    vi.stubGlobal('localStorage', createStorageMock());
+    primeSoundEffects();
+    expect(resume).toHaveBeenCalledTimes(1);
   });
 });
