@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { BellRing, X } from 'lucide-react';
 import { ModalSheet } from '../components/ApplePrimitives';
@@ -6,6 +6,7 @@ import {
   formatReminderMinutes,
   normalizeReminderRequest,
   REMINDER_MAX_MINUTES,
+  reminderMinutesError,
   type ReminderListItem,
 } from '../../scene/companionTimer';
 /* ------------------ 5. 自定义提醒弹层 ------------------ */
@@ -16,6 +17,7 @@ interface ReminderSheetProps {
 }
 
 const PRESETS = [5, 10, 25, 45, 60];
+
 
 /**
  * 计时在桌宠窗口里跑（小黑说提醒），这里只负责发“加一个 / 取消一个”的请求，
@@ -46,13 +48,12 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
   }, [open]);
 
   const request = normalizeReminderRequest({ label, minutes });
+  const minutesError = request ? '' : reminderMinutesError(minutes);
+  const minutesErrorId = useId();
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!request) {
-      setStatusMsg(`时间请填 1 到 ${REMINDER_MAX_MINUTES} 之间的分钟数。`);
-      return;
-    }
+    if (!request) return;
     void emit('evt_reminder_add', request)
       .then(() => {
         setStatusMsg(`好的，${formatReminderMinutes(request.minutes)}后小黑提醒你“${request.label}”。`);
@@ -114,10 +115,22 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
                 onChange={(e) => setMinutes(e.target.value)}
                 className="apple-input w-[72px] px-2 py-1 text-[12.5px]"
                 aria-label="分钟数"
+                aria-invalid={minutesError ? true : undefined}
+                aria-describedby={minutesError ? minutesErrorId : undefined}
               />
               <span style={{ color: 'var(--text-secondary)' }}>分钟</span>
             </span>
           </div>
+          {minutesError && (
+            <p
+              id={minutesErrorId}
+              data-field="reminder-minutes-error"
+              className="text-[12px] font-normal"
+              style={{ color: 'var(--danger)' }}
+            >
+              {minutesError}
+            </p>
+          )}
         </div>
 
         <button

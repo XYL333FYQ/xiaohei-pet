@@ -248,6 +248,20 @@ export function normalizeReminderRequest(payload: unknown): ReminderRequest | nu
   return { label: text || '该休息一下啦', minutes: whole };
 }
 
+/** 分钟数填得不对时，按钮旁边说清楚为什么点不了。填对了返回空字符串。 */
+export function reminderMinutesError(raw: string): string {
+  const text = raw.trim();
+  if (!text) return '先填多少分钟以后提醒。';
+  const value = Number(text);
+  if (!Number.isFinite(value)) return '分钟数只能填数字。';
+  const whole = Math.round(value);
+  if (whole < 1) return '最少 1 分钟。';
+  if (whole > REMINDER_MAX_MINUTES) {
+    return `最长 ${formatReminderMinutes(REMINDER_MAX_MINUTES)}（${REMINDER_MAX_MINUTES} 分钟），请填小一点。`;
+  }
+  return '';
+}
+
 /** 面板上显示的提醒列表：还剩几分钟（不足 1 分钟按 1 分钟算）。 */
 export interface ReminderListItem {
   id: string;

@@ -46,6 +46,7 @@ import {
   type CloudStatus,
   type PresenceState,
   type SavedMemory,
+  SETTINGS_TABS,
   type SettingsTab,
 } from '../chatTypes';
 import {
@@ -410,12 +411,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             setStatusMsg('');
             onTabChange(tab);
           }}
-          options={[
-            { value: 'general', label: '桌面' },
-            { value: 'cloud', label: '模型' },
-            { value: 'companion', label: '陪伴' },
-            { value: 'memory', label: '记忆' },
-          ]}
+          options={SETTINGS_TABS}
         />
 
         {/* -------- 桌面页 -------- */}

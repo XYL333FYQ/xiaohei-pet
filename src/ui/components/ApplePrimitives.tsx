@@ -13,6 +13,52 @@ interface ModalSheetProps {
   children: React.ReactNode;
 }
 
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]',
+  '[contenteditable="true"]',
+].join(',');
+
+/** 面板里按 Tab 能停到的元素，顺序就是 Tab 的顺序（不处理正数 tabindex，本项目没用到）。 */
+export function tabbableWithin(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.tabIndex < 0) return false;
+    if ((el as HTMLButtonElement).disabled) return false;
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    return true;
+  });
+}
+
+/**
+ * 面板打开时把 Tab / Shift+Tab 留在面板里：到了最后一个再按 Tab 回到第一个，
+ * 反过来也一样；焦点意外跑到面板外时，下一次 Tab 把它拉回面板。
+ */
+export function trapTabWithin(root: HTMLElement, e: KeyboardEvent): void {
+  const items = tabbableWithin(root);
+  if (items.length === 0) {
+    e.preventDefault();
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  const inside = !!active && root.contains(active);
+  if (e.shiftKey) {
+    if (!inside || active === first || active === root) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (!inside || active === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 export const ModalSheet: React.FC<ModalSheetProps> = ({
   open,
   title,
@@ -26,7 +72,12 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
 }) => {
   const titleId = useId();
   const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  // onClose 常是每次渲染新建的箭头函数。放进 ref，避免父组件一重渲染（切页签、收到新消息）
+  // 就把下面的副作用拆了重装：那样会先把焦点还给面板外的按钮，再跳回关闭按钮。
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -35,9 +86,16 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
       closeBtnRef.current?.focus();
     });
     const onKeyDown = (e: KeyboardEvent) => {
+      const section = sectionRef.current;
       if (e.key === 'Escape') {
+        // 面板里的下拉菜单开着时，Esc 只关下拉菜单（由 AppleSelect 自己处理），不关整个面板
+        if (section?.querySelector('[aria-haspopup="listbox"][aria-expanded="true"]')) return;
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === 'Tab' && section) {
+        trapTabWithin(section, e);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -46,7 +104,7 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       previousFocusRef.current?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) {
     return null;
@@ -66,6 +124,7 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
       }}
     >
       <section
+        ref={sectionRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -204,10 +263,44 @@ export function SegmentedControl<T extends string>({
   disabled = false,
   dataPrefix,
 }: SegmentedControlProps<T>): React.ReactElement {
+  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeIndex = options.findIndex((opt) => opt.value === value);
+  // 只有选中的那一项进 Tab 顺序（没有选中项时用第一项），其余用方向键切换
+  const tabStop = activeIndex >= 0 ? activeIndex : 0;
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (disabled || options.length === 0) return;
+    const current = buttonRefs.current.findIndex((btn) => btn === document.activeElement);
+    const from = current >= 0 ? current : tabStop;
+    let next: number;
+    switch (e.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        next = (from + 1) % options.length;
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        next = (from - 1 + options.length) % options.length;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = options.length - 1;
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    buttonRefs.current[next]?.focus();
+    if (options[next].value !== value) onChange(options[next].value);
+  };
+
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
+      onKeyDown={onKeyDown}
       className="grid gap-1 rounded-[10px] p-1"
       style={{
         gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`,
@@ -215,15 +308,19 @@ export function SegmentedControl<T extends string>({
         border: '1px solid var(--border-subtle)',
       }}
     >
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const active = opt.value === value;
         return (
           <button
             key={opt.value}
+            ref={(el) => {
+              buttonRefs.current[idx] = el;
+            }}
             type="button"
             role="tab"
             aria-selected={active}
             aria-pressed={active}
+            tabIndex={idx === tabStop ? 0 : -1}
             disabled={disabled}
             {...(dataPrefix ? { [`data-${dataPrefix}`]: opt.value } : {})}
             onClick={() => onChange(opt.value)}

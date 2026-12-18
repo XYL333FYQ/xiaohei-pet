@@ -388,7 +388,7 @@ pub fn cmd_set_focus(
     }
     set_focus_mode(&app, mode)
 }
-pub const WATCH_NEEDS_KEY: &str = "陪看要用云端模型看画面，请先在设置的「云端」里填好 DeepSeek API Key";
+pub const WATCH_NEEDS_KEY: &str = "陪看要用云端模型看画面，请先在设置的「模型」里填好 DeepSeek API Key";
 pub fn toggle_watch(app: &AppHandle) -> Result<(), String> {
     let action = match lock(app).status.watch {
         Watch::Active => "pause",
