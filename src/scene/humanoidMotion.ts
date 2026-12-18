@@ -9,6 +9,8 @@ const SIDES = ['left', 'right'] as const;
 const RADIANS_PER_DEGREE = Math.PI / 180;
 /** 起跳前下蹲蓄力的时长，和桌面物理（desktop_world.rs 的 JUMP_WINDUP_SEC）一致 */
 export const JUMP_WINDUP_SEC = 0.16;
+/** 落地踉跄时，手从空中放下来的时长 */
+export const LAND_ARM_CARRY_SEC = 0.42;
 /** 伸懒腰：抬手 0.8 秒、举过头顶伸展、2.3 秒后放下 */
 const STRETCH_RAISE_SEC = 0.8;
 const STRETCH_LOWER_AT = 2.3;
@@ -245,6 +247,11 @@ function sampleArm(
     elbowRoll = 0;
     wristRoll = 0.25 * flail * wind;
   } else if (anim === 'stumble') {
+    // 刚落地那一下手还举在空中，约 0.4 秒里从头顶往身前放下来稳住身子，
+    // 不再一帧之内从空中的姿势切到踉跄（以前像换了一个片段）
+    const carry = 1 - easeMotion(extra.elapsed / LAND_ARM_CARRY_SEC);
+    upperPitch += 2.4 * carry;
+    elbowFlex -= 0.3 * carry * (1 - carry);
     upperPitch -= 0.44 * contact - 0.18 * balance * mirror;
     upperYaw -= 0.53 * contact;
     upperRoll -= 0.79 * contact + 0.39 * balance * mirror;

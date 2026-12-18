@@ -55,6 +55,14 @@ const TAIL_SIDE_CURL = 0.8;
 const LIFT_DEADBAND = 0.012;
 const TAIL_TIP_LIFT = -0.22;
 export const STAND_UP_SEC = 0.75;
+/** 屁股落到窗沿/椅面那一下的“顿”：身子往下沉一点、上身往前一点头，再回正 */
+export const SEAT_SETTLE_SEC = 0.36;
+const SEAT_SETTLE_SINK = 0.014;
+const SEAT_SETTLE_NOD = 0.11;
+/** 0→1→0 的一次起伏，u 超出 [0,1] 时为 0 */
+export function seatSettleCurve(u: number): number {
+  return u <= 0 || u >= 1 ? 0 : Math.sin(Math.PI * u) * (1 - 0.35 * u);
+}
 
 const PHYSICS_LOCKED_ANIMS = new Set<BaseAnimType>([
   'sit',
@@ -412,6 +420,9 @@ function createVrmRigAdapter(
   let tailTuck = 0;
   let motion: RigMotion = { seatSupport: chair ? 'floor' : 'window', progress: 0, airSpeed: 0, impact: 0, facing: 1 };
   let seated = 0;
+  let seatContact = 0;
+  let seatSettleT = -1;
+  let seatSettle = 0;
   let walkPosition = 0;
   let prevWalkPosition = 0;
   let lastTarget = 0;
@@ -658,8 +669,9 @@ function createVrmRigAdapter(
     const bodyYaw = THREE.MathUtils.degToRad(currentPose.body_yaw);
     const lean = THREE.MathUtils.degToRad(currentPose.body_lean);
     applyHumanoidWithOffset(bones.hips, 0, bodyYaw, 0);
-    applyHumanoidWithOffset(bones.spine, -spineOffset, 0, lean * 0.65);
-    applyHumanoidWithOffset(bones.chest, -spineOffset, 0, lean * 0.35);
+    const settleNod = SEAT_SETTLE_NOD * seatSettle;
+    applyHumanoidWithOffset(bones.spine, -spineOffset - settleNod * 0.45, 0, lean * 0.65);
+    applyHumanoidWithOffset(bones.chest, -spineOffset - settleNod * 0.55, 0, lean * 0.35);
   };
 
   const updateBasePose = (alpha: number, dt = 0, immediateVrmaInit = false): void => {
@@ -673,6 +685,10 @@ function createVrmRigAdapter(
       ? THREE.MathUtils.clamp(seated + (sitting ? dt / SIT_DOWN_SEC : -dt / STAND_UP_SEC), 0, 1)
       : 0;
     const seatBlend = easeMotion(seated);
+    if (seatBlend <= 0) seatContact = 0;
+    if (seatSettleT >= 0 && dt > 0) seatSettleT += dt;
+    if (seatSettleT > SEAT_SETTLE_SEC || !sitting) seatSettleT = -1;
+    seatSettle = seatSettleT >= 0 ? seatSettleCurve(seatSettleT / SEAT_SETTLE_SEC) : 0;
     chairAndMask.update(seatBlend, motion, leaving);
     tailTuck = seatBlend > 0.01 && motion.seatSupport === 'window'
       ? easeMotion(seatBlend / 0.72)
@@ -828,7 +844,11 @@ function createVrmRigAdapter(
     {
       const def = activeClipId ? getVrmaClip(activeClipId) : undefined;
       keepHandsOffFace(dt, vrmaWeight, !!def?.handsNearFace, { left: leftOverride, right: rightOverride });
-      keepHandsOutOfSkirt(dt, { left: leftOverride, right: rightOverride });
+      keepHandsOutOfSkirt(
+        dt,
+        { left: leftOverride, right: rightOverride },
+        vrmaWeight > 0.5 && !!def && def.category !== 'base'
+      );
     }
 
     // 同步矩阵确保下方脚踝与骨盆世界坐标即刻反映本帧骨骼变化
@@ -856,13 +876,18 @@ function createVrmRigAdapter(
       const seatY = motion.seatSupport === 'floor' ? seatSurface : 0;
       const pelvis = from + seatY + pelvisPadding - localHeight(bones.hips);
       const contact = easeMotion((seatBlend - 0.12) / 0.78);
+      // 刚坐实的那一刻起一次小小的下沉和点头，之前是直接停住，像被钉在窗沿上
+      if (contact >= 0.999 && seatContact < 0.999 && currentAnim !== 'idle') seatSettleT = 0;
+      seatContact = contact;
       // 先脚部承重过渡，再将重心平滑移至椅面/窗沿
       const seatedY = THREE.MathUtils.lerp(dampedFootAnchor, pelvis, contact);
       // 坐地面椅子时脚不能穿进地板：上一个动捕动作还在淡出、腿还没弯下来时，
       // 先等腿弯，身体再落到椅面上（窗沿坐姿是腿悬空，不受这条限制）。
       // 完全坐稳后让位给椅面高度（坐姿脚掌本就略低于站立地面），只在过渡中托底。
       const floorGuard = footAnchor - contact * contact * 0.06 * targetHeight;
-      vrm.scene.position.y = motion.seatSupport === 'floor' ? Math.max(seatedY, floorGuard) : seatedY;
+      vrm.scene.position.y =
+        (motion.seatSupport === 'floor' ? Math.max(seatedY, floorGuard) : seatedY) -
+        SEAT_SETTLE_SINK * targetHeight * seatSettle;
     } else if (anim === 'fall' || anim === 'jump') {
       vrm.scene.position.y = floorHeight + airborneOffset * (1 - easeMotion(animElapsed / 0.34));
     } else if (!physicsLocked && vrmaGroundBlend < 0.999) {
@@ -984,18 +1009,38 @@ function createVrmRigAdapter(
     upper.quaternion.copy(parentQ.invert().multiply(worldQ));
     upper.updateMatrixWorld(true);
   };
-  const keepHandsOutOfSkirt = (dt: number, skip: { left: boolean; right: boolean }): void => {
+  const keepHandsOutOfSkirt = (
+    dt: number,
+    skip: { left: boolean; right: boolean },
+    inClip: boolean
+  ): void => {
     const alpha = dt > 0 ? 1 - Math.exp(-12 * dt) : 1;
     root.updateMatrixWorld(true);
     for (const side of ['left', 'right'] as const) {
-      // 先按上一帧的角度打开，再看还差多少，补上；这样不会每帧来回抖
+      if (inClip) {
+        // 打招呼、跳舞这类动捕片段里手的路线难预料：先按上一帧的角度打开，再看还差多少补上，角度慢慢才收，不会来回抖
+        rotateUpperArmOut(side, skirtGuard[side]);
+        const more = skip[side] ? 0 : skirtOutAngle(side);
+        const target = skip[side] ? 0 : skirtGuard[side] + more;
+        const relax = more <= 1e-4 ? skirtGuard[side] * (1 - alpha * 0.08) : target;
+        const next = skirtGuard[side] + (relax - skirtGuard[side]) * alpha;
+        if (next > skirtGuard[side]) rotateUpperArmOut(side, next - skirtGuard[side]);
+        skirtGuard[side] = Math.max(0, next);
+        continue;
+      }
+      // 回到待机、走路这类常驻动作后，按这一帧原本的手位算要打开多少，跟着收回来。
+      // 以前片段里攒下的角度要 4 秒才慢慢落，片段结束时手会先往外甩一下再一点点挪回。
+      const need = skip[side] ? 0 : skirtOutAngle(side);
+      const rate = need > skirtGuard[side] ? alpha : alpha * 0.35;
+      skirtGuard[side] += (need - skirtGuard[side]) * rate;
+      if (skirtGuard[side] < 1e-4) {
+        skirtGuard[side] = 0;
+        continue;
+      }
       rotateUpperArmOut(side, skirtGuard[side]);
-      const more = skip[side] ? 0 : skirtOutAngle(side);
-      const target = skip[side] ? 0 : skirtGuard[side] + more;
-      const relax = more <= 1e-4 ? skirtGuard[side] * (1 - alpha * 0.08) : target;
-      const next = skirtGuard[side] + (relax - skirtGuard[side]) * alpha;
-      if (next > skirtGuard[side]) rotateUpperArmOut(side, next - skirtGuard[side]);
-      skirtGuard[side] = Math.max(0, next);
+      // 平滑后还差一点时这一帧直接补齐，保证手不插进裙摆
+      const rest = skip[side] ? 0 : skirtOutAngle(side);
+      if (rest > 0.01) rotateUpperArmOut(side, rest);
     }
   };
   const keepHandsOffFace = (dt: number, weight: number, allow: boolean, skip: { left: boolean; right: boolean }): void => {
