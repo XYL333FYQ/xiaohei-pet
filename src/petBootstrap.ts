@@ -58,6 +58,7 @@ import { PetContextMenu } from './ui/petContextMenu';
 import { PetEmoteOverlay } from './ui/petEmoteOverlay';
 import { PetGestureHintController } from './ui/petGestureHint';
 import { PetStatusCapsule } from './ui/petStatusCapsule';
+import { welcomeMessage } from './scene/welcome';
 import type {
   HumanoidVariant,
   AppSettings,
@@ -1451,4 +1452,13 @@ export async function bootstrapPetWindow(): Promise<void> {
   }
   syncVisibilityAndFullscreen();
   await formCoordinator.setVariant(currentSettings.humanoid_variant);
+  // 模型加载完、小黑站出来以后才说欢迎语；全屏或老板键隐藏时先存着，等能看见再说，说出口才记“介绍过了”
+  if (inTauri && !disposed) {
+    const pending = await invoke<boolean>('cmd_welcome_pending').catch(() => false);
+    if (pending && !disposed) {
+      director?.speakLocalNotice(welcomeMessage(liveShortcuts), 6.5, true, true, () => {
+        void invoke('cmd_welcome_shown').catch((error) => console.debug('Welcome marker', error));
+      });
+    }
+  }
 }

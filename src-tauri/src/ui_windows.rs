@@ -209,27 +209,51 @@ pub fn open_preferences(app: &AppHandle) -> Result<(), String> {
 pub fn open_watch(app: &AppHandle) -> Result<(), String> {
     push_chat_input(app, Input::Watch)
 }
-pub fn onboarding(app: &AppHandle) {
-    let path = app.state::<crate::DataDirectory>().0.join("introduced-v2");
-    if path.is_file() {
-        return;
+/// 第一次启动时的欢迎气泡由前端在小黑真正显示出来以后再说，说过了才记下“介绍过了”。
+/// 这样启动时正在全屏或按了老板键，也不会把这次欢迎白白记成已经说过。
+fn welcome_marker(app: &AppHandle) -> std::path::PathBuf {
+    app.state::<crate::DataDirectory>().0.join("introduced-v2")
+}
+fn welcome_pending_at(path: &std::path::Path) -> bool {
+    !path.is_file()
+}
+fn mark_welcome_shown_at(path: &std::path::Path) -> Result<(), String> {
+    std::fs::write(path, b"2").map_err(|e| format!("记录欢迎状态失败：{e}"))
+}
+#[tauri::command]
+pub fn cmd_welcome_pending(window: WebviewWindow, app: AppHandle) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("当前窗口无权读取欢迎状态".into());
     }
-    // 取消首次启动弹出聊天大窗，改为向桌宠主窗发送轻量欢迎气泡事件
-    if app
-        .emit_to(
-            "main",
-            "evt_pet_welcome",
-            "你好呀，我是小黑！双击我或按 Alt+C 就能聊天，右键还有更多功能。",
-        )
-        .is_ok()
-    {
-        let _ = std::fs::write(path, b"2");
+    Ok(welcome_pending_at(&welcome_marker(&app)))
+}
+#[tauri::command]
+pub fn cmd_welcome_shown(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("当前窗口无权记录欢迎状态".into());
     }
+    mark_welcome_shown_at(&welcome_marker(&app))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn welcome_stays_pending_until_it_was_actually_shown() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let path = std::env::temp_dir().join(format!("xiaohei-welcome-{unique}"));
+        let _ = std::fs::remove_file(&path);
+        assert!(welcome_pending_at(&path));
+        // 只读状态不会写标记，没说出口就一直算“还没介绍”
+        assert!(welcome_pending_at(&path));
+        mark_welcome_shown_at(&path).unwrap();
+        assert!(!welcome_pending_at(&path));
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn watch_input_serializes_with_watch_kind() {

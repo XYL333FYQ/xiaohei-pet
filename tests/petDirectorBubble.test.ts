@@ -5,6 +5,7 @@ import { FormCoordinator } from '../src/scene/formCoordinator';
 import { HeixiuEffect } from '../src/scene/heixiuEffect';
 import { PetFSM } from '../src/scene/petFSM';
 import { ensureBubbleTheme, PetDirector, plainBubbleText } from '../src/scene/petDirector';
+import { welcomeMessage } from '../src/scene/welcome';
 
 const tauri = vi.hoisted(() => {
   const listeners = new Map<string, (e: { payload: unknown }) => void>();
@@ -101,7 +102,7 @@ describe('PetDirector adaptive clickable bubble', () => {
 
     // 触发超长回复气泡
     const longReply = '这是一段超过九十六个字的完整回复内容，用来验证头顶气泡不会写死在112px高度并会在末尾优雅展示省略号以及引导用户点击打开聊天大窗查看完整历史消息。'.repeat(2);
-    tauri.listeners.get('evt_pet_welcome')?.({ payload: longReply });
+    director.speakLocalNotice(longReply, 5.5, true);
 
     expect(bubble!.style.display).toBe('flex');
     expect(bubble!.textContent).toContain('…');
@@ -160,7 +161,7 @@ describe('PetDirector adaptive clickable bubble', () => {
     const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
     const start = performance.now();
 
-    tauri.listeners.get('evt_pet_welcome')?.({ payload: '早上好，今天的天气很适合出门走走，记得带伞哦' });
+    director.speakLocalNotice('早上好，今天的天气很适合出门走走，记得带伞哦', 5.5, true);
     tts.speaking = true;
     director.step(0.016, start + 6_000);
     expect(bubble.style.display).toBe('flex');
@@ -178,7 +179,7 @@ describe('PetDirector adaptive clickable bubble', () => {
     director.step(0.016, noticeAt + Array.from(notice).length * 75 + 100);
     expect(bubble.style.display).toBe('none');
 
-    tauri.listeners.get('evt_pet_welcome')?.({ payload: '这句一直没念完' });
+    director.speakLocalNotice('这句一直没念完', 5.5, true);
     tts.speaking = true;
     director.step(0.016, performance.now() + 5_500 + 20_100);
     expect(bubble.style.display).toBe('none');
@@ -228,6 +229,49 @@ describe('PetDirector adaptive clickable bubble', () => {
     director.step(0.016, performance.now() + 20_000);
     director.step(0.016, performance.now() + 20_100);
     expect(bubble.style.display).toBe('none');
+
+    director.dispose();
+    pet.dispose();
+    model.dispose();
+    heixiu.dispose();
+  });
+
+  it('keeps the first-run welcome until Xiaohei can be seen, and only then marks it as said', async () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const scene = new THREE.Scene();
+    const heixiu = new HeixiuEffect({ transitionDurationSec: 0 });
+    scene.add(heixiu.group);
+    const bones = new BoneController();
+    const model = new FormCoordinator({
+      scene,
+      heixiu,
+      fetchBuffer: async () => new ArrayBuffer(8),
+      loadAdapter: async () => ({
+        kind: 'humanoid', root: new THREE.Group(), update: vi.fn(), setBaseAnim: vi.fn(), applyPose: vi.fn(),
+        setGazeTarget: vi.fn(), setSpeechActive: vi.fn(), getWorldBounds: () => new THREE.Box3(), dispose: vi.fn(),
+      }),
+    });
+    const pet = new PetFSM({ formCoordinator: model, boneController: bones, heixiu });
+    let visible = false;
+    const director = new PetDirector({
+      root, pet, bones, model, heixiu, isAvailable: () => visible, onOpenChat: vi.fn(), onHitboxChange: vi.fn(),
+    });
+    await director.start();
+    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
+
+    const shown = vi.fn();
+    const message = welcomeMessage({ chat: 'Ctrl+Alt+C' });
+    expect(message).toContain('按 Ctrl+Alt+C');
+    director.speakLocalNotice(message, 6.5, true, true, shown);
+    director.step(0.016, performance.now());
+    // 全屏或老板键隐藏着：不说，也不记成“说过了”
+    expect(bubble.style.display).toBe('none');
+    expect(shown).not.toHaveBeenCalled();
+
+    visible = true;
+    director.step(0.016, performance.now());
+    expect(bubble.textContent).toContain('你好呀，我是小黑');
+    expect(shown).toHaveBeenCalledTimes(1);
 
     director.dispose();
     pet.dispose();
@@ -302,7 +346,7 @@ describe('PetDirector adaptive clickable bubble', () => {
     expect(officeBadge.style.cssText).not.toMatch(/rgba\(250|rgba\(15, ?23, ?42/);
 
     // 当超高发言气泡占据顶部 12..232px 时，officeBadge 自动降位避让至发言气泡下方安全位置
-    tauri.listeners.get('evt_pet_welcome')?.({ payload: '这是一段很长的说话内容测试避让逻辑' });
+    director.speakLocalNotice('这是一段很长的说话内容测试避让逻辑', 5.5, true);
     expect(parseInt(officeBadge.style.bottom, 10)).toBeLessThan(212);
 
     director.dispose();
@@ -328,5 +372,13 @@ describe('bubble theme', () => {
       expect(light).toContain(`--xh-bubble-${name}:`);
       expect(dark).toContain(`--xh-bubble-${name}:`);
     }
+  });
+});
+
+describe('welcomeMessage', () => {
+  it('names the chat shortcut that is really registered, or only double-click when none is', () => {
+    expect(welcomeMessage({ chat: 'Alt+C' })).toBe('你好呀，我是小黑！双击我或按 Alt+C 就能聊天，右键还有更多功能。');
+    expect(welcomeMessage({ chat: null })).toBe('你好呀，我是小黑！双击我就能聊天，右键还有更多功能。');
+    expect(welcomeMessage({})).not.toContain('Alt+C');
   });
 });

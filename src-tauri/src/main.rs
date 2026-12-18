@@ -240,6 +240,8 @@ fn main() {
             win_platform::cmd_update_hitboxes,
             win_platform::cmd_adjust_system_volume,
             win_platform::cmd_double_click_ms,
+            ui_windows::cmd_welcome_pending,
+            ui_windows::cmd_welcome_shown,
             animations::cmd_list_custom_animations,
             animations::cmd_read_custom_animation,
             animations::cmd_open_animations_dir,

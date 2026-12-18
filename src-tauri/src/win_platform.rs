@@ -326,12 +326,6 @@ pub fn cmd_overlay_ready(
     let fullscreen = detect_foreground_fullscreen(window_hwnd_raw(&window));
     let mut policy = state.policy();
     policy.fullscreen = fullscreen;
-    if !policy.ready {
-        let app = window.app_handle().clone();
-        tauri::async_runtime::spawn(async move {
-            crate::ui_windows::onboarding(&app);
-        });
-    }
     policy.ready = true;
     Ok(OverlaySnapshot {
         hidden: policy.boss_hidden,

@@ -131,7 +131,7 @@ export class PetDirector {
   private readonly listeners: UnlistenFn[] = [];
   private speechUntil = 0;
   /** 小黑隐藏/全屏/正在思考时到点的番茄钟和提醒，等小黑能说话了再补上 */
-  private heldNotices: { message: string; seconds: number }[] = [];
+  private heldNotices: { message: string; seconds: number; onShown?: () => void }[] = [];
   private cancelTts: (() => void) | null = null;
   private cachedBubbleHitbox: HitboxRect | null = null;
   private cachedOfficeHitbox: HitboxRect | null = null;
@@ -427,11 +427,6 @@ export class PetDirector {
         this.autonomy(true);
       }).then(attach),
       listen<boolean>('evt_focus_changed', ({ payload }) => this.setQuiet(payload)).then(attach),
-      listen<string>('evt_pet_welcome', ({ payload }) => {
-        if (typeof payload === 'string' && payload.trim() && this.options.isAvailable()) {
-          this.speak(payload, 5.5);
-        }
-      }).then(attach),
       listen<string>('evt_office_badge', ({ payload }) => {
         this.officeStatus = payload;
         this.updateOfficeBadge();
@@ -627,22 +622,29 @@ export class PetDirector {
    * 本地提醒气泡。holdUntilVisible 用于番茄钟、自定义提醒这类用户自己定的事：
    * 小黑暂时说不了话（隐藏、全屏、正在思考）时不丢，等能说了再补上。
    */
-  speakLocalNotice(message: string, seconds = 5.0, bypassQuiet = false, holdUntilVisible = false): void {
+  speakLocalNotice(
+    message: string,
+    seconds = 5.0,
+    bypassQuiet = false,
+    holdUntilVisible = false,
+    onShown?: () => void,
+  ): void {
     if (!this.canSpeakNow()) {
-      if (holdUntilVisible) this.holdNotice(message, seconds);
+      if (holdUntilVisible) this.holdNotice(message, seconds, onShown);
       return;
     }
     if (!bypassQuiet && this.quiet) return;
     this.speak(message, seconds);
+    onShown?.();
   }
 
   private canSpeakNow(): boolean {
     return this.options.isAvailable() && !this.thinkingActive && this.source !== 'direct';
   }
 
-  private holdNotice(message: string, seconds: number): void {
+  private holdNotice(message: string, seconds: number, onShown?: () => void): void {
     this.heldNotices = this.heldNotices.filter((item) => item.message !== message);
-    this.heldNotices.push({ message, seconds });
+    this.heldNotices.push({ message, seconds, onShown });
     // 最多补 3 条，太旧的就不说了
     if (this.heldNotices.length > 3) this.heldNotices.shift();
   }
@@ -765,6 +767,7 @@ export class PetDirector {
     if (this.heldNotices.length && !this.speechUntil && this.canSpeakNow()) {
       const held = this.heldNotices.shift()!;
       this.speak(held.message, held.seconds);
+      held.onShown?.();
     }
     this.choreography.step(dt);
     // 开了朗读时，气泡等这句念完再收（最多多留 20 秒，防止语音引擎不回调）
