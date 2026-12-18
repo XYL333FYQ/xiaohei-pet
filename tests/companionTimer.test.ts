@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CompanionTimer, type CompanionTimerEvent } from '../src/scene/companionTimer';
+import { AWAY_IDLE_SEC, CompanionTimer, type CompanionTimerEvent } from '../src/scene/companionTimer';
 
 describe('CompanionTimer', () => {
   it('transitions pomodoro focus -> break -> idle even while quiet mode is active', () => {
@@ -97,5 +97,91 @@ describe('CompanionTimer', () => {
     timer.startPomodoro(10, 2);
     timer.step(60, { quiet: false, hidden: false });
     expect(onEvent).toHaveBeenCalledTimes(1); // 仅首次启动时触发一次
+  });
+
+  it('counts wall-clock time once even when the render loop and the background timer both tick', () => {
+    // 复现旧问题：渲染循环每帧推进 + 后台 15 秒定时器再推进，25 分钟的番茄钟 12.5 分钟就响
+    let nowMs = 1_000_000;
+    const events: CompanionTimerEvent[] = [];
+    const timer = new CompanionTimer({ now: () => nowMs, sedentaryIntervalSec: 3600, onEvent: (e) => events.push(e) });
+    const ctx = { quiet: false, hidden: false, nowDate: new Date(2026, 5, 1, 14, 0, 0) };
+    timer.tick(ctx);
+    timer.startPomodoro(25, 5);
+    // 24 FPS 渲染循环 + 每 15 秒一次后台 tick，跑 12.5 分钟
+    const frameMs = 1000 / 24;
+    let nextBackground = nowMs + 15_000;
+    const end = nowMs + 12.5 * 60_000;
+    while (nowMs < end) {
+      nowMs += frameMs;
+      timer.tick(ctx);
+      if (nowMs >= nextBackground) {
+        timer.tick(ctx);
+        nextBackground += 15_000;
+      }
+    }
+    expect(timer.getPomodoroStatus().phase).toBe('focus');
+    expect(timer.getPomodoroStatus().remainingSec).toBeGreaterThanOrEqual(12.5 * 60 - 1);
+    expect(events.some((e) => e.pomodoroCompleted)).toBe(false);
+
+    nowMs += 12.5 * 60_000 + 1000;
+    timer.tick(ctx);
+    expect(events.at(-1)).toEqual(expect.objectContaining({ phase: 'break', pomodoroCompleted: true }));
+  });
+
+  it('keeps the pomodoro running across a laptop sleep and ignores clocks set backwards', () => {
+    let nowMs = 0;
+    const events: CompanionTimerEvent[] = [];
+    const timer = new CompanionTimer({ now: () => nowMs, onEvent: (e) => events.push(e) });
+    const ctx = { quiet: false, hidden: true, nowDate: new Date(2026, 5, 1, 14, 0, 0) };
+    timer.tick(ctx);
+    timer.startPomodoro(25, 5);
+    nowMs -= 60_000; // 系统时间往回调了一分钟
+    timer.tick(ctx);
+    expect(timer.getPomodoroStatus().remainingSec).toBe(1500);
+    nowMs += 40 * 60_000; // 合上盖子 40 分钟
+    timer.tick(ctx);
+    expect(timer.getPomodoroStatus().phase).toBe('break');
+  });
+
+  it('resets the sedentary reminder when the user has been away from the keyboard', () => {
+    let nowMs = 0;
+    const events: CompanionTimerEvent[] = [];
+    const timer = new CompanionTimer({ now: () => nowMs, sedentaryIntervalSec: 50 * 60, onEvent: (e) => events.push(e) });
+    const at = new Date(2026, 5, 1, 14, 0, 0);
+    timer.tick({ quiet: false, hidden: false, nowDate: at });
+    // 用了 30 分钟电脑
+    for (let i = 0; i < 120; i++) {
+      nowMs += 15_000;
+      timer.tick({ quiet: false, hidden: false, idleSec: 3, nowDate: at });
+    }
+    // 去吃饭 30 分钟：键鼠一直闲置
+    for (let i = 0; i < 120; i++) {
+      nowMs += 15_000;
+      timer.tick({ quiet: false, hidden: false, idleSec: AWAY_IDLE_SEC + i * 15, nowDate: at });
+    }
+    // 回来再用 25 分钟，加起来不到 50 分钟连续使用，不该被说久坐
+    for (let i = 0; i < 100; i++) {
+      nowMs += 15_000;
+      timer.tick({ quiet: false, hidden: false, idleSec: 2, nowDate: at });
+    }
+    expect(events.filter((e) => e.kind === 'care')).toHaveLength(0);
+    // 再连续用 25 分钟，满 50 分钟才提醒
+    for (let i = 0; i < 100; i++) {
+      nowMs += 15_000;
+      timer.tick({ quiet: false, hidden: false, idleSec: 2, nowDate: at });
+    }
+    expect(events.filter((e) => e.kind === 'care')).toHaveLength(1);
+  });
+
+  it('says the late-night line only once per night, even after midnight', () => {
+    const events: CompanionTimerEvent[] = [];
+    const timer = new CompanionTimer({ sedentaryIntervalSec: 99_999, onEvent: (e) => events.push(e) });
+    timer.step(1, { quiet: false, hidden: false, nowDate: new Date(2026, 11, 18, 23, 40) });
+    timer.step(1, { quiet: false, hidden: false, nowDate: new Date(2026, 11, 19, 0, 30) });
+    timer.step(1, { quiet: false, hidden: false, nowDate: new Date(2026, 11, 19, 3, 0) });
+    expect(events).toHaveLength(1);
+    // 第二天晚上照常再说一次
+    timer.step(1, { quiet: false, hidden: false, nowDate: new Date(2026, 11, 19, 23, 45) });
+    expect(events).toHaveLength(2);
   });
 });

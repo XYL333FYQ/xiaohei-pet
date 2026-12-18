@@ -189,6 +189,52 @@ describe('PetDirector adaptive clickable bubble', () => {
     heixiu.dispose();
   });
 
+  it('holds pomodoro and reminder notices while Xiaohei is hidden and says them once it is back', async () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const scene = new THREE.Scene();
+    const heixiu = new HeixiuEffect({ transitionDurationSec: 0 });
+    scene.add(heixiu.group);
+    const bones = new BoneController();
+    const model = new FormCoordinator({
+      scene,
+      heixiu,
+      fetchBuffer: async () => new ArrayBuffer(8),
+      loadAdapter: async () => ({
+        kind: 'humanoid', root: new THREE.Group(), update: vi.fn(), setBaseAnim: vi.fn(), applyPose: vi.fn(),
+        setGazeTarget: vi.fn(), setSpeechActive: vi.fn(), getWorldBounds: () => new THREE.Box3(), dispose: vi.fn(),
+      }),
+    });
+    const pet = new PetFSM({ formCoordinator: model, boneController: bones, heixiu });
+    let visible = false;
+    const director = new PetDirector({
+      root, pet, bones, model, heixiu, isAvailable: () => visible, onOpenChat: vi.fn(), onHitboxChange: vi.fn(),
+    });
+    await director.start();
+    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
+
+    // 老板键隐藏期间番茄钟到点：普通关怀直接丢，番茄钟留着
+    director.speakLocalNotice('已经连续对着屏幕很久啦', 5, false);
+    director.speakLocalNotice('专注时间到啦！休息 5 分钟喝口水吧~', 5.5, true, true);
+    director.step(0.016, performance.now());
+    expect(bubble.style.display).toBe('none');
+
+    visible = true;
+    director.step(0.016, performance.now());
+    expect(bubble.style.display).toBe('flex');
+    expect(bubble.textContent).toContain('专注时间到啦');
+    expect(bubble.textContent).not.toContain('连续对着屏幕');
+
+    // 说完就清掉，不会再说第二遍
+    director.step(0.016, performance.now() + 20_000);
+    director.step(0.016, performance.now() + 20_100);
+    expect(bubble.style.display).toBe('none');
+
+    director.dispose();
+    pet.dispose();
+    model.dispose();
+    heixiu.dispose();
+  });
+
   it('positions the frosted office micro-bubble right above Xiaohei head with pointer and dodges speech bubbles', async () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 440 });
     const root = document.body.appendChild(document.createElement('div'));

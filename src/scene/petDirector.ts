@@ -130,6 +130,8 @@ export class PetDirector {
   private gazePose: PetPoseInput = {};
   private readonly listeners: UnlistenFn[] = [];
   private speechUntil = 0;
+  /** 小黑隐藏/全屏/正在思考时到点的番茄钟和提醒，等小黑能说话了再补上 */
+  private heldNotices: { message: string; seconds: number }[] = [];
   private cancelTts: (() => void) | null = null;
   private cachedBubbleHitbox: HitboxRect | null = null;
   private cachedOfficeHitbox: HitboxRect | null = null;
@@ -621,16 +623,28 @@ export class PetDirector {
     this.play({ steps: [{ kind: 'climb', target_id: nearest.t.id, seconds: 1.4 }] }, true);
   }
 
-  speakLocalNotice(message: string, seconds = 5.0, bypassQuiet = false): void {
-    if (
-      !this.options.isAvailable() ||
-      this.thinkingActive ||
-      this.source === 'direct' ||
-      (!bypassQuiet && this.quiet)
-    ) {
+  /**
+   * 本地提醒气泡。holdUntilVisible 用于番茄钟、自定义提醒这类用户自己定的事：
+   * 小黑暂时说不了话（隐藏、全屏、正在思考）时不丢，等能说了再补上。
+   */
+  speakLocalNotice(message: string, seconds = 5.0, bypassQuiet = false, holdUntilVisible = false): void {
+    if (!this.canSpeakNow()) {
+      if (holdUntilVisible) this.holdNotice(message, seconds);
       return;
     }
+    if (!bypassQuiet && this.quiet) return;
     this.speak(message, seconds);
+  }
+
+  private canSpeakNow(): boolean {
+    return this.options.isAvailable() && !this.thinkingActive && this.source !== 'direct';
+  }
+
+  private holdNotice(message: string, seconds: number): void {
+    this.heldNotices = this.heldNotices.filter((item) => item.message !== message);
+    this.heldNotices.push({ message, seconds });
+    // 最多补 3 条，太旧的就不说了
+    if (this.heldNotices.length > 3) this.heldNotices.shift();
   }
 
   private speak(message: string, seconds: number): void {
@@ -747,6 +761,10 @@ export class PetDirector {
       const next = this.pending;
       this.pending = undefined;
       this.play(next.action, next.direct);
+    }
+    if (this.heldNotices.length && !this.speechUntil && this.canSpeakNow()) {
+      const held = this.heldNotices.shift()!;
+      this.speak(held.message, held.seconds);
     }
     this.choreography.step(dt);
     // 开了朗读时，气泡等这句念完再收（最多多留 20 秒，防止语音引擎不回调）

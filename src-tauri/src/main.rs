@@ -220,6 +220,7 @@ fn main() {
             cloud::cmd_delete_chat_memory,
             cloud::cmd_ambient_plan,
             sensors::cmd_desktop_context,
+            sensors::cmd_input_idle,
             sensors::cmd_read_clipboard,
             capture::cmd_desktop_monitors,
             capture::cmd_capture_desktop,

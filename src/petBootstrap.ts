@@ -700,7 +700,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     onEvent: (event) => {
       if (event.kind === 'pomodoro' || event.kind === 'reminder') {
         petFSM.notifyActivity();
-        director?.speakLocalNotice(event.message, 5.5, true);
+        director?.speakLocalNotice(event.message, 5.5, true, true);
       } else if (event.kind === 'care') {
         director?.speakLocalNotice(event.message, 5.0, false);
       }
@@ -798,10 +798,19 @@ export async function bootstrapPetWindow(): Promise<void> {
       .catch(console.warn);
   };
 
+  // 计时器按墙上时钟走：渲染循环和这个后台定时器都会调用 tick，但时间只算一遍
+  // （以前两边各加一份，小黑可见时番茄钟快一倍）。小黑隐藏、渲染暂停时靠这里继续走。
+  let inputIdleSec = 0;
   const backgroundTimerId = window.setInterval(() => {
-    if (!disposed) {
-      companionTimer.step(15, { quiet: menuQuiet, hidden: isEffectivelyHidden() });
+    if (disposed) return;
+    if (inTauri) {
+      void invoke<number>('cmd_input_idle')
+        .then((sec) => {
+          if (Number.isFinite(sec)) inputIdleSec = sec;
+        })
+        .catch(() => undefined);
     }
+    companionTimer.tick({ quiet: menuQuiet, hidden: isEffectivelyHidden(), idleSec: inputIdleSec });
   }, 15_000);
 
   const petContextMenu = new PetContextMenu({
@@ -1084,7 +1093,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     const rawDt = Math.min(0.05, Math.max(0.001, elapsed / 1000));
 
     director?.step(rawDt, nowMs);
-    companionTimer.step(rawDt, { quiet: menuQuiet, hidden: false });
+    companionTimer.tick({ quiet: menuQuiet, hidden: false, idleSec: inputIdleSec });
     petFSM.step(rawDt);
     emoteOverlay.setEmotion(boneController.getCurrentEye());
     emoteOverlay.updateAnchor(cachedPetHitbox);

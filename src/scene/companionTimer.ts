@@ -17,8 +17,21 @@ export interface CompanionTimerOptions {
   sedentaryIntervalSec?: number;
   lateNightStartHour?: number;
   lateNightStartMinute?: number;
+  /** 墙上时钟（毫秒），测试可替换；默认 Date.now */
+  now?: () => number;
   onEvent: (event: CompanionTimerEvent) => void;
 }
+
+export interface CompanionTimerContext {
+  quiet: boolean;
+  hidden: boolean;
+  /** 键盘鼠标已经闲置的秒数；离开电脑时久坐计时清零 */
+  idleSec?: number;
+  nowDate?: Date;
+}
+
+/** 键鼠闲置超过 5 分钟，算作离开电脑，久坐计时从头开始 */
+export const AWAY_IDLE_SEC = 5 * 60;
 
 /**
  * 纯本地零 Token 陪伴定时器：支持番茄钟、轻量提醒与非打扰式久坐/深夜关怀。
@@ -39,6 +52,8 @@ export class CompanionTimer {
   private activeElapsedSec = 0;
   private lastLateNightDateKey: string | null = null;
   private disposed = false;
+  private readonly now: () => number;
+  private lastTickMs: number | null = null;
 
   constructor(options: CompanionTimerOptions) {
     this.sedentaryIntervalSec = Math.max(60, options.sedentaryIntervalSec ?? 50 * 60);
@@ -46,6 +61,7 @@ export class CompanionTimer {
     const startM = options.lateNightStartMinute ?? 30;
     this.lateNightStartMinutes = startH * 60 + startM;
     this.onEvent = options.onEvent;
+    this.now = options.now ?? (() => Date.now());
   }
 
   startPomodoro(focusMinutes = 25, breakMinutes = 5): void {
@@ -96,16 +112,36 @@ export class CompanionTimer {
     return this.reminders.map((r) => ({ ...r }));
   }
 
-  step(
-    rawDtSec: number,
-    ctx: { quiet: boolean; hidden: boolean; nowDate?: Date }
-  ): void {
+  /**
+   * 按墙上时钟推进。渲染循环和后台定时器可以随便调用多少次，
+   * 走过的时间只按真实经过的时长算，不会重复累加。
+   */
+  tick(ctx: CompanionTimerContext): void {
+    if (this.disposed) return;
+    const nowMs = this.now();
+    if (!Number.isFinite(nowMs)) return;
+    const last = this.lastTickMs;
+    this.lastTickMs = nowMs;
+    if (last === null) return;
+    const dt = (nowMs - last) / 1000;
+    // 系统时间被往回调：只当作没走
+    if (!(dt > 0)) return;
+    this.advance(dt, ctx);
+  }
+
+  /** 直接推进 dt 秒（单次最多 60 秒），主要给测试和旧调用用 */
+  step(rawDtSec: number, ctx: CompanionTimerContext): void {
     if (this.disposed || !Number.isFinite(rawDtSec) || rawDtSec <= 0) {
       return;
     }
-    const dt = Math.min(rawDtSec, 60);
+    this.advance(Math.min(rawDtSec, 60), ctx);
+  }
 
-    // 1. 番茄钟计时（用户主动开启的任务，即使开启专注模式也要准时通知切换休息）
+  private advance(dt: number, ctx: CompanionTimerContext): void {
+    if (this.disposed) return;
+
+    // 1. 番茄钟计时（用户主动开启的任务，即使开启专注模式也要准时通知切换休息；
+    //    电脑睡眠醒来后也按真实时间算）
     if (this.phase !== 'idle') {
       this.phaseRemainingSec -= dt;
       if (this.phaseRemainingSec <= 0) {
@@ -153,8 +189,10 @@ export class CompanionTimer {
       }
     }
 
-    // 3. 久坐 / 深夜本地轻关怀：严格尊重 quiet（勿扰/专注）与隐藏状态
-    if (ctx.quiet || ctx.hidden) {
+    // 3. 久坐 / 深夜本地轻关怀：严格尊重 quiet（勿扰/专注）与隐藏状态；
+    //    离开电脑（键鼠闲置 5 分钟，或电脑睡了一大段）时久坐计时清零
+    const away = (ctx.idleSec ?? 0) >= AWAY_IDLE_SEC || dt >= AWAY_IDLE_SEC;
+    if (ctx.quiet || ctx.hidden || away) {
       this.activeElapsedSec = 0;
       return;
     }
@@ -168,10 +206,12 @@ export class CompanionTimer {
       });
     }
 
-    const now = ctx.nowDate ?? new Date();
+    const now = ctx.nowDate ?? new Date(this.now());
     const minutesOfDay = now.getHours() * 60 + now.getMinutes();
     if (minutesOfDay >= this.lateNightStartMinutes || now.getHours() < 5) {
-      const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}-${now.getHours() < 5 ? 'am' : 'pm'}`;
+      // 一个“夜晚”从晚上开始、到第二天早上 5 点结束：过了零点仍算同一晚，只说一次
+      const night = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getHours() < 5 ? 1 : 0));
+      const dateKey = `${night.getFullYear()}-${night.getMonth() + 1}-${night.getDate()}`;
       if (this.lastLateNightDateKey !== dateKey) {
         this.lastLateNightDateKey = dateKey;
         this.onEvent({
