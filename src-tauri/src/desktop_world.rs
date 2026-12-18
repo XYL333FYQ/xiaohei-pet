@@ -22,8 +22,9 @@ pub const PET_HEIGHT_PX: f64 = 248.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoamRange {
-    Compact,
+    /// 默认留在附近：SPEC 要求“大幅放慢至不打扰工作”
     #[default]
+    Compact,
     Normal,
     Wide,
 }
@@ -31,8 +32,8 @@ pub enum RoamRange {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoamFrequency {
-    Low,
     #[default]
+    Low,
     Medium,
     High,
 }
@@ -47,9 +48,9 @@ pub struct PatrolConfig {
 impl Default for PatrolConfig {
     fn default() -> Self {
         Self {
-            roam_range: RoamRange::Normal,
-            roam_frequency: RoamFrequency::Medium,
-            window_interaction: true,
+            roam_range: RoamRange::Compact,
+            roam_frequency: RoamFrequency::Low,
+            window_interaction: false,
         }
     }
 }
@@ -57,9 +58,10 @@ impl Default for PatrolConfig {
 impl PatrolConfig {
     pub fn visit_interval_bounds(self) -> (f64, f64) {
         match self.roam_frequency {
-            RoamFrequency::Low => (50.0, 90.0),
-            RoamFrequency::Medium => (20.0, 45.0),
-            RoamFrequency::High => (9.0, 22.0),
+            // 安静：2~4 分钟才自己动一次；日常：45~90 秒；活泼：15~35 秒
+            RoamFrequency::Low => (120.0, 240.0),
+            RoamFrequency::Medium => (45.0, 90.0),
+            RoamFrequency::High => (15.0, 35.0),
         }
     }
 
@@ -1118,29 +1120,29 @@ mod tests {
         let floor = floor();
         let surfaces = [floor.clone()];
         let mut world = World::new(700.0, &floor);
-        assert!((world.next_visit - 22.0).abs() < 1e-9);
+        assert!((world.next_visit - 122.0).abs() < 1e-9);
 
-        // 默认中频（20~45 秒）：前 20 秒内不应触发自主巡逻
-        for _ in 0..(20 * 60) {
+        // 默认安静（120~240 秒）：前 120 秒内不应触发自主巡逻
+        for _ in 0..(120 * 60) {
             world.step(&surfaces, 1.0 / 60.0, 1.0);
             world.patrol(&surfaces, 1.0 / 60.0, 1.0);
         }
         assert_eq!(world.phase, Phase::Idle);
         assert!(world.route.is_none());
 
-        // 跨越 22 秒阈值后的半秒内应触发一次巡逻或观察（不会提前走完 1.25s 回 Idle），且下次间隔落在 [20, 45] 秒
+        // 跨越 122 秒阈值后的半秒内应触发一次巡逻或观察（不会提前走完 1.25s 回 Idle），且下次间隔落在 [120, 240] 秒
         for _ in 0..(2 * 60 + 30) {
             world.step(&surfaces, 1.0 / 60.0, 1.0);
             world.patrol(&surfaces, 1.0 / 60.0, 1.0);
         }
         assert_ne!(world.phase, Phase::Idle);
-        assert!((20.0..=45.0).contains(&world.next_visit));
+        assert!((120.0..=240.0).contains(&world.next_visit));
 
-        // 切换为高频（9~22 秒）与低频（50~90 秒）均严格落在区间内
+        // 三档频率的下次间隔均严格落在区间内
         for (freq, lo, hi) in [
-            (RoamFrequency::High, 9.0, 22.0),
-            (RoamFrequency::Medium, 20.0, 45.0),
-            (RoamFrequency::Low, 50.0, 90.0),
+            (RoamFrequency::High, 15.0, 35.0),
+            (RoamFrequency::Medium, 45.0, 90.0),
+            (RoamFrequency::Low, 120.0, 240.0),
         ] {
             world.set_patrol_config(PatrolConfig {
                 roam_range: RoamRange::Wide,

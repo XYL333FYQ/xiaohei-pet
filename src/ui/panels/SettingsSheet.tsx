@@ -20,6 +20,7 @@ import {
   type CustomAnimationInfo,
 } from '../../scene/animationRegistry';
 import {
+  DEFAULT_SIGNALS,
   readCompanionPreferences,
   writeCompanionPreferences,
   type CompanionPreferences,
@@ -57,8 +58,14 @@ import {
 } from '../components/ApplePrimitives';
 import { readLocal, writeLocal } from '../localPreferences';
 import {
+  BEHAVIOR_PRESETS,
+  behaviorPresetOf,
+  type BehaviorPresetId,
   REMEMBER_PREFS_KEY,
+  ROAM_FREQUENCY_OPTIONS,
+  ROAM_RANGE_OPTIONS,
   SHORTCUT_NAMES,
+  shortcutTakenNote,
   SIGNAL_FIELDS,
 } from './shared';
 /* ------------------ 3. 设置与记忆弹层 ------------------ */
@@ -93,15 +100,16 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onOpenOnboarding,
 }) => {
   const [statusMsg, setStatusMsg] = useState('');
+  const [customBehaviorOpen, setCustomBehaviorOpen] = useState(false);
 
   // 桌面与系统设置
   const [settings, setSettings] = useState<AppSettings>({
     humanoid_variant: 'black',
     fullscreen_mode: 'hide',
     pet_scale: 1,
-    roam_range: 'normal',
-    roam_frequency: 'medium',
-    window_interaction: true,
+    roam_range: 'compact',
+    roam_frequency: 'low',
+    window_interaction: false,
   });
   const [scaleDraft, setScaleDraft] = useState(1);
   const [autostart, setAutostart] = useState(false);
@@ -346,7 +354,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   };
 
   const toggleSignal = (group: 'signals' | 'sharing', signal: CompanionSignal) => {
-    const currentList = group === 'sharing' ? prefs.sharing ?? SIGNAL_FIELDS.map((s) => s.key) : prefs.signals;
+    const currentList = group === 'sharing' ? prefs.sharing ?? [...DEFAULT_SIGNALS] : prefs.signals;
     const exists = currentList.includes(signal);
     const nextList = exists ? currentList.filter((s) => s !== signal) : [...currentList, signal];
     updateCompanion(group === 'sharing' ? { sharing: nextList } : { signals: nextList });
@@ -482,36 +490,24 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               />
             </div>
 
-            {/* 行为风格预设与自定义自由度 */}
+            {/* 小黑自己走动的节奏：三档预设，“自定义”里才露出三个细项 */}
             {(() => {
-              const range = settings.roam_range ?? 'normal';
-              const freq = settings.roam_frequency ?? 'medium';
-              const winInteract = settings.window_interaction !== false;
-              const currentPreset =
-                range === 'compact' && freq === 'low' && !winInteract && prefs.mode === 'manual'
-                  ? 'quiet_buddy'
-                  : range === 'normal' && freq === 'medium' && winInteract && prefs.mode === 'events'
-                    ? 'daily'
-                    : range === 'wide' && freq === 'high' && winInteract && prefs.mode === 'occasional'
-                      ? 'lively'
-                      : 'custom';
-              const applyBehaviorPreset = (preset: 'quiet_buddy' | 'daily' | 'lively') => {
-                if (preset === 'quiet_buddy') {
-                  void applyAppearanceChange(
-                    saveSettings({ roam_range: 'compact', roam_frequency: 'low', window_interaction: false })
-                  );
-                  updateCompanion({ mode: 'manual' });
-                } else if (preset === 'daily') {
-                  void applyAppearanceChange(
-                    saveSettings({ roam_range: 'normal', roam_frequency: 'medium', window_interaction: true })
-                  );
-                  updateCompanion({ mode: 'events' });
-                } else {
-                  void applyAppearanceChange(
-                    saveSettings({ roam_range: 'wide', roam_frequency: 'high', window_interaction: true })
-                  );
-                  updateCompanion({ mode: 'occasional' });
-                }
+              const range = settings.roam_range ?? 'compact';
+              const freq = settings.roam_frequency ?? 'low';
+              const winInteract = settings.window_interaction === true;
+              const currentPreset = behaviorPresetOf(range, freq, winInteract);
+              const customVisible = customBehaviorOpen || currentPreset === 'custom';
+              const applyBehaviorPreset = (id: BehaviorPresetId) => {
+                const preset = BEHAVIOR_PRESETS.find((p) => p.id === id);
+                if (!preset) return;
+                setCustomBehaviorOpen(false);
+                void applyAppearanceChange(
+                  saveSettings({
+                    roam_range: preset.range,
+                    roam_frequency: preset.frequency,
+                    window_interaction: preset.windows,
+                  })
+                );
               };
 
               return (
@@ -520,39 +516,19 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   className="flex flex-col gap-2.5 rounded-[12px] border p-3"
                   style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-medium">活动自由度与桌面互动</span>
-                    <span
-                      className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                      style={{
-                        background: currentPreset === 'custom' ? 'var(--bg-subtle)' : 'var(--accent-soft)',
-                        color: currentPreset === 'custom' ? 'var(--text-secondary)' : 'var(--accent)',
-                      }}
-                    >
-                      {currentPreset === 'quiet_buddy'
-                        ? '安静伴读'
-                        : currentPreset === 'daily'
-                          ? '日常陪伴'
-                          : currentPreset === 'lively'
-                            ? '活泼探索'
-                            : '自定义'}
-                    </span>
-                  </div>
+                  <span className="text-[13px] font-medium">走动节奏</span>
 
                   <div className="grid grid-cols-3 gap-1.5">
-                    {[
-                      { id: 'quiet_buddy' as const, title: '安静伴读', hint: '不爬窗少打扰' },
-                      { id: 'daily' as const, title: '日常陪伴', hint: '适度逛逛窗口' },
-                      { id: 'lively' as const, title: '活泼探索', hint: '全屏跑酷常互动' },
-                    ].map((preset) => {
+                    {BEHAVIOR_PRESETS.map((preset) => {
                       const active = currentPreset === preset.id;
                       return (
                         <button
                           key={preset.id}
                           type="button"
                           data-preset={preset.id}
+                          aria-pressed={active}
                           onClick={() => applyBehaviorPreset(preset.id)}
-                          className="flex flex-col items-start rounded-[10px] border px-2.5 py-2 text-left transition-colors"
+                          className="flex flex-col items-start rounded-[8px] border px-2.5 py-2 text-left transition-colors"
                           style={{
                             borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
                             background: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
@@ -564,7 +540,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           >
                             {preset.title}
                           </span>
-                          <span className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+                          <span className="mt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                             {preset.hint}
                           </span>
                         </button>
@@ -572,64 +548,57 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     })}
                   </div>
 
-                  <div className="flex flex-col gap-1 text-[12px] font-medium">
-                    <span style={{ color: 'var(--text-secondary)' }}>活动范围</span>
-                    <SegmentedControl
-                      ariaLabel="活动范围"
-                      dataPrefix="roam-range"
-                      value={range}
-                      onChange={(val) =>
-                        void applyAppearanceChange(saveSettings({ roam_range: val as RoamRange }))
-                      }
-                      options={[
-                        { value: 'compact', label: '留守附近' },
-                        { value: 'normal', label: '常规桌面' },
-                        { value: 'wide', label: '全屏漫游' },
-                      ]}
-                    />
-                  </div>
+                  <button
+                    type="button"
+                    data-action="toggle-custom-behavior"
+                    aria-expanded={customVisible}
+                    onClick={() => setCustomBehaviorOpen((open) => !open)}
+                    className="inline-flex items-center gap-1 self-start text-[12px] font-medium"
+                    style={{ color: currentPreset === 'custom' ? 'var(--accent)' : 'var(--text-secondary)' }}
+                  >
+                    {customVisible ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    <span>{currentPreset === 'custom' ? '自定义（正在使用）' : '自定义'}</span>
+                  </button>
 
-                  <div className="flex flex-col gap-1 text-[12px] font-medium">
-                    <span style={{ color: 'var(--text-secondary)' }}>走动与探索频率</span>
-                    <SegmentedControl
-                      ariaLabel="走动与探索频率"
-                      dataPrefix="roam-freq"
-                      value={freq}
-                      onChange={(val) =>
-                        void applyAppearanceChange(saveSettings({ roam_frequency: val as RoamFrequency }))
-                      }
-                      options={[
-                        { value: 'low', label: '安静少动' },
-                        { value: 'medium', label: '适中' },
-                        { value: 'high', label: '活泼好动' },
-                      ]}
-                    />
-                  </div>
+                  {customVisible && (
+                    <div data-section="behavior-custom" className="flex flex-col gap-2.5">
+                      <div className="flex flex-col gap-1 text-[12px] font-medium">
+                        <span style={{ color: 'var(--text-secondary)' }}>走动范围</span>
+                        <SegmentedControl
+                          ariaLabel="走动范围"
+                          dataPrefix="roam-range"
+                          value={range}
+                          onChange={(val) =>
+                            void applyAppearanceChange(saveSettings({ roam_range: val as RoamRange }))
+                          }
+                          options={ROAM_RANGE_OPTIONS}
+                        />
+                      </div>
 
-                  <AppleSwitch
-                    label="爬上 / 跳上桌面窗口"
-                    description="允许小黑自主攀爬或传送至其他应用窗口顶边坐着陪你，窗口移走后自动落回"
-                    checked={winInteract}
-                    dataField="window-interaction"
-                    onChange={(enabled) =>
-                      void applyAppearanceChange(saveSettings({ window_interaction: enabled }))
-                    }
-                  />
+                      <div className="flex flex-col gap-1 text-[12px] font-medium">
+                        <span style={{ color: 'var(--text-secondary)' }}>多久动一次</span>
+                        <SegmentedControl
+                          ariaLabel="多久动一次"
+                          dataPrefix="roam-freq"
+                          value={freq}
+                          onChange={(val) =>
+                            void applyAppearanceChange(saveSettings({ roam_frequency: val as RoamFrequency }))
+                          }
+                          options={ROAM_FREQUENCY_OPTIONS}
+                        />
+                      </div>
 
-                  <div className="flex items-center justify-between pt-0.5 text-[11.5px]">
-                    <span style={{ color: 'var(--text-tertiary)' }}>
-                      还想调节看屏感知与主动交流？
-                    </span>
-                    <button
-                      type="button"
-                      data-action="goto-companion-tab"
-                      onClick={() => onTabChange('companion')}
-                      className="font-medium hover:underline"
-                      style={{ color: 'var(--accent)' }}
-                    >
-                      去「陪伴」细调 ›
-                    </button>
-                  </div>
+                      <AppleSwitch
+                        label="爬到窗口上坐着"
+                        description="打开后小黑偶尔会爬到其他窗口的顶上坐一会儿，窗口挪走她就跳下来"
+                        checked={winInteract}
+                        dataField="window-interaction"
+                        onChange={(enabled) =>
+                          void applyAppearanceChange(saveSettings({ window_interaction: enabled }))
+                        }
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -803,9 +772,11 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </button>
               {shortcutsExpanded && (
                 <div className="flex flex-col gap-2 border-t p-3" style={{ borderColor: 'var(--border-subtle)' }}>
-                  {Object.entries(SHORTCUT_NAMES).map(([action, label]) => (
+                  {Object.entries(SHORTCUT_NAMES).map(([action, label]) => {
+                    const takenNote = shortcutTakenNote(action, shortcuts);
+                    return (
+                    <div key={action} className="flex flex-col gap-1">
                     <form
-                      key={action}
                       className="flex items-center gap-2"
                       onSubmit={(e) => {
                         e.preventDefault();
@@ -842,7 +813,14 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                         保存
                       </button>
                     </form>
-                  ))}
+                    {takenNote && (
+                      <p data-field={`shortcut-taken-${action}`} className="pl-[88px] text-[11px]" style={{ color: 'var(--warning)' }}>
+                        {takenNote}
+                      </p>
+                    )}
+                    </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1028,7 +1006,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </legend>
               <div className="mt-1 grid grid-cols-2 gap-2">
                 {SIGNAL_FIELDS.map(({ key, label }) => {
-                  const activeList = prefs.sharing ?? SIGNAL_FIELDS.map((s) => s.key);
+                  const activeList = prefs.sharing ?? [...DEFAULT_SIGNALS];
                   return (
                     <label key={key} className="inline-flex cursor-pointer items-center gap-2 text-[12.5px]">
                       <input

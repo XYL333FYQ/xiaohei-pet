@@ -50,9 +50,10 @@ impl Default for AppSettings {
             humanoid_variant: HumanoidVariant::Black,
             fullscreen_mode: FullscreenMode::Hide,
             pet_scale: 1.0,
-            roam_range: RoamRange::Normal,
-            roam_frequency: RoamFrequency::Medium,
-            window_interaction: true,
+            // 默认就是“安静伴读”：留在附近、2~4 分钟才动一次、不爬窗
+            roam_range: RoamRange::Compact,
+            roam_frequency: RoamFrequency::Low,
+            window_interaction: false,
         }
     }
 }
@@ -110,8 +111,10 @@ impl SettingsStore {
                     }
                 }
                 ("roam_range", "compact") => result.roam_range = RoamRange::Compact,
+                ("roam_range", "normal") => result.roam_range = RoamRange::Normal,
                 ("roam_range", "wide") => result.roam_range = RoamRange::Wide,
                 ("roam_frequency", "low") => result.roam_frequency = RoamFrequency::Low,
+                ("roam_frequency", "medium") => result.roam_frequency = RoamFrequency::Medium,
                 ("roam_frequency", "high") => result.roam_frequency = RoamFrequency::High,
                 ("window_interaction", "false") => result.window_interaction = false,
                 ("window_interaction", "true") => result.window_interaction = true,
@@ -244,9 +247,9 @@ mod tests {
                 "humanoid_variant": "black",
                 "fullscreen_mode": "hide",
                 "pet_scale": 1.0,
-                "roam_range": "normal",
-                "roam_frequency": "medium",
-                "window_interaction": true,
+                "roam_range": "compact",
+                "roam_frequency": "low",
+                "window_interaction": false,
             })
         );
         store.conn.lock().unwrap().execute_batch("INSERT INTO settings VALUES ('humanoid_variant','blue'),('pet_scale','NaN'),('fullscreen_mode','zoom'),('roam_range','galaxy'),('roam_frequency','turbo'),('window_interaction','maybe')").unwrap();
@@ -293,6 +296,24 @@ mod tests {
                 .pet_scale,
             0.5
         );
+    }
+
+    #[test]
+    fn explicitly_saved_middle_values_survive_new_quiet_defaults() {
+        // 默认改成安静档后，以前主动选过“日常”档的人不能被悄悄改回安静
+        let store = SettingsStore::open(":memory:").unwrap();
+        let saved = store
+            .update(&SettingsPatch {
+                roam_range: Some(RoamRange::Normal),
+                roam_frequency: Some(RoamFrequency::Medium),
+                window_interaction: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(saved.roam_range, RoamRange::Normal);
+        assert_eq!(saved.roam_frequency, RoamFrequency::Medium);
+        assert!(saved.window_interaction);
+        assert_eq!(store.load_settings().unwrap(), saved);
     }
 
     #[test]

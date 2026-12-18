@@ -7,15 +7,32 @@ struct Shortcuts {
     file: PathBuf,
     live: Mutex<Bindings>,
 }
+/// 默认快捷键统一用 Ctrl+Alt+Shift+字母。Alt+字母 是 Office、浏览器、资源管理器的菜单键
+/// （Word 里 Alt+H 是“开始”选项卡）；Alt+A 是微信截图，Ctrl+Alt+A 是 QQ 截图，
+/// Ctrl+Alt+Z / Ctrl+Alt+W 也被 QQ、微信用掉了。三个修饰键一起按的组合，常用软件基本不占。
 const DEFAULTS: [(&str, &[&str]); 7] = [
-    ("boss", &["Alt+H", "Ctrl+Alt+H"]),
-    ("clipboard", &["Alt+X", "Ctrl+Alt+X"]),
-    ("capture", &["Alt+A", "Ctrl+Alt+A"]),
-    ("watch", &["Ctrl+Alt+P", "Ctrl+Alt+Shift+P"]),
-    ("chat", &["Alt+C", "Ctrl+Alt+C"]),
+    ("boss", &["Ctrl+Alt+Shift+H"]),
+    ("clipboard", &["Ctrl+Alt+Shift+X"]),
+    ("capture", &["Ctrl+Alt+Shift+A"]),
+    ("watch", &["Ctrl+Alt+Shift+P"]),
+    ("chat", &["Ctrl+Alt+Shift+C"]),
     ("office", &[]),
     ("focus", &[]),
 ];
+/// 旧版本的默认键。以前一改任何快捷键就会把当时所有默认键一起存进文件，
+/// 读到这些值时当作“没自定义过”，换成新的默认键。
+const LEGACY_DEFAULTS: [(&str, &[&str]); 5] = [
+    ("boss", &["Alt+H", "Ctrl+Alt+H"]),
+    ("clipboard", &["Alt+X", "Ctrl+Alt+X"]),
+    ("capture", &["Alt+A", "Ctrl+Alt+A"]),
+    ("watch", &["Ctrl+Alt+P"]),
+    ("chat", &["Alt+C", "Ctrl+Alt+C"]),
+];
+fn is_legacy_default(action: &str, key: &str) -> bool {
+    LEGACY_DEFAULTS
+        .iter()
+        .any(|(name, keys)| *name == action && keys.iter().any(|k| k.eq_ignore_ascii_case(key)))
+}
 fn bind(app: &AppHandle, action: &str, key: &str) -> Result<(), String> {
     let action = action.to_string();
     app.global_shortcut()
@@ -58,7 +75,10 @@ pub fn register(app: &AppHandle) -> tauri::Result<()> {
         .unwrap_or_default();
     let mut live = Bindings::new();
     for (name, defaults) in DEFAULTS {
-        let custom = saved.get(name).and_then(|x| x.as_deref());
+        let custom = saved
+            .get(name)
+            .and_then(|x| x.as_deref())
+            .filter(|k| !is_legacy_default(name, k));
         let key = custom
             .into_iter()
             .chain(defaults.iter().copied())
@@ -157,7 +177,7 @@ mod tests {
             .find(|(name, _)| *name == "chat")
             .map(|(_, keys)| *keys)
             .unwrap();
-        assert_eq!(chat, &["Alt+C", "Ctrl+Alt+C"]);
+        assert_eq!(chat, &["Ctrl+Alt+Shift+C"]);
 
         let mut seen = std::collections::HashSet::new();
         for (_, keys) in DEFAULTS {
@@ -168,5 +188,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn defaults_avoid_keys_taken_by_wechat_qq_and_office() {
+        // 微信 Alt+A 截图、Ctrl+Alt+W；QQ Ctrl+Alt+A 截图、Ctrl+Alt+Z；Office 的 Alt+字母 菜单键
+        let taken = ["Alt+A", "Ctrl+Alt+A", "Ctrl+Alt+W", "Ctrl+Alt+Z", "Ctrl+Alt+X"];
+        for (_, keys) in DEFAULTS {
+            for key in keys {
+                assert!(
+                    !taken.iter().any(|t| t.eq_ignore_ascii_case(key)),
+                    "{key} 会和常用软件撞车"
+                );
+                let parts: Vec<&str> = key.split('+').collect();
+                assert!(
+                    parts.contains(&"Ctrl") && parts.contains(&"Alt") && parts.contains(&"Shift"),
+                    "{key} 不是 Ctrl+Alt+Shift 组合"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn old_saved_defaults_are_replaced_but_real_customs_survive() {
+        assert!(is_legacy_default("chat", "alt+c"));
+        assert!(is_legacy_default("capture", "Ctrl+Alt+A"));
+        assert!(!is_legacy_default("chat", "Ctrl+Alt+Shift+K"));
+        assert!(!is_legacy_default("boss", "Alt+C"));
     }
 }

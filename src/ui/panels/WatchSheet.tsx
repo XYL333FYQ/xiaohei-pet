@@ -22,7 +22,7 @@ interface WatchSheetProps {
 }
 
 export const WATCH_PRIVACY_NOTE =
-  '开始后，小黑大约每 2 分钟截一张所选窗口的画面，发给你在设置里连接的云端模型，用来说一句评论。网银、支付、密码、隐私浏览这类页面会自动跳过不截。';
+  '开始后，小黑大约每 2 分钟截一张所选窗口的画面，发给你在设置里连接的云端模型，用来说一句评论。网银、支付、密码管理器这类页面会尽量跳过不截；浏览器的无痕窗口不一定认得出来，看隐私内容前请先暂停陪看。';
 
 export const WatchSheet: React.FC<WatchSheetProps> = ({
   open,

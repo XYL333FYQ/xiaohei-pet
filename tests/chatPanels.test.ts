@@ -356,6 +356,10 @@ describe('ChatPanels modules', () => {
 
   it('SettingsSheet supports behavior presets and fine-grained desktop freedom controls', async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    let saved: Record<string, unknown> = {
+      humanoid_variant: 'black', fullscreen_mode: 'hide', pet_scale: 1,
+      roam_range: 'normal', roam_frequency: 'medium', window_interaction: true,
+    };
     tauri.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'cmd_get_autostart') return false;
       if (cmd === 'cmd_presence_status') return { quiet: false, watch: 'off', focus: 'auto' };
@@ -371,12 +375,9 @@ describe('ChatPanels modules', () => {
         };
       }
       if (cmd === 'cmd_save_settings') {
-        return {
-          humanoid_variant: 'black',
-          fullscreen_mode: 'hide',
-          pet_scale: 1,
-          ...(args?.settings as Record<string, unknown>),
-        };
+        // 和真后端一样：返回合并后的完整设置
+        saved = { ...saved, ...(args?.settings as Record<string, unknown>) };
+        return saved;
       }
       return [];
     });
@@ -419,7 +420,15 @@ describe('ChatPanels modules', () => {
       settings: { roam_range: 'wide', roam_frequency: 'high', window_interaction: true },
     });
 
-    // 关闭“爬上/跳上桌面窗口”开关，状态应切换为自定义
+    // 选了预设时三个细项收起来，点“自定义”才展开
+    expect(host.querySelector('[data-section="behavior-custom"]')).toBeNull();
+    await React.act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-action="toggle-custom-behavior"]')!.click();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-section="behavior-custom"]')).not.toBeNull();
+
+    // 关闭“爬到窗口上坐着”开关，状态应切换为自定义
     const winSwitch = host.querySelector<HTMLInputElement>('input[data-field="window-interaction"]')!;
     await React.act(async () => {
       winSwitch.click();
@@ -429,7 +438,9 @@ describe('ChatPanels modules', () => {
       settings: { window_interaction: false },
     });
     await vi.waitFor(() => {
-      expect(freedomSection.textContent).toContain('自定义');
+      expect(freedomSection.textContent).toContain('自定义（正在使用）');
     });
+    // 预设只管走动，不再顺带改“陪伴”页的说话节奏
+    expect(window.localStorage.getItem('xiaohei.companion.v1')).toBeNull();
   });
 });

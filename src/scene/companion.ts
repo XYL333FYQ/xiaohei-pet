@@ -10,6 +10,11 @@ const WATCH_REACTION_MS = 2 * 60_000;
 
 const SIGNALS = ['music', 'focus', 'power', 'idle'] as const;
 export type CompanionSignal = typeof SIGNALS[number];
+/**
+ * 没设置过时默认用的信号：不含“前台应用与标题”。
+ * 窗口标题里常有文件名、网页标题、聊天对象，默认不发给云端，也不因切换窗口而开口。
+ */
+export const DEFAULT_SIGNALS: readonly CompanionSignal[] = ['music', 'power', 'idle'];
 
 export interface CompanionPreferences {
   mode: 'events' | 'occasional' | 'manual';
@@ -62,14 +67,15 @@ interface CompanionOptions {
 export function normalizeCompanionPreferences(value: unknown): CompanionPreferences {
   const data = value && typeof value === 'object' ? value as Partial<CompanionPreferences> : {};
   return {
-    mode: data.mode === 'events' || data.mode === 'occasional' ? data.mode : 'manual',
+    // 默认“有事回应”：开箱就会偶尔说句话；没填 Key 时云端请求直接空回，不会报错
+    mode: data.mode === 'manual' || data.mode === 'occasional' ? data.mode : 'events',
     capture: data.capture === 'events' || data.capture === 'continuous' ? data.capture : 'explicit',
     watching: false,
-    sharing: Array.isArray(data.sharing) ? SIGNALS.filter(key=>data.sharing?.includes(key)) : [...SIGNALS],
+    sharing: Array.isArray(data.sharing) ? SIGNALS.filter(key=>data.sharing?.includes(key)) : [...DEFAULT_SIGNALS],
     effects: data.effects === 'open' || data.effects === 'files' ? data.effects : 'performance',
     signals: Array.isArray(data.signals)
       ? SIGNALS.filter(signal => data.signals?.includes(signal))
-      : [...SIGNALS],
+      : [...DEFAULT_SIGNALS],
   };
 }
 
@@ -239,7 +245,7 @@ export class CompanionController {
 
     const snapshot = this.context;
     const {epoch,watch}=this.presence;
-    const sharing=this.preferences.sharing ?? SIGNALS;
+    const sharing=this.preferences.sharing ?? DEFAULT_SIGNALS;
     let sentFrame=false;
     try {
       const wantsFrame=keys.includes('watch') && watch==='active';

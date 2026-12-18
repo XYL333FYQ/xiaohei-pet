@@ -7,9 +7,32 @@ const settle = () => Promise.resolve();
 afterEach(() => vi.useRealTimers());
 
 describe('desktop companion', () => {
-  it('defaults to manual mode to protect privacy unless explicitly opted in', () => {
+  it('defaults to replying on events but keeps window titles private unless opted in', () => {
     expect(normalizeCompanionPreferences({ mode: 'nonsense', watching: true, capture: 'continuous' }))
-      .toEqual({ mode: 'manual', watching: false, sharing: ['music','focus','power','idle'], capture: 'continuous', effects: 'performance', signals: ['music', 'focus', 'power', 'idle'] });
+      .toEqual({ mode: 'events', watching: false, sharing: ['music','power','idle'], capture: 'continuous', effects: 'performance', signals: ['music', 'power', 'idle'] });
+    // 以前主动选过的设置原样保留
+    expect(normalizeCompanionPreferences({ mode: 'manual', sharing: ['focus'], signals: ['focus'] }))
+      .toMatchObject({ mode: 'manual', sharing: ['focus'], signals: ['focus'] });
+  });
+
+  it('does not send window titles or react to window switches by default', async () => {
+    vi.useFakeTimers();
+    const request = vi.fn(async () => ({}));
+    const controller = new CompanionController({
+      isVisible: () => true, getScene: () => ({ targets: [] }), onReply: vi.fn(), request,
+    });
+    controller.configure(normalizeCompanionPreferences(undefined));
+    controller.observe(BASE);
+    controller.observe({ ...BASE, app_name: 'WeChat', window_title: '和小王的聊天' });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(request).not.toHaveBeenCalled();
+    controller.observe({ ...BASE, app_name: 'WeChat', window_title: '和小王的聊天', music_playing: true, track: '曲' });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(request).toHaveBeenCalledTimes(1);
+    const sent = request.mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(sent[0].window_title).toBeUndefined();
+    expect(sent[0].app_name).toBeUndefined();
+    controller.dispose();
   });
 
   it('merges events, respects cooldown and ignores a result after hiding', async () => {
@@ -21,7 +44,7 @@ describe('desktop companion', () => {
     const controller = new CompanionController({
       isVisible: () => visible, getScene: () => ({ targets: [] }), onReply, request,
     });
-    controller.configure(normalizeCompanionPreferences({ mode: 'events' }));
+    controller.configure(normalizeCompanionPreferences({ mode: 'events', signals: ['music', 'focus', 'power', 'idle'], sharing: ['music', 'focus', 'power', 'idle'] }));
     controller.observe(BASE);
     controller.observe({ ...BASE, music_playing: true, track: '曲' });
     controller.observe({ ...BASE, music_playing: true, track: '曲', window_title: '文档' });
@@ -51,7 +74,7 @@ describe('desktop companion', () => {
     const controller = new CompanionController({
       isVisible: () => true, getScene: () => ({}), onReply, onError, request,
     });
-    controller.configure(normalizeCompanionPreferences({ mode: 'events' }));
+    controller.configure(normalizeCompanionPreferences({ mode: 'events', signals: ['music', 'focus', 'power', 'idle'], sharing: ['music', 'focus', 'power', 'idle'] }));
     controller.observe(BASE);
     controller.observe({ ...BASE, music_playing: true, track: '本地播放' });
     await vi.advanceTimersByTimeAsync(1500);
@@ -72,7 +95,7 @@ describe('desktop companion', () => {
     const controller = new CompanionController({
       isVisible: () => true, getScene: () => ({}), onReply, request, capture,
     });
-    controller.configure(normalizeCompanionPreferences({ mode: 'events' }));
+    controller.configure(normalizeCompanionPreferences({ mode: 'events', signals: ['music', 'focus', 'power', 'idle'], sharing: ['music', 'focus', 'power', 'idle'] }));
     controller.observe(BASE);
     controller.observe({ ...BASE, music_playing: true });
     await vi.advanceTimersByTimeAsync(4000);
@@ -97,7 +120,7 @@ describe('desktop companion', () => {
     const controller = new CompanionController({
       isVisible: () => true, getScene: () => ({}), onReply: vi.fn(), onError, onWatchError, request, capture,
     });
-    controller.configure(normalizeCompanionPreferences({ mode: 'events' }));
+    controller.configure(normalizeCompanionPreferences({ mode: 'events', signals: ['music', 'focus', 'power', 'idle'], sharing: ['music', 'focus', 'power', 'idle'] }));
     controller.observe(BASE);
     controller.observe({ ...BASE, music_playing: true });
     await vi.advanceTimersByTimeAsync(4000);
