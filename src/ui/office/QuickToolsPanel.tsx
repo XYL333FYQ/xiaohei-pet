@@ -100,18 +100,18 @@ export const QuickToolsPanel: React.FC<{
   return (
     <section
       data-ui="quick-tools"
-      className="shrink-0 rounded-[13px] border"
+      className="shrink-0 rounded-[12px] border"
       style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
     >
       <button
         type="button"
         data-action="toggle-quick-tools"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between px-3 py-2.5 text-[12.5px] font-semibold"
+        className="flex w-full items-center justify-between px-3 py-2.5 text-[13px] font-semibold"
       >
         <span className="inline-flex items-center gap-1.5">
           <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-          <span>轻量工具箱（无需引擎）</span>
+          <span>离线小工具（不用联网）</span>
         </span>
         {open ? (
           <ChevronDown className="h-4 w-4" style={{ color: 'var(--text-secondary)' }} />
@@ -128,7 +128,7 @@ export const QuickToolsPanel: React.FC<{
           {binaryStatus && !binaryStatus.ready && (
             <p
               data-ui="binary-guide"
-              className="rounded-[9px] border px-2.5 py-2 text-[11.5px] leading-snug"
+              className="rounded-[8px] border px-2.5 py-2 text-[12px] leading-snug"
               style={{
                 borderColor: 'var(--warning)',
                 background: 'var(--warning-soft)',
@@ -142,9 +142,9 @@ export const QuickToolsPanel: React.FC<{
           <div className="flex gap-1">
             {(
               [
-                ['overview', '目录概览'],
-                ['search', '文本查找'],
-                ['organize', '顶层归档'],
+                ['overview', '看看有什么'],
+                ['search', '找文字'],
+                ['organize', '按类型归类'],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -152,7 +152,7 @@ export const QuickToolsPanel: React.FC<{
                 type="button"
                 data-tool-tab={key}
                 onClick={() => setTab(key)}
-                className="flex-1 rounded-[8px] px-2 py-1 text-[11.5px] font-medium transition-colors"
+                className="flex-1 rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors"
                 style={{
                   background: tab === key ? 'var(--accent-soft)' : 'var(--bg-canvas)',
                   color: tab === key ? 'var(--accent)' : 'var(--text-secondary)',
@@ -164,8 +164,8 @@ export const QuickToolsPanel: React.FC<{
           </div>
 
           {!workspacePath && (
-            <p className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
-              请先在上方选择一个工作目录，即可直接执行离线整理、检索与统计。
+            <p className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+              先在上面选一个文件夹，就能在这里查看、查找和归类文件。
             </p>
           )}
 
@@ -183,16 +183,16 @@ export const QuickToolsPanel: React.FC<{
                     setOverview(data);
                   })
                 }
-                className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-45"
+                className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-45"
               >
                 <HardDrive className="h-3.5 w-3.5" />
-                <span>分析目录结构</span>
+                <span>看看文件夹里有什么</span>
               </button>
               {overview && (
-                <div className="flex flex-col gap-1.5 rounded-[9px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+                <div className="flex flex-col gap-1.5 rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}>
                   <div className="font-medium">
                     共 {overview.totalFiles} 个文件 · {formatBytes(overview.totalBytes)}
-                    {overview.truncated ? '（仅统计前 10,000 项）' : ''}
+                    {overview.truncated ? '（文件太多，只数了前 1 万个）' : ''}
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {overview.byCategory.map((c) => (
@@ -208,7 +208,7 @@ export const QuickToolsPanel: React.FC<{
                   {overview.recentFiles.length > 0 && (
                     <div className="mt-1 flex flex-col gap-1">
                       <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                        近期修改（点击定位）：
+                        最近改过的（点一下打开所在位置）：
                       </span>
                       {overview.recentFiles.slice(0, 4).map((f) => (
                         <button
@@ -240,7 +240,7 @@ export const QuickToolsPanel: React.FC<{
                     extFilter: extFilter.trim() || null,
                   });
                   setMatches(res);
-                  if (!res.length) setMsg('没有找到匹配内容。');
+                  if (!res.length) setMsg('没找到包含这段文字的文件。');
                 });
               }}
             >
@@ -257,27 +257,27 @@ export const QuickToolsPanel: React.FC<{
                   type="text"
                   value={extFilter}
                   onChange={(e) => setExtFilter(e.target.value)}
-                  placeholder="扩展名(如 md)"
-                  className="apple-input w-24 px-2 py-1 text-[11.5px] font-mono"
+                  placeholder="扩展名（如 md）"
+                  className="apple-input w-24 px-2 py-1 text-[12px] font-mono"
                 />
                 <button
                   type="submit"
                   data-action="local-search-run"
                   disabled={busy || !workspacePath || !searchQuery.trim()}
-                  className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1 rounded-[9px] px-2.5 py-1 text-[12px] font-medium disabled:opacity-45"
+                  className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium disabled:opacity-45"
                 >
                   <Search className="h-3.5 w-3.5" />
                   <span>查找</span>
                 </button>
               </div>
               {matches.length > 0 && (
-                <div className="apple-scroll flex max-h-36 flex-col gap-1 overflow-y-auto rounded-[9px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+                <div className="apple-scroll flex max-h-36 flex-col gap-1 overflow-y-auto rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}>
                   {matches.map((m, idx) => (
                     <button
                       key={`${m.relPath}-${m.line}-${idx}`}
                       type="button"
                       onClick={() => revealItem(m.relPath)}
-                      className="flex flex-col rounded px-1.5 py-1 text-left hover:bg-[var(--bg-surface)]"
+                      className="flex flex-col rounded-[8px] px-1.5 py-1 text-left hover:bg-[var(--bg-surface)]"
                     >
                       <span className="truncate text-[11px] font-mono" style={{ color: 'var(--accent)' }}>
                         {m.relPath}:{m.line}
@@ -305,18 +305,18 @@ export const QuickToolsPanel: React.FC<{
                     });
                     setOrganizePlan(plan);
                     if (!plan.length) {
-                      setMsg('顶层目录已经很整洁，暂无可归档的非代码文件。');
+                      setMsg('文件夹第一层已经很整齐，没有需要归类的文件。');
                     }
                   })
                 }
-                className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-45"
+                className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-45"
               >
                 <FolderTree className="h-3.5 w-3.5" />
-                <span>生成整理预览（不修改文件）</span>
+                <span>先看看会怎么归类（不会动文件）</span>
               </button>
 
               {organizePlan && organizePlan.length > 0 && (
-                <div className="flex flex-col gap-2 rounded-[9px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+                <div className="flex flex-col gap-2 rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}>
                   <div className="apple-scroll flex max-h-32 flex-col gap-1 overflow-y-auto text-[11px] font-mono">
                     {organizePlan.map((m) => (
                       <div key={m.fromRel} className="truncate">
@@ -337,18 +337,18 @@ export const QuickToolsPanel: React.FC<{
                           });
                           setOrganizePlan(null);
                           setMsg(
-                            `已归档 ${res.moved} 个文件${res.skipped.length ? `，跳过 ${res.skipped.length} 项` : ''}。`
+                            `已归类 ${res.moved} 个文件${res.skipped.length ? `，有 ${res.skipped.length} 个没动` : ''}。`
                           );
                         })
                       }
-                      className="apple-btn-primary flex-1 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium"
+                      className="apple-btn-primary flex-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
                     >
-                      确认执行 ({organizePlan.length})
+                      确认归类（{organizePlan.length} 个文件）
                     </button>
                     <button
                       type="button"
                       onClick={() => setOrganizePlan(null)}
-                      className="apple-btn-secondary rounded-[8px] px-2.5 py-1 text-[11.5px]"
+                      className="apple-btn-secondary rounded-[8px] px-2.5 py-1 text-[12px]"
                     >
                       取消
                     </button>
@@ -366,12 +366,12 @@ export const QuickToolsPanel: React.FC<{
               style={{ color: 'var(--text-secondary)' }}
             >
               <FolderSearch className="h-3 w-3" />
-              <span>在资源管理器中打开目录</span>
+              <span>在文件资源管理器里打开</span>
             </button>
           )}
 
           {msg && (
-            <p role="status" className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+            <p role="status" className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
               {msg}
             </p>
           )}

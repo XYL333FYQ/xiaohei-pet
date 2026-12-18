@@ -24,8 +24,10 @@ import {
 import { disposeObject3DTree, normalizeAndGroundObject } from './rigAdapter';
 import { clampPoseInput } from './boneController';
 import { easeMotion, sampleHumanoidMotion } from './humanoidMotion';
-import { buildSafeVrmAnimationClip, parseVrmaBuffer } from './vrmaLoader';
+import { buildSafeVrmAnimationClip, parseVrmaBuffer, type BuildSafeClipOptions } from './vrmaLoader';
 import { createVrmExpressionDriver, mapEyeStyleToVrmBlink } from './vrmExpressions';
+import { createEarFlickScheduler } from './idleLife';
+import { animeLookFor, applyAnimeLook } from './animeLook';
 import { createChairAndMask, parseChairGroup } from './vrmChairAndMask';
 
 export { mapEyeStyleToVrmBlink };
@@ -45,6 +47,22 @@ const WALK_CYCLE_PX = 80;
 
 const MAX_EYE_YAW_RAD = THREE.MathUtils.degToRad(14);
 const MAX_EYE_PITCH_RAD = THREE.MathUtils.degToRad(10);
+
+/** 进入睡觉后多久坐下来打盹（之前是一直站着揉眼睛） */
+export const SLEEP_SIT_AFTER_SEC = 2.6;
+export const SIT_DOWN_SEC = 0.8;
+const TAIL_SIDE_CURL = 0.8;
+const LIFT_DEADBAND = 0.012;
+const TAIL_TIP_LIFT = -0.22;
+export const STAND_UP_SEC = 0.75;
+/** 屁股落到窗沿/椅面那一下的“顿”：身子往下沉一点、上身往前一点头，再回正 */
+export const SEAT_SETTLE_SEC = 0.36;
+const SEAT_SETTLE_SINK = 0.014;
+const SEAT_SETTLE_NOD = 0.11;
+/** 0→1→0 的一次起伏，u 超出 [0,1] 时为 0 */
+export function seatSettleCurve(u: number): number {
+  return u <= 0 || u >= 1 ? 0 : Math.sin(Math.PI * u) * (1 - 0.35 * u);
+}
 
 const PHYSICS_LOCKED_ANIMS = new Set<BaseAnimType>([
   'sit',
@@ -214,25 +232,37 @@ function parseVrmBuffer(buffer: ArrayBuffer): Promise<VRM> {
 function getVrmEarPresetEuler(
   preset: EarPresetType,
   side: 'left' | 'right',
-  time: number
+  time: number,
+  target = new THREE.Euler()
 ): THREE.Euler {
   const s = side === 'left' ? 1 : -1;
   switch (preset) {
     case 'alert':
-      return new THREE.Euler(-0.14, 0, -s * 0.16);
+      return target.set(-0.14, 0, -s * 0.16);
     case 'droop':
-      return new THREE.Euler(0.18, 0, s * 0.38);
+      return target.set(0.18, 0, s * 0.38);
     case 'airplane_angry':
-      return new THREE.Euler(0.28, -s * 0.22, s * 0.72);
+      return target.set(0.28, -s * 0.22, s * 0.72);
     case 'twitch': {
       const wave =
         side === 'right' ? Math.sin(time * 14) : Math.cos(time * 7) * 0.3;
-      return new THREE.Euler(-0.06, 0, s * (0.1 + 0.22 * Math.abs(wave)));
+      return target.set(-0.06, 0, s * (0.1 + 0.22 * Math.abs(wave)));
     }
     case 'neutral':
     default:
-      return new THREE.Euler(0, 0, 0);
+      return target.set(0, 0, 0);
   }
+}
+
+const EAR_FLICK_ANIMS = new Set<BaseAnimType>(['idle', 'sit', 'thinking', 'stretch']);
+
+/** 耳朵抖动：向后外侧快速一甩，叠加在当前耳朵预设上。 */
+function addEarFlick(euler: THREE.Euler, side: 'left' | 'right', amount: number): void {
+  if (amount <= 0) return;
+  const s = side === 'left' ? 1 : -1;
+  euler.x += 0.16 * amount;
+  euler.y += -s * 0.30 * amount;
+  euler.z += s * 0.34 * amount;
 }
 
 function hasExplicitArmOverride(pose: ResolvedPose, side: 'left' | 'right'): boolean {
@@ -277,6 +307,9 @@ function createVrmRigAdapter(
 
   const bones = resolveVrmBones(vrm);
   const expressions = createVrmExpressionDriver(vrm);
+  // 待机时耳朵偶尔随机抖一下（只在耳朵处于自然状态的安静动作里）
+  const earFlicks = createEarFlickScheduler();
+  let earFlickState = earFlicks.update(0);
 
   const trackedHumanoidBones: THREE.Object3D[] = [];
   for (const candidate of [
@@ -332,6 +365,8 @@ function createVrmRigAdapter(
   }
 
   const tmpEuler = new THREE.Euler();
+  const earEulerL = new THREE.Euler();
+  const earEulerR = new THREE.Euler();
   const tmpQuat = new THREE.Quaternion();
   const tmpDeltaQuat = new THREE.Quaternion();
 
@@ -385,6 +420,9 @@ function createVrmRigAdapter(
   let tailTuck = 0;
   let motion: RigMotion = { seatSupport: chair ? 'floor' : 'window', progress: 0, airSpeed: 0, impact: 0, facing: 1 };
   let seated = 0;
+  let seatContact = 0;
+  let seatSettleT = -1;
+  let seatSettle = 0;
   let walkPosition = 0;
   let prevWalkPosition = 0;
   let lastTarget = 0;
@@ -447,6 +485,7 @@ function createVrmRigAdapter(
     const clip = buildSafeVrmAnimationClip(vrmAnimation, vrm, {
       name: clipId,
       preserveHipsY: true,
+      swingLimits: getVrmaClip(clipId)?.swingLimits as BuildSafeClipOptions['swingLimits'],
     });
     clipCache.set(clipId, clip);
     return clip;
@@ -610,8 +649,13 @@ function createVrmRigAdapter(
     }
   };
 
+  // 走路时身体侧过去约 80°，正侧面只剩一条脸的轮廓，还被耳朵挡住。
+  // 像动画里那样边走边把头回过来看向屏幕：身体照样走，脸保持约 3/4 朝向用户。
+  let walkLook = 0;
+  const WALK_LOOK_YAW = 0.62;
   const applyHumanoidPoseOffsets = (): void => {
-    const yawRad = THREE.MathUtils.degToRad(currentPose.head_yaw);
+    const walkLookYaw = -WALK_LOOK_YAW * walkLook * (motion.facing >= 0 ? 1 : -1);
+    const yawRad = THREE.MathUtils.degToRad(currentPose.head_yaw) + walkLookYaw * 0.62;
     const nodAngle = currentPose.nod * (0.5 - 0.5 * Math.cos(animTime * 4.6));
     const pitchRad = THREE.MathUtils.degToRad(currentPose.head_pitch + nodAngle);
     const rollRad = THREE.MathUtils.degToRad(currentPose.head_roll);
@@ -619,30 +663,39 @@ function createVrmRigAdapter(
     // VRMUtils.rotateVRM0(vrm) rotates vrm.scene by Math.PI around Y, leaving normalized bones
     // in VRM 0.x local space (-Z forward, -X viewer's right), so X/Z angles are negated while Y stays +yawRad.
     applyHumanoidWithOffset(bones.head, -pitchRad, yawRad, -rollRad);
-    applyHumanoidWithOffset(bones.neck, -pitchRad * 0.25, yawRad * 0.25, 0);
+    applyHumanoidWithOffset(bones.neck, -pitchRad * 0.25, yawRad * 0.25 + walkLookYaw * 0.38, 0);
 
     const spineOffset = currentPose.spine_arch * 0.16;
     const bodyYaw = THREE.MathUtils.degToRad(currentPose.body_yaw);
     const lean = THREE.MathUtils.degToRad(currentPose.body_lean);
     applyHumanoidWithOffset(bones.hips, 0, bodyYaw, 0);
-    applyHumanoidWithOffset(bones.spine, -spineOffset, 0, lean * 0.65);
-    applyHumanoidWithOffset(bones.chest, -spineOffset, 0, lean * 0.35);
+    const settleNod = SEAT_SETTLE_NOD * seatSettle;
+    applyHumanoidWithOffset(bones.spine, -spineOffset - settleNod * 0.45, 0, lean * 0.65);
+    applyHumanoidWithOffset(bones.chest, -spineOffset - settleNod * 0.55, 0, lean * 0.35);
   };
 
   const updateBasePose = (alpha: number, dt = 0, immediateVrmaInit = false): void => {
     const supported = motion.seatSupport === 'window' || (motion.seatSupport === 'floor' && seatSurface > 0);
-    const sitting = currentAnim === 'sit' && supported;
-    const leaving = currentAnim === 'sit' || currentAnim === 'idle';
+    // 睡觉：先站着揉眼睛打哈欠，过一会儿坐下来（地上坐椅子、窗沿上坐窗沿）低头打盹
+    const dozing = currentAnim === 'sleep' && animElapsed >= SLEEP_SIT_AFTER_SEC;
+    const sitting = (currentAnim === 'sit' || dozing) && supported;
+    const leaving = currentAnim === 'sit' || currentAnim === 'idle' || currentAnim === 'sleep';
+    // 坐下、起身各约 0.8 秒，看得清弯腿、落座、撑起来的过程
     seated = supported && leaving
-      ? THREE.MathUtils.clamp(seated + (sitting ? dt / 0.55 : -dt / 0.58), 0, 1)
+      ? THREE.MathUtils.clamp(seated + (sitting ? dt / SIT_DOWN_SEC : -dt / STAND_UP_SEC), 0, 1)
       : 0;
     const seatBlend = easeMotion(seated);
+    if (seatBlend <= 0) seatContact = 0;
+    if (seatSettleT >= 0 && dt > 0) seatSettleT += dt;
+    if (seatSettleT > SEAT_SETTLE_SEC || !sitting) seatSettleT = -1;
+    seatSettle = seatSettleT >= 0 ? seatSettleCurve(seatSettleT / SEAT_SETTLE_SEC) : 0;
     chairAndMask.update(seatBlend, motion, leaving);
     tailTuck = seatBlend > 0.01 && motion.seatSupport === 'window'
       ? easeMotion(seatBlend / 0.72)
       : 0;
 
     const anim = currentAnim === 'sit' && !supported ? 'idle' : currentAnim;
+    walkLook = dt > 0 ? THREE.MathUtils.damp(walkLook, anim === 'walk' ? 1 : 0, 6, dt) : anim === 'walk' ? 1 : 0;
     const physicsLocked = PHYSICS_LOCKED_ANIMS.has(anim) || seatBlend > 0.01;
     if (physicsLocked) {
       overrideClipId = null;
@@ -713,6 +766,12 @@ function createVrmRigAdapter(
         prevWalkPosition = walkPosition;
       }
       mixer.update(Math.max(0, mixerDt));
+      const lift = activeClipId ? getVrmaClip(activeClipId)?.liftScale : undefined;
+      if (lift && bones.hips && hipsRestPos) {
+        // 只放大真正离地的那段（高出站姿一点以上），站着时的细小起伏不动，落地后能回到原位
+        const above = bones.hips.position.y - hipsRestPos.y - LIFT_DEADBAND;
+        if (above > 0) bones.hips.position.y += above * (lift - 1);
+      }
       for (const bone of trackedHumanoidBones) {
         vrmaQuats.get(bone)?.copy(bone.quaternion);
       }
@@ -781,6 +840,17 @@ function createVrmRigAdapter(
     // 4. 顶层叠加头部/躯干眼神倾角姿态偏移
     applyHumanoidPoseOffsets();
 
+    // 5. 动捕手臂不挡脸（只作用于 VRMA 驱动的手臂，程序化手势如挥手保持原样）
+    {
+      const def = activeClipId ? getVrmaClip(activeClipId) : undefined;
+      keepHandsOffFace(dt, vrmaWeight, !!def?.handsNearFace, { left: leftOverride, right: rightOverride });
+      keepHandsOutOfSkirt(
+        dt,
+        { left: leftOverride, right: rightOverride },
+        vrmaWeight > 0.5 && !!def && def.category !== 'base'
+      );
+    }
+
     // 同步矩阵确保下方脚踝与骨盆世界坐标即刻反映本帧骨骼变化
     root.updateMatrixWorld(true);
 
@@ -806,8 +876,18 @@ function createVrmRigAdapter(
       const seatY = motion.seatSupport === 'floor' ? seatSurface : 0;
       const pelvis = from + seatY + pelvisPadding - localHeight(bones.hips);
       const contact = easeMotion((seatBlend - 0.12) / 0.78);
+      // 刚坐实的那一刻起一次小小的下沉和点头，之前是直接停住，像被钉在窗沿上
+      if (contact >= 0.999 && seatContact < 0.999 && currentAnim !== 'idle') seatSettleT = 0;
+      seatContact = contact;
       // 先脚部承重过渡，再将重心平滑移至椅面/窗沿
-      vrm.scene.position.y = THREE.MathUtils.lerp(dampedFootAnchor, pelvis, contact);
+      const seatedY = THREE.MathUtils.lerp(dampedFootAnchor, pelvis, contact);
+      // 坐地面椅子时脚不能穿进地板：上一个动捕动作还在淡出、腿还没弯下来时，
+      // 先等腿弯，身体再落到椅面上（窗沿坐姿是腿悬空，不受这条限制）。
+      // 完全坐稳后让位给椅面高度（坐姿脚掌本就略低于站立地面），只在过渡中托底。
+      const floorGuard = footAnchor - contact * contact * 0.06 * targetHeight;
+      vrm.scene.position.y =
+        (motion.seatSupport === 'floor' ? Math.max(seatedY, floorGuard) : seatedY) -
+        SEAT_SETTLE_SINK * targetHeight * seatSettle;
     } else if (anim === 'fall' || anim === 'jump') {
       vrm.scene.position.y = floorHeight + airborneOffset * (1 - easeMotion(animElapsed / 0.34));
     } else if (!physicsLocked && vrmaGroundBlend < 0.999) {
@@ -820,11 +900,180 @@ function createVrmRigAdapter(
     }
   };
 
+  // —— 手不挡脸 ——
+  // 动捕是按成人比例录的。小黑头大、脖子短、肩膀几乎贴着下巴，
+  // 成人在胸前拍手、挥手时，手到小黑这里就正好落在脸前或腮边。
+  // 每帧检查指尖：若在脸的范围内且高过下巴，就绕肩把上臂往下压，
+  // 压的角度做阻尼平滑，避免一帧一跳。
+  const faceGuard = { left: 0, right: 0 };
+  const faceTmp = {
+    tip: new THREE.Vector3(),
+    head: new THREE.Vector3(),
+    pivot: new THREE.Vector3(),
+    arm: new THREE.Vector3(),
+    axis: new THREE.Vector3(),
+    q: new THREE.Quaternion(),
+    parentQ: new THREE.Quaternion(),
+    worldQ: new THREE.Quaternion(),
+  };
+  const fingerTips = {
+    left: getHumanoidBone(vrm, VRMHumanBoneName.LeftMiddleDistal) ?? bones.leftHand,
+    right: getHumanoidBone(vrm, VRMHumanBoneName.RightMiddleDistal) ?? bones.rightHand,
+  };
+  const FACE_HALF_WIDTH = 0.16 * targetHeight;
+  const CHIN_MARGIN = 0.03 * targetHeight;
+  const faceDropAngle = (side: 'left' | 'right'): number => {
+    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+    const tipNode = fingerTips[side];
+    if (!upper || !tipNode || !bones.head) return 0;
+    const { tip, head, pivot, arm } = faceTmp;
+    root.worldToLocal(tipNode.getWorldPosition(tip));
+    root.worldToLocal(bones.head.getWorldPosition(head));
+    root.worldToLocal(upper.getWorldPosition(pivot));
+    const chinY = head.y - CHIN_MARGIN;
+    const overFace = Math.abs(tip.x - head.x) < FACE_HALF_WIDTH && tip.z > head.z - 0.02 * targetHeight;
+    if (!overFace || tip.y <= chinY) return 0;
+    arm.subVectors(tip, pivot);
+    const reach = Math.max(arm.length(), 1e-4);
+    // 小角度近似：指尖沿圆弧下移 (tip.y - chinY) 需要的转角
+    return Math.min(1.1, Math.asin(Math.min(1, (tip.y - chinY) / reach)) * 1.15);
+  };
+  const rotateUpperArmDown = (side: 'left' | 'right', angle: number): void => {
+    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+    const tipNode = fingerTips[side];
+    if (!upper || !tipNode || !upper.parent || angle <= 1e-4) return;
+    const { tip, pivot, arm, axis, q, parentQ, worldQ } = faceTmp;
+    upper.getWorldPosition(pivot);
+    tipNode.getWorldPosition(tip);
+    arm.subVectors(tip, pivot);
+    // 转轴 = 手臂方向 × 世界向下，绕它转正角度就是把指尖往下带
+    axis.set(0, -1, 0).applyQuaternion(root.getWorldQuaternion(q));
+    axis.crossVectors(arm, axis);
+    if (axis.lengthSq() < 1e-10) return;
+    axis.normalize();
+    q.setFromAxisAngle(axis, angle);
+    upper.getWorldQuaternion(worldQ);
+    worldQ.premultiply(q);
+    upper.parent.getWorldQuaternion(parentQ);
+    upper.quaternion.copy(parentQ.invert().multiply(worldQ));
+    upper.updateMatrixWorld(true);
+  };
+  // —— 手不插进金色裙摆 ——
+  // 裙摆是一块硬的、向外张开的板子（腰下约 0.33~0.47 身高、半宽约 0.18 身高）。
+  // 垂手站着、走路摆臂时指尖会正好插进去，这里在指尖落进裙摆范围时把上臂往外微微打开，刚好让手落在裙摆外沿。
+  const skirtGuard = { left: 0, right: 0 };
+  const SKIRT_BOTTOM = 0.31 * targetHeight;
+  const SKIRT_TOP = 0.48 * targetHeight;
+  const SKIRT_EDGE = 0.195 * targetHeight;
+  const SKIRT_DEPTH = 0.24 * targetHeight;
+  const skirtOutAngle = (side: 'left' | 'right'): number => {
+    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+    const tipNode = fingerTips[side];
+    if (!upper || !tipNode || !bones.hips) return 0;
+    const { tip, head: hips, pivot, arm } = faceTmp;
+    root.worldToLocal(tipNode.getWorldPosition(tip));
+    root.worldToLocal(bones.hips.getWorldPosition(hips));
+    root.worldToLocal(upper.getWorldPosition(pivot));
+    const x = Math.abs(tip.x - hips.x);
+    if (tip.y < SKIRT_BOTTOM || tip.y > SKIRT_TOP || x >= SKIRT_EDGE || Math.abs(tip.z - hips.z) > SKIRT_DEPTH) return 0;
+    arm.subVectors(tip, pivot);
+    const reach = Math.max(arm.length(), 1e-4);
+    return Math.min(0.4, Math.asin(Math.min(1, (SKIRT_EDGE - x) / reach)) * 1.1);
+  };
+  const rotateUpperArmOut = (side: 'left' | 'right', angle: number): void => {
+    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+    const tipNode = fingerTips[side];
+    if (!upper || !tipNode || !upper.parent || angle <= 1e-4) return;
+    const { tip, pivot, arm, axis, q, parentQ, worldQ } = faceTmp;
+    upper.getWorldPosition(pivot);
+    tipNode.getWorldPosition(tip);
+    arm.subVectors(tip, pivot);
+    // 往身体外侧（左手往 +x、右手往 -x）带指尖
+    root.getWorldQuaternion(q);
+    axis.set(side === 'left' ? 1 : -1, 0, 0).applyQuaternion(q);
+    // 左右在模型空间里由 hips 位置判断，避免模型朝向不同导致方向反了
+    if (bones.hips) {
+      const { head: hips } = faceTmp;
+      bones.hips.getWorldPosition(hips);
+      const out = pivot.clone().sub(hips);
+      out.y = 0;
+      if (out.lengthSq() > 1e-10) axis.copy(out.normalize());
+    }
+    axis.crossVectors(arm, axis);
+    if (axis.lengthSq() < 1e-10) return;
+    axis.normalize();
+    q.setFromAxisAngle(axis, angle);
+    upper.getWorldQuaternion(worldQ);
+    worldQ.premultiply(q);
+    upper.parent.getWorldQuaternion(parentQ);
+    upper.quaternion.copy(parentQ.invert().multiply(worldQ));
+    upper.updateMatrixWorld(true);
+  };
+  const keepHandsOutOfSkirt = (
+    dt: number,
+    skip: { left: boolean; right: boolean },
+    inClip: boolean
+  ): void => {
+    const alpha = dt > 0 ? 1 - Math.exp(-12 * dt) : 1;
+    root.updateMatrixWorld(true);
+    for (const side of ['left', 'right'] as const) {
+      if (inClip) {
+        // 打招呼、跳舞这类动捕片段里手的路线难预料：先按上一帧的角度打开，再看还差多少补上，角度慢慢才收，不会来回抖
+        rotateUpperArmOut(side, skirtGuard[side]);
+        const more = skip[side] ? 0 : skirtOutAngle(side);
+        const target = skip[side] ? 0 : skirtGuard[side] + more;
+        const relax = more <= 1e-4 ? skirtGuard[side] * (1 - alpha * 0.08) : target;
+        const next = skirtGuard[side] + (relax - skirtGuard[side]) * alpha;
+        if (next > skirtGuard[side]) rotateUpperArmOut(side, next - skirtGuard[side]);
+        skirtGuard[side] = Math.max(0, next);
+        continue;
+      }
+      // 回到待机、走路这类常驻动作后，按这一帧原本的手位算要打开多少，跟着收回来。
+      // 以前片段里攒下的角度要 4 秒才慢慢落，片段结束时手会先往外甩一下再一点点挪回。
+      const need = skip[side] ? 0 : skirtOutAngle(side);
+      const rate = need > skirtGuard[side] ? alpha : alpha * 0.35;
+      skirtGuard[side] += (need - skirtGuard[side]) * rate;
+      if (skirtGuard[side] < 1e-4) {
+        skirtGuard[side] = 0;
+        continue;
+      }
+      rotateUpperArmOut(side, skirtGuard[side]);
+      // 平滑后还差一点时这一帧直接补齐，保证手不插进裙摆
+      const rest = skip[side] ? 0 : skirtOutAngle(side);
+      if (rest > 0.01) rotateUpperArmOut(side, rest);
+    }
+  };
+  const keepHandsOffFace = (dt: number, weight: number, allow: boolean, skip: { left: boolean; right: boolean }): void => {
+    // 程序化动作（拖拽、爬窗等）或允许手靠近脸的动作里，且没有残留的下压角度时，整段跳过，省一次整棵骨骼树的矩阵更新
+    if ((allow || weight <= 0.001) && faceGuard.left < 1e-3 && faceGuard.right < 1e-3) return;
+    const alpha = dt > 0 ? 1 - Math.exp(-14 * dt) : 1;
+    root.updateMatrixWorld(true);
+    for (const side of ['left', 'right'] as const) {
+      const need = allow || skip[side] || weight <= 0.001 ? 0 : faceDropAngle(side) * weight;
+      // 往下压要快（别让手先盖住脸），松开回原位慢一点
+      const rate = need > faceGuard[side] ? alpha : alpha * 0.45;
+      faceGuard[side] += (need - faceGuard[side]) * rate;
+      if (faceGuard[side] > 1e-3) {
+        rotateUpperArmDown(side, faceGuard[side]);
+        // 再查一遍，单步小角度近似不够时补齐，保证这一帧就不挡脸
+        const rest = allow || skip[side] ? 0 : faceDropAngle(side) * weight;
+        if (rest > 0.01) {
+          rotateUpperArmDown(side, rest);
+          faceGuard[side] += rest;
+        }
+      }
+    }
+  };
+
   const applyExtraBoneOffsets = (): void => {
     const earPreset: EarPresetType =
       currentAnim === 'drag' && currentPose.ears === 'neutral' ? 'droop' : currentPose.ears;
-    const earLEuler = getVrmEarPresetEuler(earPreset, 'left', animTime);
-    const earREuler = getVrmEarPresetEuler(earPreset, 'right', animTime);
+    const earLEuler = getVrmEarPresetEuler(earPreset, 'left', animTime, earEulerL);
+    const earREuler = getVrmEarPresetEuler(earPreset, 'right', animTime, earEulerR);
+    if (earPreset === 'neutral' && EAR_FLICK_ANIMS.has(currentAnim)) {
+      addEarFlick(earLEuler, 'left', earFlickState.left);
+      addEarFlick(earREuler, 'right', earFlickState.right);
+    }
     applyExtraWithOffset(bones.earLeft, earLEuler.x, earLEuler.y, earLEuler.z);
     applyExtraWithOffset(
       bones.earLeftTip,
@@ -851,11 +1100,14 @@ function createVrmRigAdapter(
       }
     }
 
-    const tailAmp = currentPose.tail_speed <= 0.01 ? 0.03 : 0.18;
+    // 安静时尾巴也保持慵懒的小幅摆动（幅度随时间缓慢起伏），而不是几乎静止
+    const tailAmp = currentPose.tail_speed <= 0.01 ? 0.085 + 0.035 * Math.sin(animTime * 0.37) : 0.18;
     for (let i = 0; i < bones.tail.length; i++) {
       const phase = tailPhase - i * 0.55;
-      const yaw = Math.sin(phase) * tailAmp * (1 + i * 0.15);
-      const pitch = Math.cos(phase * 0.5) * tailAmp * 0.3;
+      // 尾巴根部往身体一侧弯、尾巴梢往上翘一点，正面看时尾巴尖能从腿边露出来
+      // （以前直直拖在正后方，只有侧身才看得到）
+      const yaw = Math.sin(phase) * tailAmp * (1 + i * 0.15) + (i === 0 ? TAIL_SIDE_CURL : TAIL_SIDE_CURL * 0.25);
+      const pitch = Math.cos(phase * 0.5) * tailAmp * 0.3 + (i === 0 ? 0 : TAIL_TIP_LIFT);
       applyExtraWithOffset(bones.tail[i], pitch, yaw, 0);
     }
   };
@@ -916,6 +1168,7 @@ function createVrmRigAdapter(
       animTime += safeDt;
       animElapsed += safeDt;
       tailPhase += safeDt * (1.1 + currentPose.tail_speed * 2.5);
+      earFlickState = earFlicks.update(safeDt);
 
       walkPosition = THREE.MathUtils.damp(walkPosition, walkTarget, 24, safeDt);
       const response = currentAnim === 'sit' ? 23 : currentAnim === 'stumble' ? 19 : 13;
@@ -1139,6 +1392,7 @@ export async function loadVrmRig(
       : DEFAULT_VRM_TARGET_HEIGHT;
 
   const vrm = await parseVrmBuffer(buffer);
+  applyAnimeLook(vrm.scene, animeLookFor(variant));
   const chair = await parseChairGroup(options?.chairBuffer);
 
   const preloadedVrmas = new Map<string, VRMAnimation>();

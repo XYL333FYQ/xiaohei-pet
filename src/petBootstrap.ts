@@ -1,8 +1,13 @@
 import { emit, listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { CompanionTimer } from './scene/companionTimer';
-import { PetDirector } from './scene/petDirector';
+import {
+  CompanionTimer,
+  formatReminderMinutes,
+  normalizeReminderRequest,
+  reminderListItems,
+} from './scene/companionTimer';
+import { ensureBubbleTheme, PetDirector } from './scene/petDirector';
 import * as THREE from 'three';
 import {
   adjustSystemVolume,
@@ -35,11 +40,13 @@ import { HeixiuEffect } from './scene/heixiuEffect';
 import {
   disposeSoundEffects,
   playInteractionSound,
+  primeSoundEffects,
 } from './scene/soundEffects';
 import {
   HeadRubDetector,
   PetFSM,
   PetPointerController,
+  pivotStageOrigin,
   projectScreenHitbox,
   unprojectNdcToZ0,
 } from './scene/petFSM';
@@ -50,11 +57,16 @@ import {
   areHitboxesEqual,
   buildHitboxes,
   computeEffectivePetScale,
+  formatVolumeLabel,
+  watchDevicePixelRatio,
+  wheelVolumeSteps,
 } from './ui/desktopOverlayUtils';
 import { PetContextMenu } from './ui/petContextMenu';
 import { PetEmoteOverlay } from './ui/petEmoteOverlay';
 import { PetGestureHintController } from './ui/petGestureHint';
 import { PetStatusCapsule } from './ui/petStatusCapsule';
+import { welcomeMessage } from './scene/welcome';
+import { CARE_SETTINGS_EVENT, normalizeCareSettings, readCareSettings } from './scene/careSettings';
 import type {
   HumanoidVariant,
   AppSettings,
@@ -270,6 +282,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     root: container, pet: petFSM, bones: boneController, model: formCoordinator, heixiu,
     isAvailable: () => !isEffectivelyHidden() && !cornerMiniActive,
     onHitboxChange: () => refreshHitboxes(inTauri, performance.now(), true),
+    onHardLanding: () => playInteractionSound('bonk'),
   });
 
   const resetCamera = (): void => {
@@ -318,7 +331,7 @@ export async function bootstrapPetWindow(): Promise<void> {
       'gap: 8px',
       'max-width: calc(100vw - 24px)',
       'padding: 10px 14px',
-      'border-radius: 14px',
+      'border-radius: 16px',
       'background: rgba(20, 23, 30, 0.88)',
       'border: 1px solid rgba(255, 255, 255, 0.14)',
       'box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45)',
@@ -698,14 +711,18 @@ export async function bootstrapPetWindow(): Promise<void> {
     onEvent: (event) => {
       if (event.kind === 'pomodoro' || event.kind === 'reminder') {
         petFSM.notifyActivity();
-        director?.speakLocalNotice(event.message, 5.5, true);
+        director?.speakLocalNotice(event.message, 5.5, true, true);
+        if (event.kind === 'reminder') publishReminders();
+        else syncTrayPomodoro();
       } else if (event.kind === 'care') {
         director?.speakLocalNotice(event.message, 5.0, false);
       }
     },
   });
+  companionTimer.configure(readCareSettings());
 
   // 桌宠窗口文件拖放感知提示卡片（仅用户确认点击后才打开聊天或办公区，绝不自动改动文件）
+  ensureBubbleTheme();
   const dropPromptEl = document.createElement('div');
   dropPromptEl.dataset.ui = 'drop-prompt';
   dropPromptEl.style.cssText = [
@@ -718,13 +735,13 @@ export async function bootstrapPetWindow(): Promise<void> {
     'align-items:center',
     'gap:8px',
     'padding:7px 11px',
-    'border-radius:14px',
-    'background:rgba(250,252,255,0.94)',
+    'border-radius:16px',
+    'background:var(--xh-bubble-bg)',
     'backdrop-filter:blur(14px)',
-    'border:1px solid rgba(15,23,42,0.14)',
-    'box-shadow:0 10px 26px rgba(15,23,42,0.18)',
+    'border:1px solid var(--xh-bubble-border)',
+    'box-shadow:var(--xh-bubble-shadow)',
     'font:12px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif',
-    'color:#1d1d1f',
+    'color:var(--xh-bubble-text)',
     'pointer-events:auto',
   ].join(';');
   const dropLabel = document.createElement('span');
@@ -732,16 +749,16 @@ export async function bootstrapPetWindow(): Promise<void> {
   const dropChatBtn = document.createElement('button');
   dropChatBtn.type = 'button';
   dropChatBtn.textContent = '在聊天中讨论';
-  dropChatBtn.style.cssText = 'border:none;border-radius:8px;padding:4px 9px;background:#0071e3;color:#fff;font:inherit;cursor:pointer;';
+  dropChatBtn.style.cssText = 'border:none;border-radius:8px;padding:4px 9px;background:var(--xh-bubble-accent);color:#fff;font:inherit;cursor:pointer;';
   const dropOfficeBtn = document.createElement('button');
   dropOfficeBtn.type = 'button';
   dropOfficeBtn.textContent = '交给办公处理';
-  dropOfficeBtn.style.cssText = 'border:1px solid rgba(15,23,42,0.14);border-radius:8px;padding:4px 9px;background:#fff;color:#1d1d1f;font:inherit;cursor:pointer;';
+  dropOfficeBtn.style.cssText = 'border:1px solid var(--xh-bubble-border);border-radius:8px;padding:4px 9px;background:var(--xh-bubble-raised);color:var(--xh-bubble-text);font:inherit;cursor:pointer;';
   const dropDismissBtn = document.createElement('button');
   dropDismissBtn.type = 'button';
   dropDismissBtn.textContent = '×';
   dropDismissBtn.setAttribute('aria-label', '关闭提示');
-  dropDismissBtn.style.cssText = 'border:none;background:transparent;color:#6e6e73;font:14px/1 sans-serif;cursor:pointer;padding:2px 4px;';
+  dropDismissBtn.style.cssText = 'border:none;background:transparent;color:var(--xh-bubble-muted);font:14px/1 sans-serif;cursor:pointer;padding:2px 4px;';
   dropPromptEl.append(dropLabel, dropChatBtn, dropOfficeBtn, dropDismissBtn);
   container.appendChild(dropPromptEl);
 
@@ -795,10 +812,47 @@ export async function bootstrapPetWindow(): Promise<void> {
       .catch(console.warn);
   };
 
-  const backgroundTimerId = window.setInterval(() => {
-    if (!disposed) {
-      companionTimer.step(15, { quiet: menuQuiet, hidden: isEffectivelyHidden() });
+  // 提醒面板（聊天窗口里）和托盘只发请求，计时都在这里跑
+  const publishReminders = (): void => {
+    if (!inTauri) return;
+    void emit('evt_reminders_changed', reminderListItems(companionTimer.listReminders())).catch(() => undefined);
+  };
+  let trayPomodoroKey = '';
+  const syncTrayPomodoro = (): void => {
+    if (!inTauri) return;
+    const pom = companionTimer.getPomodoroStatus();
+    const minutesLeft = pom.phase === 'idle' ? 0 : Math.max(1, Math.ceil(pom.remainingSec / 60));
+    const key = `${pom.phase}:${minutesLeft}`;
+    if (key === trayPomodoroKey) return;
+    trayPomodoroKey = key;
+    void invoke('cmd_tray_pomodoro', { phase: pom.phase, minutesLeft }).catch(() => undefined);
+  };
+  const togglePomodoro = (): void => {
+    petFSM.notifyActivity();
+    const status = companionTimer.getPomodoroStatus();
+    // 开始/停止的那句话由计时器自己说（onEvent 里显示），这里不再重复说一句，免得两条气泡互相顶掉
+    if (status.phase === 'idle') {
+      companionTimer.startPomodoro();
+    } else {
+      companionTimer.stopPomodoro();
     }
+    syncTrayPomodoro();
+  };
+
+  // 计时器按墙上时钟走：渲染循环和这个后台定时器都会调用 tick，但时间只算一遍
+  // （以前两边各加一份，小黑可见时番茄钟快一倍）。小黑隐藏、渲染暂停时靠这里继续走。
+  let inputIdleSec = 0;
+  const backgroundTimerId = window.setInterval(() => {
+    if (disposed) return;
+    if (inTauri) {
+      void invoke<number>('cmd_input_idle')
+        .then((sec) => {
+          if (Number.isFinite(sec)) inputIdleSec = sec;
+        })
+        .catch(() => undefined);
+    }
+    companionTimer.tick({ quiet: menuQuiet, hidden: isEffectivelyHidden(), idleSec: inputIdleSec });
+    syncTrayPomodoro();
   }, 15_000);
 
   const petContextMenu = new PetContextMenu({
@@ -807,13 +861,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     onAction: (action) => {
       petFSM.notifyActivity();
       if (action === 'tray_pomodoro') {
-        const status = companionTimer.getPomodoroStatus();
-        if (status.phase === 'idle') {
-          companionTimer.startPomodoro(25, 5);
-        } else {
-          companionTimer.stopPomodoro();
-          director?.speakLocalNotice('好的，这次番茄钟已结束~', 3.5, true);
-        }
+        togglePomodoro();
         return;
       }
       if (inTauri) {
@@ -834,10 +882,25 @@ export async function bootstrapPetWindow(): Promise<void> {
 
   let activeSignText: string | undefined;
   let activeGestureHint: string | undefined;
+  let activeVolumeText: string | undefined;
+  let volumeTextTimer: ReturnType<typeof setTimeout> | undefined;
   const syncStatusCapsule = (): void => {
-    statusCapsule.setText(activeSignText ?? activeGestureHint);
+    statusCapsule.setText(activeVolumeText ?? activeSignText ?? activeGestureHint);
     statusCapsule.updatePosition(cachedPetHitbox, director?.bubbleHitbox() ?? null);
   };
+
+  // 滚轮调音量时系统不会弹音量条，在小黑头顶用小胶囊显示一下当前音量，停手 1.2 秒后收起。
+  const showVolumeLevel = (level: number): void => {
+    activeVolumeText = formatVolumeLabel(level);
+    if (volumeTextTimer) clearTimeout(volumeTextTimer);
+    volumeTextTimer = setTimeout(() => {
+      activeVolumeText = undefined;
+      volumeTextTimer = undefined;
+      syncStatusCapsule();
+    }, 1200);
+    syncStatusCapsule();
+  };
+  ac.signal.addEventListener('abort', () => { if (volumeTextTimer) clearTimeout(volumeTextTimer); });
 
   const gestureHint = new PetGestureHintController({
     canShow: () =>
@@ -862,6 +925,8 @@ export async function bootstrapPetWindow(): Promise<void> {
   });
 
   // Pointer & wheel interaction handling
+  /** 最近一次拖拽时鼠标按下的位置（窗口内逻辑像素），拖拽摆动以它为支点 */
+  let dragGrabPx: { x: number; y: number } | null = null;
   const headRubDetector = new HeadRubDetector();
   pointerController = new PetPointerController({
     domElement: renderer.domElement,
@@ -892,9 +957,16 @@ export async function bootstrapPetWindow(): Promise<void> {
       : undefined,
     onNativeDrag: inTauri ? (x, y) => {
       gestureHint.markInteracted();
+      dragGrabPx = { x, y };
       void dragWindow(x, y).catch(error => console.warn('Failed to drag desktop window', error));
     } : undefined,
   });
+  if (inTauri) {
+    // 双击判定跟着系统设置走（Windows 鼠标设置里的“双击速度”）
+    void invoke<number>('cmd_double_click_ms')
+      .then((ms) => pointerController?.setDoubleClickWindowMs(ms))
+      .catch((error) => console.debug('Double click time', error));
+  }
 
   renderer.domElement.addEventListener(
     'pointermove',
@@ -928,6 +1000,7 @@ export async function bootstrapPetWindow(): Promise<void> {
         watch: menuWatch,
         bossHidden: menuBossHidden,
         pomodoroMinutesLeft: pom.phase !== 'idle' ? Math.max(1, Math.ceil(pom.remainingSec / 60)) : null,
+        pomodoroPhase: pom.phase,
         shortcuts: liveShortcuts,
       });
     },
@@ -945,11 +1018,15 @@ export async function bootstrapPetWindow(): Promise<void> {
           6.0
         );
         applyCameraOrbit();
-      } else if (evt.shiftKey && evt.deltaY !== 0 && isPointInCachedHitbox(evt.clientX, evt.clientY)) {
+      } else if (
+        (evt.shiftKey || evt.altKey)
+        && wheelVolumeSteps(evt, isPointInCachedHitbox(evt.clientX, evt.clientY)) !== 0
+      ) {
         evt.preventDefault();
         petFSM.notifyActivity();
-        const steps = evt.deltaY < 0 ? 1 : -1;
-        void adjustSystemVolume(steps);
+        void adjustSystemVolume(wheelVolumeSteps(evt, true))
+          .then((level) => { if (level !== null) showVolumeLevel(level); })
+          .catch((error) => console.debug('Volume wheel', error));
       } else if (inTauri) {
         evt.preventDefault();
         void invoke('cmd_forward_wheel', {
@@ -963,6 +1040,7 @@ export async function bootstrapPetWindow(): Promise<void> {
 
   // Sync stage world position via exact camera ray unprojection + bounce transform
   const stageWorldPos = new THREE.Vector3();
+  const stageGrabWorld = new THREE.Vector3();
   const stageDragPlane = new THREE.Plane();
   const stageRay = new THREE.Ray();
   const stageCamDir = new THREE.Vector3();
@@ -1002,12 +1080,22 @@ export async function bootstrapPetWindow(): Promise<void> {
     const ndcY = -(pos.y / h) * 2 + 1;
 
     if (inTauri) {
-      const distance = 3.0 * Math.max(1, scaleFactor / 1.45);
+      // 角色大小最大 145%，相机不再往后退（以前 145% 以上放大和后退互相抵消，拖了没用）
+      const distance = 3.0;
       if (distance !== camera.position.z) {
         camera.position.z = distance;
         camera.updateMatrixWorld();
       }
       unprojectNdcToZ0(ndcX, ndcY, camera, stageWorldPos);
+      const tilt = director?.tilt ?? 0;
+      const grabBlend = director?.grabPivot ?? 0;
+      if (dragGrabPx && grabBlend > 1e-3 && Math.abs(tilt) > 1e-4) {
+        // 拖拽时绕鼠标抓住的点摆（抓着头拖，头就一直在鼠标下面）；松手后支点平滑回到脚底
+        const pivotX = pos.x + (dragGrabPx.x - pos.x) * grabBlend;
+        const pivotY = pos.y + (dragGrabPx.y - pos.y) * grabBlend;
+        unprojectNdcToZ0((pivotX / w) * 2 - 1, -(pivotY / h) * 2 + 1, camera, stageGrabWorld);
+        pivotStageOrigin(stageWorldPos, stageGrabWorld, tilt, stageWorldPos);
+      }
       petStage.position.set(stageWorldPos.x, stageWorldPos.y, 0);
     } else {
       const groundNdcY = -(0.86 * 2 - 1);
@@ -1068,7 +1156,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     const rawDt = Math.min(0.05, Math.max(0.001, elapsed / 1000));
 
     director?.step(rawDt, nowMs);
-    companionTimer.step(rawDt, { quiet: menuQuiet, hidden: false });
+    companionTimer.tick({ quiet: menuQuiet, hidden: false, idleSec: inputIdleSec });
     petFSM.step(rawDt);
     emoteOverlay.setEmotion(boneController.getCurrentEye());
     emoteOverlay.updateAnchor(cachedPetHitbox);
@@ -1204,27 +1292,28 @@ export async function bootstrapPetWindow(): Promise<void> {
     { signal: ac.signal }
   );
 
-  window.addEventListener(
-    'resize',
-    () => {
-      const w = Math.max(1, window.innerWidth);
-      const h = Math.max(1, window.innerHeight);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.setSize(w, h);
-      petPixels = [];
-      silhouette?.reset();
-      petFSM.setViewportSize(w, h);
-      if (cornerMiniActive) {
-        petFSM.setPosition(Math.max(60, w - 96), Math.max(60, h - 32));
-      }
-      syncPetStageTransform();
-      director?.refreshLayoutHitboxes();
-      refreshHitboxes(true);
-    },
-    { signal: ac.signal }
-  );
+  const applyViewport = () => {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(w, h);
+    petPixels = [];
+    silhouette?.reset();
+    petFSM.setViewportSize(w, h);
+    if (cornerMiniActive) {
+      petFSM.setPosition(Math.max(60, w - 96), Math.max(60, h - 32));
+    }
+    syncPetStageTransform();
+    director?.refreshLayoutHitboxes();
+    refreshHitboxes(true);
+  };
+  window.addEventListener('resize', applyViewport, { signal: ac.signal });
+  // 第一次按到小黑时顺手把音频解锁，之后不是点击直接触发的音效（传送门、摔晕）也有声音
+  window.addEventListener('pointerdown', () => primeSoundEffects(), { capture: true, once: true, signal: ac.signal });
+  // 拖到缩放比例不同的显示器时，逻辑尺寸可能不变、resize 不一定触发；单独盯住 DPR 变化，防止画面发糊
+  watchDevicePixelRatio(applyViewport, ac.signal);
 
   // Tauri IPC event listeners (graceful no-ops in browser mode)
   const registerListener = async (
@@ -1262,6 +1351,33 @@ export async function bootstrapPetWindow(): Promise<void> {
               }
             })
           ),
+          registerListener(listen('evt_pomodoro_toggle', () => togglePomodoro())),
+          registerListener(
+            listen<unknown>(CARE_SETTINGS_EVENT, ({ payload }) => {
+              companionTimer.configure(normalizeCareSettings(payload));
+            })
+          ),
+          registerListener(
+            listen<unknown>('evt_reminder_add', ({ payload }) => {
+              const request = normalizeReminderRequest(payload);
+              if (!request) return;
+              companionTimer.addReminder(request.label, request.minutes);
+              director?.speakLocalNotice(
+                `好，${formatReminderMinutes(request.minutes)}后提醒你：${request.label}`,
+                3.5,
+                true
+              );
+              publishReminders();
+            })
+          ),
+          registerListener(
+            listen<{ id?: unknown }>('evt_reminder_cancel', ({ payload }) => {
+              if (typeof payload?.id === 'string' && companionTimer.cancelReminder(payload.id)) {
+                publishReminders();
+              }
+            })
+          ),
+          registerListener(listen('evt_reminders_request', () => publishReminders())),
           registerListener(
             listen<AppSettings>('evt_settings_applied', ({ payload }) => {
               preferenceRevision++;
@@ -1281,6 +1397,8 @@ export async function bootstrapPetWindow(): Promise<void> {
           registerListener(
             listen('evt_pet_toggle_seat', () => {
               menuResting = !menuResting;
+              // 托盘那一项跟着写“坐下休息”或“起来走走”
+              void invoke('cmd_tray_rest', { resting: menuResting }).catch(() => undefined);
             })
           ),
           registerListener(
@@ -1398,4 +1516,13 @@ export async function bootstrapPetWindow(): Promise<void> {
   }
   syncVisibilityAndFullscreen();
   await formCoordinator.setVariant(currentSettings.humanoid_variant);
+  // 模型加载完、小黑站出来以后才说欢迎语；全屏或老板键隐藏时先存着，等能看见再说，说出口才记“介绍过了”
+  if (inTauri && !disposed) {
+    const pending = await invoke<boolean>('cmd_welcome_pending').catch(() => false);
+    if (pending && !disposed) {
+      director?.speakLocalNotice(welcomeMessage(liveShortcuts), 6.5, true, true, () => {
+        void invoke('cmd_welcome_shown').catch((error) => console.debug('Welcome marker', error));
+      });
+    }
+  }
 }

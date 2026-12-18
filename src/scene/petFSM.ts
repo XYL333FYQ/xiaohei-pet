@@ -142,6 +142,30 @@ export function projectScreenHitbox(
 /**
  * 沿相机射线将屏幕 NDC 坐标反投影到世界平面 `z = 0`。
  */
+/**
+ * 舞台绕自身原点（脚底）转 theta 时，算出新的原点位置，让 pivot 这个点看起来没动。
+ * 用在拖拽摆动上：鼠标抓住的位置当支点，身体绕着手摆，而不是绕脚转、让抓住的地方滑走。
+ * 坐标在 z=0 平面上，y 向上，theta 逆时针为正。
+ */
+export function pivotStageOrigin(
+  origin: { x: number; y: number },
+  pivot: { x: number; y: number },
+  theta: number,
+  target = new THREE.Vector3()
+): THREE.Vector3 {
+  const dx = origin.x - pivot.x;
+  const dy = origin.y - pivot.y;
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+  return target.set(pivot.x + c * dx - s * dy, pivot.y + s * dx + c * dy, 0);
+}
+
+const unprojectOrigin = new THREE.Vector3();
+const unprojectDir = new THREE.Vector3();
+
+/**
+ * 把屏幕 NDC 坐标沿相机射线投到 z=0 平面。每帧都会调用，所以复用临时向量、不分配内存。
+ */
 export function unprojectNdcToZ0(
   ndcX: number,
   ndcY: number,
@@ -149,14 +173,19 @@ export function unprojectNdcToZ0(
   target = new THREE.Vector3()
 ): THREE.Vector3 {
   camera.updateMatrixWorld();
-  const origin = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
-  const point = new THREE.Vector3(ndcX, ndcY, 0.5).unproject(camera);
-  const dir = point.sub(origin);
-  if (Math.abs(dir.z) < 1e-6) {
+  const origin = unprojectOrigin.setFromMatrixPosition(camera.matrixWorld);
+  const point = unprojectDir.set(ndcX, ndcY, 0.5).unproject(camera);
+  const dz = point.z - origin.z;
+  if (Math.abs(dz) < 1e-6) {
+    // 射线和平面平行（正交相机侧视等极端情况）：直接取该点在平面上的投影
     return target.set(point.x, point.y, 0);
   }
-  const t = -origin.z / dir.z;
-  return target.copy(origin).addScaledVector(dir, t).setZ(0);
+  const t = -origin.z / dz;
+  return target.set(
+    origin.x + (point.x - origin.x) * t,
+    origin.y + (point.y - origin.y) * t,
+    0
+  );
 }
 
 /**
@@ -503,6 +532,11 @@ export class PetFSM {
     });
   }
 
+  /** 清空连点计数，让紧接着的点击不会凑满 4 下触发“吓了一跳”。 */
+  resetClickStreak(): void {
+    this.clickTimestamps = [];
+  }
+
   onClick(timestampMs?: number): void {
     if (this.disposed) {
       return;
@@ -670,9 +704,15 @@ export interface PetPointerControllerOptions {
   onNativeDrag?: (x: number, y: number) => void;
   onPetPointerDown?: () => void;
   onPetDoubleClick?: () => void;
+  /** 认出双击后再等多久才开聊天，期间来第 3 下就当成连点逗小黑，不开窗。 */
   doubleClickDelayMs?: number;
+  /** 两下点击最多隔多久算双击，默认 500 毫秒（Windows 默认值），启动后会换成系统里设的值。 */
+  doubleClickWindowMs?: number;
   now?: () => number;
 }
+
+export const DEFAULT_DOUBLE_CLICK_WINDOW_MS = 500;
+export const DEFAULT_DOUBLE_CLICK_CONFIRM_MS = 170;
 
 const DRAG_THRESHOLD_PX = 5;
 
@@ -692,6 +732,7 @@ export class PetPointerController {
   private readonly onPetPointerDown?: () => void;
   private readonly onPetDoubleClick?: () => void;
   private readonly doubleClickDelayMs: number;
+  private doubleClickWindowMs: number;
   private readonly now: () => number;
   private readonly ac = new AbortController();
 
@@ -723,7 +764,10 @@ export class PetPointerController {
     this.onNativeDrag = options.onNativeDrag;
     this.onPetPointerDown = options.onPetPointerDown;
     this.onPetDoubleClick = options.onPetDoubleClick;
-    this.doubleClickDelayMs = options.doubleClickDelayMs ?? 260;
+    this.doubleClickDelayMs = options.doubleClickDelayMs ?? DEFAULT_DOUBLE_CLICK_CONFIRM_MS;
+    this.doubleClickWindowMs = PetPointerController.sanitizeDoubleClickWindow(
+      options.doubleClickWindowMs ?? DEFAULT_DOUBLE_CLICK_WINDOW_MS
+    );
     this.now = options.now ?? (() => performance.now());
 
     this.domElement.addEventListener(
@@ -901,7 +945,7 @@ export class PetPointerController {
       if (this.onPetDoubleClick) {
         const withinWindow =
           clickAt >= this.lastPetTapAt &&
-          clickAt - this.lastPetTapAt <= 320 &&
+          clickAt - this.lastPetTapAt <= this.doubleClickWindowMs &&
           Math.hypot(
             this.lastPointerX - this.lastPetTapX,
             this.lastPointerY - this.lastPetTapY
@@ -913,6 +957,8 @@ export class PetPointerController {
           this.lastPetTapY = this.lastPointerY;
         } else if (withinWindow) {
           this.lastPetTapAt = Number.NEGATIVE_INFINITY;
+          // 双击是要开聊天，不算进“连点 4 下吓一跳”的次数
+          this.petFSM.resetClickStreak();
           if (this.doubleClickDelayMs <= 0) {
             this.onPetDoubleClick();
           } else {
@@ -933,6 +979,20 @@ export class PetPointerController {
 
     this.pointerOnPet = false;
     this.pointerMoved = false;
+  }
+
+  /** 换成系统里设的双击速度（毫秒），限制在 200–900。 */
+  setDoubleClickWindowMs(ms: number): void {
+    this.doubleClickWindowMs = PetPointerController.sanitizeDoubleClickWindow(ms);
+  }
+
+  getDoubleClickWindowMs(): number {
+    return this.doubleClickWindowMs;
+  }
+
+  private static sanitizeDoubleClickWindow(ms: number): number {
+    if (!Number.isFinite(ms) || ms <= 0) return DEFAULT_DOUBLE_CLICK_WINDOW_MS;
+    return Math.min(900, Math.max(200, Math.round(ms)));
   }
 
   cancel(): void {

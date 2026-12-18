@@ -8,6 +8,7 @@ import type {
 } from '../types/protocol';
 import { isKnownVrmaClipId } from './animationRegistry';
 import { clampPoseInput } from './boneController';
+import { plainBubbleText } from './plainText';
 
 const MAX_STEPS = 12;
 const MAX_PLAN_DURATION = 35;
@@ -113,11 +114,16 @@ function parseStep(value: unknown): MotionStep | undefined {
   }
   if (kind === 'say') {
     const text = cleanText(step.text);
-    return text ? { kind, text, seconds: seconds(step.seconds, speechDuration(text)) } : undefined;
+    if (!text) return undefined;
+    // 云端常给很短的时长，气泡至少留到能读完，否则一闪就没了
+    const readable = speechDuration(text);
+    return { kind, text, seconds: Math.max(readable, seconds(step.seconds, readable)) };
   }
   if (kind === 'heixiu' && typeof step.count === 'number' && Number.isFinite(step.count)) {
-    return { kind, input: { count: Math.max(0, Math.min(3, Math.round(step.count))),
-      sign_text: cleanText(step.sign_text, 100) }, seconds: seconds(step.seconds, 1) };
+    const signText = cleanText(typeof step.sign_text === 'string' ? plainBubbleText(step.sign_text) : undefined, 100);
+    const requested = seconds(step.seconds, 1);
+    return { kind, input: { count: Math.max(0, Math.min(3, Math.round(step.count))), sign_text: signText },
+      seconds: signText ? Math.max(speechDuration(signText), requested) : requested };
   }
   if (kind === 'look_at_image' || kind === 'point_at_image') {
     if (!screenCoordinate(step.screen_x) || !screenCoordinate(step.screen_y)) return;
@@ -206,7 +212,8 @@ export interface ChoreographyOptions {
   attendImage?(kind: ImageAttention, point: ScreenPoint, signal: AbortSignal): boolean | Promise<boolean>;
   heixiu?(input: PetHeixiuInput): void;
   release?(track: Track): void;
-  reset(): void;
+  /** 演出结束时调用；finished 为 true 表示自然演完，false 表示被打断或取消。 */
+  reset(finished?: boolean): void;
 }
 
 interface ActiveCue {
@@ -272,14 +279,14 @@ export class Choreography {
     }
   }
 
-  cancel(): void {
+  cancel(finished = false): void {
     if (!this.planRunning) return;
     this.planRunning = false;
     for (const current of this.active.values()) current.controller.abort();
     this.active.clear();
     this.outcomes.clear();
     this.queue = [];
-    this.options.reset();
+    this.options.reset(finished);
   }
 
   private advance(): void {
@@ -310,7 +317,7 @@ export class Choreography {
       } else current.outcome = result;
       return false;
     });
-    if (!this.queue.length && !this.active.size && this.elapsed >= this.speechEnd) this.cancel();
+    if (!this.queue.length && !this.active.size && this.elapsed >= this.speechEnd) this.cancel(true);
   }
 
   private run(step: MotionStep, signal: AbortSignal): Outcome | Promise<Outcome> {

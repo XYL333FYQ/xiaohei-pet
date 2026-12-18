@@ -91,7 +91,15 @@ struct Session {
     boss: bool,
     last_frame: Option<Vec<u8>>,
     last_upload: Option<Instant>,
+    /// 目标窗口此刻显示的是隐私页面（比如同一个浏览器切到了网银标签页）。
+    private: bool,
 }
+
+/// 陪看截图前后都按窗口“此刻”的标题再查一次隐私。标题读不到也当作不能截，宁可少看一次。
+fn frame_allowed(executable: &str, live_title: Option<&str>) -> bool {
+    live_title.is_some_and(|title| !crate::sensors::is_sensitive_window(executable, title))
+}
+const PRIVATE_REASON: &str = "隐私页面，暂时不看";
 
 fn lock(app: &AppHandle) -> std::sync::MutexGuard<'_, Session> {
     app.state::<Presence>()
@@ -145,6 +153,7 @@ impl Session {
     }
     fn stop(&mut self) {
         self.invalidate();
+        self.private = false;
         self.target = None;
         self.status.comment.clear();
         self.status.watch = Watch::Off;
@@ -157,6 +166,47 @@ impl Session {
         }
         self.status.target = target.title.clone();
         self.target = Some(target);
+        self.set_private(false);
+    }
+    fn set_private(&mut self, private: bool) {
+        if private {
+            if !self.private {
+                // 作废正在截的那一帧。
+                self.invalidate();
+            }
+            self.private = true;
+            // 界面和“在对话中继续聊”里都不出现隐私页面的标题，只写应用名。
+            if let Some(t) = self.target.as_ref() {
+                self.status.target = t.app.clone();
+            }
+            if self.status.watch == Watch::Active {
+                self.status.reason = PRIVATE_REASON.into();
+            }
+        } else {
+            self.private = false;
+            if self.status.reason == PRIVATE_REASON {
+                self.status.reason.clear();
+            }
+        }
+    }
+    /// 「锁定窗口」「跟随应用」不会换目标，但目标窗口里的页面会变：
+    /// 每秒用窗口此刻的标题刷新一次，隐私页面期间一帧都不截。
+    fn refresh_title(&mut self, live_title: Option<String>) {
+        let Some(t) = self.target.as_ref() else {
+            return;
+        };
+        let Some(title) = live_title else {
+            return;
+        };
+        if !frame_allowed(&t.executable, Some(&title)) {
+            self.set_private(true);
+            return;
+        }
+        self.set_private(false);
+        if let Some(t) = self.target.as_mut() {
+            t.title = title.clone();
+        }
+        self.status.target = title;
     }
 }
 
@@ -287,6 +337,13 @@ pub fn tick(app: &AppHandle) {
             }
             _ => {}
         }
+        if s.status.scope != Scope::Foreground && s.status.watch == Watch::Active {
+            let live = s
+                .target
+                .as_ref()
+                .and_then(|t| crate::sensors::window_title(HWND(t.raw as *mut _)));
+            s.refresh_title(live);
+        }
     }
     let status = s.status.clone();
     drop(s);
@@ -331,6 +388,7 @@ pub fn cmd_set_focus(
     }
     set_focus_mode(&app, mode)
 }
+pub const WATCH_NEEDS_KEY: &str = "陪看要用云端模型看画面，请先在设置的「模型」里填好 DeepSeek API Key";
 pub fn toggle_watch(app: &AppHandle) -> Result<(), String> {
     let action = match lock(app).status.watch {
         Watch::Active => "pause",
@@ -339,12 +397,22 @@ pub fn toggle_watch(app: &AppHandle) -> Result<(), String> {
     };
     control(app, action, None, None).map(|_| ())
 }
+/// 托盘“停止陪看”
+pub fn stop_watch(app: &AppHandle) -> Result<(), String> {
+    if lock(app).status.watch == Watch::Off {
+        return Ok(());
+    }
+    control(app, "stop", None, None).map(|_| ())
+}
 fn control(
     app: &AppHandle,
     action: &str,
     scope: Option<Scope>,
     target_id: Option<String>,
 ) -> Result<Status, String> {
+    if action == "start" && !crate::cloud::chat_key_configured() {
+        return Err(WATCH_NEEDS_KEY.into());
+    }
     let mut s = lock(app);
     match action {
         "start" | "resume" => {
@@ -436,7 +504,7 @@ pub async fn cmd_watch_frame(
     if window.label() != "main" || !watch_current(&app, epoch) {
         return Ok(None);
     }
-    let (raw, pid) = {
+    let (raw, pid, executable) = {
         let s = lock(&app);
         if s.last_upload
             .is_some_and(|x| x.elapsed() < Duration::from_secs(120))
@@ -444,19 +512,23 @@ pub async fn cmd_watch_frame(
             return Ok(None);
         }
         let t = s.target.as_ref().ok_or("陪看窗口已关闭")?;
-        if crate::sensors::is_sensitive_window(&t.executable, &t.title) {
+        let live = crate::sensors::window_title(HWND(t.raw as *mut _));
+        if s.private || !frame_allowed(&t.executable, live.as_deref()) {
             return Ok(None);
         }
-        (t.raw, t.pid)
+        (t.raw, t.pid, t.executable.clone())
     };
     let frame = crate::capture::capture_watch(raw, pid).await?;
-    if !watch_current(&app, epoch) {
+    // 截图要花一点时间，这期间页面可能切到了网银：截完再查一次，不对就整帧丢掉。
+    let live = crate::sensors::window_title(HWND(raw as *mut _));
+    if !watch_current(&app, epoch) || !frame_allowed(&executable, live.as_deref()) {
         return Ok(None);
     }
     let mut s = lock(&app);
     if s.status.epoch != epoch
         || s.last_upload
             .is_some_and(|x| x.elapsed() < Duration::from_secs(120))
+        || s.private
         || !changed(s.last_frame.as_deref(), &frame.thumbnail)
     {
         return Ok(None);
@@ -492,6 +564,61 @@ mod tests {
         s.focus(Some(3), 3, now + Duration::from_secs(165));
         assert!(s.status.quiet);
         assert_eq!(s.status.watch, Watch::Paused);
+    }
+    fn target(title: &str) -> Target {
+        Target {
+            id: "1-2".into(),
+            title: title.into(),
+            app: "chrome".into(),
+            executable: r"C:\Program Files\Google\Chrome\chrome.exe".into(),
+            raw: 1,
+            pid: 2,
+        }
+    }
+    #[test]
+    fn locked_window_stops_capturing_when_its_page_turns_private() {
+        let mut s = Session::default();
+        s.status.scope = Scope::Window;
+        s.choose(target("B站 - 番剧"));
+        s.status.watch = Watch::Active;
+        let epoch = s.status.epoch;
+
+        // 同一个浏览器窗口切到网银标签页：立刻进入隐私状态，正在截的帧作废
+        s.refresh_title(Some("某银行个人网上银行 - Google Chrome".into()));
+        assert!(s.private);
+        assert!(s.status.epoch > epoch);
+        assert_eq!(s.status.target, "chrome");
+        assert_eq!(s.status.reason, PRIVATE_REASON);
+        assert!(!frame_allowed(
+            &s.target.as_ref().unwrap().executable,
+            Some("某银行个人网上银行 - Google Chrome")
+        ));
+
+        // 切回普通页面：恢复，界面显示新标题
+        s.refresh_title(Some("GitHub - Google Chrome".into()));
+        assert!(!s.private);
+        assert!(s.status.reason.is_empty());
+        assert_eq!(s.status.target, "GitHub - Google Chrome");
+        assert_eq!(s.target.as_ref().unwrap().title, "GitHub - Google Chrome");
+    }
+    #[test]
+    fn frames_need_a_readable_non_private_title() {
+        let exe = r"C:\Program Files\Mozilla Firefox\firefox.exe";
+        assert!(frame_allowed(exe, Some("Bilibili")));
+        assert!(!frame_allowed(exe, None));
+        assert!(!frame_allowed(exe, Some("Mozilla Firefox Private Browsing")));
+        assert!(!frame_allowed(r"C:\x\1Password.exe", Some("Home")));
+    }
+    #[test]
+    fn manual_pause_reason_is_not_overwritten_and_stop_clears_private() {
+        let mut s = Session::default();
+        s.choose(target("B站"));
+        s.status.watch = Watch::Active;
+        s.pause("手动暂停");
+        s.refresh_title(Some("网上银行".into()));
+        assert_eq!(s.status.reason, "手动暂停");
+        s.stop();
+        assert!(!s.private);
     }
     #[test]
     fn filters_black_and_static_frames() {

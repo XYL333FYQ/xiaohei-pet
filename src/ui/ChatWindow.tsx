@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
   AlertCircle,
+  BellRing,
   ArrowUp,
   Brain,
   Briefcase,
@@ -30,6 +31,7 @@ import { readCompanionPreferences, type CompanionSignal } from '../scene/compani
 import {
   HistoryDrawer,
   OnboardingSheet,
+  ReminderSheet,
   REMEMBER_PREFS_KEY,
   SettingsSheet,
   WatchSheet,
@@ -103,7 +105,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: 'API Key 无效或尚未配置',
-      hint: '请到「模型设置」检查 API Key 是否填写正确，确认前后没有多余空格或过期。',
+      hint: '请到「设置 → 模型」检查 API Key 有没有填对，前后不要带空格，也确认它没有过期。',
       openCloudSettings: true,
     };
   }
@@ -121,7 +123,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: '账户额度不足或无权限访问',
-      hint: '当前接口额度可能已用完，或该密钥无权调用当前模型；可到「模型设置」核对接口与模型。',
+      hint: '账户余额可能用完了，或者这个 API Key 用不了当前模型。可以到「设置 → 模型」看看。',
       openCloudSettings: true,
     };
   }
@@ -136,7 +138,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: '模型名称或接口地址不匹配',
-      hint: '请打开「模型设置」确认 Model ID（例如 gpt-4o-mini / deepseek-chat）与 Base URL 是否填写正确。',
+      hint: '请到「设置 → 模型 → 高级」检查模型名称和接口地址。用 DeepSeek 的话，点「恢复 DeepSeek 默认」就行。',
       openCloudSettings: true,
     };
   }
@@ -150,7 +152,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: '请求过于频繁（触发限流）',
-      hint: '请稍等几秒后点击「重新发送」，或在「模型设置」换用其他可用模型。',
+      hint: '请稍等几秒再点「重新发送」，或者到「设置 → 模型 → 高级」换一个模型。',
       openCloudSettings: true,
     };
   }
@@ -170,7 +172,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   ) {
     return {
       title: '连接云端模型超时或网络受阻',
-      hint: '请检查当前网络、代理或 Base URL 是否可达，也可以先点「重新发送」再试一次。',
+      hint: '请检查网络或代理是否正常，也可以先点「重新发送」再试一次。',
       openCloudSettings: true,
     };
   }
@@ -193,6 +195,18 @@ interface TurnErrorState {
 const DRAFT_PREFIX = 'xiaohei.chat.draft.';
 const IMAGE_TTL = 10 * 60_000;
 const MAX_INPUT_CHARS = 12_000;
+/** 后端单条消息上限（字节）。一个汉字占 3 字节，所以大约 5300 个汉字。 */
+const MAX_MESSAGE_BYTES = 16_000;
+
+/** 把“超过多少字节”换成普通人看得懂的话 */
+export function tooLongMessage(text: string): string | null {
+  const bytes = new TextEncoder().encode(text).length;
+  if (bytes <= MAX_MESSAGE_BYTES) return null;
+  // 按这条消息自己的平均字节数估算要删掉多少字
+  const chars = Array.from(text).length;
+  const over = Math.max(1, Math.ceil(((bytes - MAX_MESSAGE_BYTES) / bytes) * chars));
+  return `这条消息太长了，大约要删掉 ${over} 个字才能发送（上限约 5000 个汉字）。`;
+}
 
 function localDraftKey(id: number | null): string {
   return DRAFT_PREFIX + (id ?? 'new');
@@ -244,19 +258,19 @@ const ThinkingCard: React.FC<{ text: string; streaming?: boolean }> = ({ text, s
 
   return (
     <div
-      className="xchat-thinking mb-2 overflow-hidden rounded-[10px] border transition-colors"
+      className="xchat-thinking mb-2 overflow-hidden rounded-[12px] border transition-colors"
       style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
     >
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11.5px] font-medium"
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px] font-medium"
         style={{ color: 'var(--text-secondary)' }}
       >
         {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
         <Brain className="h-3 w-3" />
-        <span>{streaming ? '本轮深思中…' : '本轮思考'}</span>
+        <span>{streaming ? '思考中…' : '思考过程'}</span>
       </button>
       {expanded && (
         <div
@@ -361,7 +375,7 @@ const ChatWindowApp: React.FC<{
         !/^data:image\/(jpeg|png|webp);base64,/.test(value.image) ||
         value.image.length > 4 * 1024 * 1024
       ) {
-        say('截图格式无效或超过 4 MiB，请重新框选。');
+        say('截图格式不对，或者超过 4 MB 了，请重新框选。');
         return;
       }
       clearImage();
@@ -381,7 +395,11 @@ const ChatWindowApp: React.FC<{
   const pasteText = useCallback((value: string) => {
     if (!value) return;
     if (activeTurnRef.current) {
-      queuedPasteRef.current = (queuedPasteRef.current + value).slice(0, MAX_INPUT_CHARS);
+      const queued = queuedPasteRef.current + value;
+      if (queued.length > MAX_INPUT_CHARS) {
+        say(`粘贴的内容太长，只放进了前 ${MAX_INPUT_CHARS.toLocaleString('zh-CN')} 个字。`);
+      }
+      queuedPasteRef.current = queued.slice(0, MAX_INPUT_CHARS);
       return;
     }
     const el = inputRef.current;
@@ -390,6 +408,14 @@ const ChatWindowApp: React.FC<{
     const end = el?.selectionEnd ?? currentText.length;
     const room = Math.max(0, MAX_INPUT_CHARS - currentText.length + (end - start));
     const inserted = value.slice(0, room);
+    if (inserted.length < value.length) {
+      // 以前悄悄截掉，用户以为整篇都发出去了
+      say(
+        room > 0
+          ? `粘贴的内容太长，只放进了前 ${inserted.length.toLocaleString('zh-CN')} 个字，后面 ${(value.length - inserted.length).toLocaleString('zh-CN')} 个字没放进来。`
+          : '输入框已经满了，这次粘贴没有放进来。'
+      );
+    }
     const next = currentText.slice(0, start) + inserted + currentText.slice(end);
     draftTextRef.current = next;
     setDraftText(next);
@@ -401,7 +427,7 @@ const ChatWindowApp: React.FC<{
         el.setSelectionRange?.(caret, caret);
       }
     });
-  }, []);
+  }, [say]);
 
   const saveDraft = useCallback(() => {
     const convId = conversationIdRef.current;
@@ -671,6 +697,8 @@ const ChatWindowApp: React.FC<{
   }, [messages.length, scrollFeedToBottom]);
 
   const sendDisabled = !cloud.chat_configured || !ready || loading || Boolean(activeTurn);
+  // 输入时就提醒超长，不用等点了发送才知道
+  const draftTooLong = useMemo(() => tooLongMessage(draftText.trim()) ?? '', [draftText]);
 
   const submit = async (override?: {
     rawText: string;
@@ -682,8 +710,9 @@ const ChatWindowApp: React.FC<{
     const captured = override ? override.attachment : attachmentRef.current;
     const captureTime = override ? (override.attachedAt ?? Date.now()) : attachedAtRef.current;
     if (sendDisabled || (!typed && !captured)) return;
-    if (new TextEncoder().encode(typed).length > 16_000) {
-      say('这条消息超过 16 KB，请缩短后再发送。');
+    const tooLong = tooLongMessage(typed);
+    if (tooLong) {
+      say(tooLong);
       return;
     }
 
@@ -846,7 +875,7 @@ const ChatWindowApp: React.FC<{
         return;
       }
       if (file.size > 3 * 1024 * 1024) {
-        say('图片原始大小建议不超过 3 MB，以免超出发送限制。');
+        say('图片最大 4 MB，这张太大了，换一张小一点的吧。');
         return;
       }
       const reader = new FileReader();
@@ -947,7 +976,7 @@ const ChatWindowApp: React.FC<{
             onClick={() => showPanel('history')}
             aria-label="打开对话历史"
             title="对话历史"
-            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-medium"
+            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[12px] px-2.5 text-[13px] font-medium"
           >
             <History className="h-3.5 w-3.5" />
             <span>历史</span>
@@ -1002,11 +1031,22 @@ const ChatWindowApp: React.FC<{
 
           <button
             type="button"
+            data-ui="reminder"
+            onClick={() => showPanel('reminder')}
+            aria-label="定个提醒"
+            title="定个提醒"
+            className="apple-btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-[12px]"
+          >
+            <BellRing className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
             data-ui="settings"
             onClick={() => showPanel('settings', 'general')}
             aria-label="打开设置"
-            title="设置与记忆"
-            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-medium"
+            title="设置"
+            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[12px] px-2.5 text-[13px] font-medium"
           >
             <Settings className="h-3.5 w-3.5" />
             <span>设置</span>
@@ -1033,7 +1073,7 @@ const ChatWindowApp: React.FC<{
                 <Sparkles className="h-5 w-5" />
               </div>
               <h2 className="text-[16px] font-semibold tracking-[-0.01em]">今天想聊些什么？</h2>
-              <p className="max-w-[300px] text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              <p className="max-w-[300px] text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 可以直接聊天、让我跳一段舞，或者把桌面截图丢给我看。
               </p>
               {!cloud.chat_configured && ready && (
@@ -1067,10 +1107,10 @@ const ChatWindowApp: React.FC<{
                     <button
                       type="button"
                       data-action={`copy-msg-${msg.id}`}
-                      aria-label="复制消息"
-                      title="复制内容"
+                      aria-label="复制这条消息"
+                      title="复制这条消息"
                       onClick={() => handleCopyMessage(msg.id, msg.text)}
-                      className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10.5px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100"
+                      className="inline-flex h-5 items-center gap-0.5 rounded-[8px] px-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       {copiedMsgId === msg.id ? (
@@ -1085,7 +1125,7 @@ const ChatWindowApp: React.FC<{
                   )}
                 </div>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: isUser ? 'var(--user-bubble)' : 'var(--assistant-bubble)',
                     color: isUser ? 'var(--user-bubble-text)' : 'var(--text-primary)',
@@ -1095,7 +1135,7 @@ const ChatWindowApp: React.FC<{
                 >
                   {!isUser && msg.reasoning && <ThinkingCard text={msg.reasoning} />}
                   {isUser ? (
-                    <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">
+                    <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
                       {msg.text || '截图'}
                     </p>
                   ) : (
@@ -1123,11 +1163,11 @@ const ChatWindowApp: React.FC<{
                         onClick={() => openOfficeSuggestion(msg.office_suggestion!)}
                         className="apple-btn-primary rounded-full px-2.5 py-1 text-[11px] font-medium"
                       >
-                        交给小黑办公
+                        交给小黑处理
                       </button>
                     </div>
                     {msg.office_suggestion.reason && (
-                      <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                      <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
                         {msg.office_suggestion.reason}
                       </p>
                     )}
@@ -1144,14 +1184,14 @@ const ChatWindowApp: React.FC<{
                   你
                 </small>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
                     boxShadow: 'var(--shadow-sm)',
                   }}
                 >
-                  <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">
+                  <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
                     {activeTurn.userText}
                   </p>
                 </div>
@@ -1162,7 +1202,7 @@ const ChatWindowApp: React.FC<{
                   小黑
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[15px] border px-3.5 py-2.5"
+                  className="max-w-[88%] rounded-[16px] border px-3.5 py-2.5"
                   style={{
                     background: 'var(--assistant-bubble)',
                     borderColor: 'var(--border-subtle)',
@@ -1176,7 +1216,7 @@ const ChatWindowApp: React.FC<{
                     <MarkdownView content={activeTurn.speechText} />
                   ) : (
                     <span className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
-                      正在组织语言…
+                      思考中…
                     </span>
                   )}
                 </div>
@@ -1191,14 +1231,14 @@ const ChatWindowApp: React.FC<{
                   你 · 已停止
                 </small>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5 opacity-85"
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
                     boxShadow: 'var(--shadow-sm)',
                   }}
                 >
-                  <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">{stoppedTurn.userText}</p>
+                  <p className="whitespace-pre-wrap text-[14px] leading-relaxed">{stoppedTurn.userText}</p>
                 </div>
               </article>
               <article data-role="assistant" className="xchat-message flex flex-col items-start">
@@ -1206,7 +1246,7 @@ const ChatWindowApp: React.FC<{
                   小黑 · 未完成，不会保存到历史
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[15px] border px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] rounded-[16px] border px-3.5 py-2.5 opacity-85"
                   style={{
                     background: 'var(--assistant-bubble)',
                     borderColor: 'var(--border-subtle)',
@@ -1227,14 +1267,14 @@ const ChatWindowApp: React.FC<{
                   你 · 未发送成功
                 </small>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[15px] px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5 opacity-85"
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
                     boxShadow: 'var(--shadow-sm)',
                   }}
                 >
-                  <p className="whitespace-pre-wrap text-[13.75px] leading-relaxed">
+                  <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
                     {turnError.userText}
                   </p>
                 </div>
@@ -1246,7 +1286,7 @@ const ChatWindowApp: React.FC<{
                 className="xchat-message flex flex-col items-start"
               >
                 <div
-                  className="max-w-[92%] min-w-0 rounded-[14px] border px-3.5 py-2.5"
+                  className="max-w-[92%] min-w-0 rounded-[16px] border px-3.5 py-2.5"
                   style={{
                     background: 'var(--danger-soft)',
                     borderColor: 'var(--danger)',
@@ -1260,10 +1300,10 @@ const ChatWindowApp: React.FC<{
                         <div className="flex items-start gap-2">
                           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--danger)' }} />
                           <div className="min-w-0 flex-1">
-                            <div className="text-[12.5px] font-semibold" style={{ color: 'var(--danger)' }}>
+                            <div className="text-[13px] font-semibold" style={{ color: 'var(--danger)' }}>
                               {diagnosis.title}
                             </div>
-                            <p className="mt-0.5 break-words text-[12.5px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                            <p className="mt-0.5 break-words text-[13px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
                               {diagnosis.hint}
                             </p>
                             {turnError.message.trim() && (
@@ -1289,7 +1329,7 @@ const ChatWindowApp: React.FC<{
                                 attachedAt: failed.attachedAt,
                               });
                             }}
-                            className="apple-btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                            className="apple-btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium"
                           >
                             <RotateCw className="h-3 w-3" />
                             <span>重新发送</span>
@@ -1310,7 +1350,7 @@ const ChatWindowApp: React.FC<{
                               setTurnError(null);
                               window.requestAnimationFrame(() => inputRef.current?.focus());
                             }}
-                            className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                            className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium"
                           >
                             <Pencil className="h-3 w-3" />
                             <span>放回输入栏修改</span>
@@ -1320,10 +1360,10 @@ const ChatWindowApp: React.FC<{
                               type="button"
                               data-ui="error-open-cloud"
                               onClick={() => showPanel('settings', 'cloud')}
-                              className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                              className="apple-btn-secondary inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium"
                             >
                               <Settings className="h-3 w-3" />
-                              <span>去模型设置检查</span>
+                              <span>打开「设置 → 模型」</span>
                             </button>
                           )}
                         </div>
@@ -1348,7 +1388,7 @@ const ChatWindowApp: React.FC<{
           {remembered.length > 0 && (
             <div
               data-ui="notice"
-              className="mb-2 flex items-center justify-between gap-2 rounded-[11px] border px-3 py-1.5 text-[12px]"
+              className="mb-2 flex items-center justify-between gap-2 rounded-[12px] border px-3 py-1.5 text-[12px]"
               style={{
                 borderColor: 'var(--border-subtle)',
                 background: 'var(--accent-soft)',
@@ -1363,11 +1403,34 @@ const ChatWindowApp: React.FC<{
                 data-ui="undo"
                 disabled={undoBusy}
                 onClick={() => void handleUndoMemories()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11.5px] font-medium"
+                className="inline-flex shrink-0 items-center gap-1 rounded-[8px] px-2 py-0.5 text-[12px] font-medium"
                 style={{ color: 'var(--accent)' }}
               >
                 <Undo2 className="h-3 w-3" />
                 <span>撤销记忆</span>
+              </button>
+            </div>
+          )}
+
+          {!cloud.chat_configured && ready && messages.length > 0 && (
+            <div
+              data-ui="connect-notice"
+              className="mb-2 flex items-center justify-between gap-2 rounded-[12px] border px-3 py-1.5 text-[12px]"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                background: 'var(--accent-soft)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <span className="min-w-0">还没连接 DeepSeek，小黑现在回不了消息。</span>
+              <button
+                type="button"
+                data-action="connect-cloud"
+                onClick={() => showPanel('settings', 'cloud')}
+                className="shrink-0 rounded-[8px] px-2 py-0.5 text-[12px] font-medium"
+                style={{ color: 'var(--accent)' }}
+              >
+                去连接
               </button>
             </div>
           )}
@@ -1383,7 +1446,7 @@ const ChatWindowApp: React.FC<{
             {attachment && (
               <div
                 data-ui="attachment"
-                className="mb-2 flex items-center justify-between gap-2.5 rounded-[11px] border p-2"
+                className="mb-2 flex items-center justify-between gap-2.5 rounded-[12px] border p-2"
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
@@ -1410,7 +1473,7 @@ const ChatWindowApp: React.FC<{
                         className="block truncate text-[11px]"
                         style={{ color: 'var(--accent)' }}
                       >
-                        本次截图将使用 DeepSeek Flash
+                        截图会发给云端模型看
                       </span>
                     )}
                   </div>
@@ -1443,6 +1506,15 @@ const ChatWindowApp: React.FC<{
                 if (file) {
                   e.preventDefault();
                   handleImageFile(file);
+                  return;
+                }
+                // 放不下的长文本交给 pasteText：它会说明截掉了多少，而不是让输入框悄悄截断
+                const text = e.clipboardData?.getData('text/plain') ?? '';
+                const el = e.currentTarget;
+                const selected = (el.selectionEnd ?? 0) - (el.selectionStart ?? 0);
+                if (text && el.value.length - selected + text.length > MAX_INPUT_CHARS) {
+                  e.preventDefault();
+                  pasteText(text);
                 }
               }}
               onChange={(e) => {
@@ -1464,7 +1536,7 @@ const ChatWindowApp: React.FC<{
                   void submit();
                 }
               }}
-              className="apple-scroll w-full resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-relaxed focus:outline-none"
+              className="apple-scroll w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed focus:outline-none"
             />
             <input
               ref={fileInputRef}
@@ -1494,7 +1566,7 @@ const ChatWindowApp: React.FC<{
                   }}
                 >
                   <Brain className="h-3.5 w-3.5" />
-                  <span>深思</span>
+                  <span>深度思考</span>
                 </button>
 
                 <div ref={toolsPopoverRef} className="xchat-tools relative">
@@ -1525,7 +1597,7 @@ const ChatWindowApp: React.FC<{
                           setToolsOpen(false);
                           void invoke<string>('cmd_read_clipboard').then(pasteText).catch(say);
                         }}
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--bg-subtle)]"
                       >
                         <ClipboardPaste className="h-3.5 w-3.5" />
                         <span>剪贴板</span>
@@ -1537,7 +1609,7 @@ const ChatWindowApp: React.FC<{
                           setToolsOpen(false);
                           fileInputRef.current?.click();
                         }}
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--bg-subtle)]"
                       >
                         <Image className="h-3.5 w-3.5" />
                         <span>选择本地图片</span>
@@ -1558,7 +1630,7 @@ const ChatWindowApp: React.FC<{
                             })
                             .catch(say);
                         }}
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--bg-subtle)]"
                       >
                         <Camera className="h-3.5 w-3.5" />
                         <span>截取活动窗口</span>
@@ -1572,7 +1644,7 @@ const ChatWindowApp: React.FC<{
                           setToolsOpen(false);
                           void Promise.resolve().then(options.selectRegion).catch(say);
                         }}
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-45"
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-45"
                       >
                         <Crop className="h-3.5 w-3.5" />
                         <span>框选截图</span>
@@ -1619,7 +1691,7 @@ const ChatWindowApp: React.FC<{
                       say('已停止，你可以编辑消息后重试。');
                       setCanRetry(true);
                     }}
-                    className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium"
+                    className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[13px] font-medium"
                     style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
                   >
                     <Square className="h-3 w-3" />
@@ -1629,7 +1701,8 @@ const ChatWindowApp: React.FC<{
                   <button
                     type="submit"
                     disabled={sendDisabled}
-                    className="apple-btn-primary xchat-send inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[12.5px] font-medium"
+                    title={!cloud.chat_configured && ready ? '先连接 DeepSeek 才能发送' : undefined}
+                    className="apple-btn-primary xchat-send inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[13px] font-medium"
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
                     <span>发送</span>
@@ -1642,10 +1715,10 @@ const ChatWindowApp: React.FC<{
           <p
             data-ui="status"
             role="status"
-            className="mt-1.5 min-h-[16px] truncate px-1 text-[11.5px]"
-            style={{ color: 'var(--text-tertiary)' }}
+            className="mt-1.5 min-h-[16px] truncate px-1 text-[12px]"
+            style={{ color: !statusMsg && draftTooLong ? 'var(--danger)' : 'var(--text-tertiary)' }}
           >
-            {statusMsg}
+            {statusMsg || draftTooLong}
           </p>
         </form>
       </main>
@@ -1671,6 +1744,8 @@ const ChatWindowApp: React.FC<{
         presence={presence}
         onClose={() => setOpenPanel(null)}
         onPresenceUpdate={handlePresenceUpdate}
+        cloudReady={cloud.chat_configured}
+        onOpenCloudSettings={() => showPanel('settings', 'cloud')}
         onContinueInChat={(summary) => {
           const next = draftTextRef.current ? `${draftTextRef.current}\n${summary}` : summary;
           draftTextRef.current = next;
@@ -1699,7 +1774,10 @@ const ChatWindowApp: React.FC<{
         open={openPanel === 'onboarding'}
         onClose={() => setOpenPanel(null)}
         onOpenCloudSettings={() => showPanel('settings', 'cloud')}
+        shortcuts={shortcuts}
       />
+
+      <ReminderSheet open={openPanel === 'reminder'} onClose={() => setOpenPanel(null)} />
     </div>
   );
 };

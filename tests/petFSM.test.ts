@@ -518,6 +518,48 @@ describe('PetFSM priority arbitration, interactions, and dt clamping', () => {
     vi.advanceTimersByTime(300);
     expect(onDoubleClick).toHaveBeenCalledTimes(1);
     dblController.dispose();
+
+    // 按平常速度双击（两下隔 0.45 秒）也能开聊天，连着双击两次不会“吓一跳”
+    const slowDouble = vi.fn();
+    let slowNow = 50_000;
+    const slowController = new PetPointerController({
+      domElement: canvas,
+      petFSM: fsm,
+      headRubDetector: new HeadRubDetector(),
+      getPetHitbox: () => ({ id: 'pet', x: 560, y: 460, w: 160, h: 220 }),
+      isPointInPetHitbox: (x, y) => x >= 560 && x <= 720 && y >= 460 && y <= 680,
+      onPetDoubleClick: slowDouble,
+      now: () => slowNow,
+    });
+    expect(slowController.getDoubleClickWindowMs()).toBe(500);
+    const tap = (id: number) => {
+      emitPointer(canvas, 'pointerdown', { pointerId: id, clientX: 640, clientY: 580 });
+      emitPointer(window, 'pointerup', { pointerId: id, clientX: 640, clientY: 580 });
+    };
+    heixiu.setSignText(undefined);
+    tap(20);
+    slowNow += 450;
+    tap(20);
+    vi.advanceTimersByTime(200);
+    expect(slowDouble).toHaveBeenCalledTimes(1);
+    slowNow += 400;
+    tap(21);
+    slowNow += 400;
+    tap(21);
+    vi.advanceTimersByTime(200);
+    expect(slowDouble).toHaveBeenCalledTimes(2);
+    expect(heixiu.getSignText()).not.toBe('吓了一跳！');
+    // 系统里把双击速度调快到 0.3 秒后，隔 0.45 秒就不算双击了
+    slowController.setDoubleClickWindowMs(300);
+    slowNow += 3000;
+    tap(22);
+    slowNow += 450;
+    tap(22);
+    vi.advanceTimersByTime(200);
+    expect(slowDouble).toHaveBeenCalledTimes(2);
+    slowController.setDoubleClickWindowMs(Number.NaN);
+    expect(slowController.getDoubleClickWindowMs()).toBe(500);
+    slowController.dispose();
     vi.useRealTimers();
 
     controller.dispose();
@@ -589,6 +631,12 @@ describe('unprojectNdcToZ0, HeadRubDetector, and pointer interactions', () => {
     const reprojected = worldPos.clone().project(camera);
     expect(reprojected.x).toBeCloseTo(0.25, 4);
     expect(reprojected.y).toBeCloseTo(-0.72, 4);
+
+    // 内部复用临时向量：第二次调用不能改掉第一次的结果
+    const first = unprojectNdcToZ0(-0.5, 0.3, camera, new THREE.Vector3());
+    const snapshot = first.clone();
+    unprojectNdcToZ0(0.9, -0.9, camera, new THREE.Vector3());
+    expect(first.equals(snapshot)).toBe(true);
 
     const catBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.4, 0.45, 0.4),

@@ -40,7 +40,7 @@ impl Transport {
                     Err(e) if is_pipe_busy(&e) => {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                    Err(e) => return Err(format!("无法连接 Crush 本机服务：{e}")),
+                    Err(e) => return Err(format!("连不上办公助手：{e}")),
                 }
             };
             let (mut send, connection) = http1::handshake(TokioIo::new(client))
@@ -85,10 +85,10 @@ impl Transport {
             let detail = serde_json::from_slice::<Value>(&bytes)
                 .ok()
                 .and_then(|v| v["message"].as_str().map(str::to_string));
-            Err(detail.unwrap_or_else(|| format!("Crush 请求失败（{status}）")))
+            Err(detail.unwrap_or_else(|| format!("办公助手出错了（{status}）")))
         })
         .await
-        .map_err(|_| "连接 Crush 超时".to_string())?
+        .map_err(|_| "连接办公助手超时了".to_string())?
     }
 
     #[cfg(not(windows))]
@@ -111,13 +111,13 @@ impl Transport {
         let body = self.request(method, path, data, false).await?;
         let collected = timeout(IPC_TIMEOUT, Limited::new(body, MAX_RESPONSE).collect())
             .await
-            .map_err(|_| "读取 Crush 响应超时")?
+            .map_err(|_| "等办公助手回复超时了")?
             .map_err(|e| e.to_string())?
             .to_bytes();
         if collected.is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_slice(&collected).map_err(|e| format!("无法读取 Crush 响应：{e}"))
+        serde_json::from_slice(&collected).map_err(|e| format!("办公助手的回复读不出来：{e}"))
     }
 }
 
@@ -133,7 +133,7 @@ impl SseFrames {
         for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
             self.incomplete_line.extend_from_slice(chunk);
             if self.incomplete_line.len() + self.data.len() > MAX_FRAME {
-                return Err("Crush 事件超出大小限制".into());
+                return Err("办公助手发来的内容太大了".into());
             }
             if chunk.last() != Some(&b'\n') {
                 continue;
@@ -142,7 +142,7 @@ impl SseFrames {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if line.is_empty() && !self.data.is_empty() {
                 let event = serde_json::from_slice(&self.data)
-                    .map_err(|e| format!("Crush 事件无法解析：{e}"))?;
+                    .map_err(|e| format!("办公助手发来的内容读不出来：{e}"))?;
                 events.push(event);
                 self.data.clear();
             } else if let Some(value) = line.strip_prefix(b"data:") {
@@ -165,7 +165,7 @@ pub(super) fn identifier(id: &str) -> Result<&str, String> {
     {
         Ok(id)
     } else {
-        Err("无效的 Crush 标识符".into())
+        Err("办公助手的对话标识不对".into())
     }
 }
 

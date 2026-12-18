@@ -101,13 +101,43 @@ export function computeEffectiveHidden(state: EffectiveHiddenState): boolean {
 /**
  * 结合全屏“缩到角落”策略计算有效的舞台缩放比例。
  */
+/** 角色大小范围。小黑窗口是 360×440，145% 已经顶满，再大会被窗口裁掉。 */
+export interface WheelLike {
+  deltaX: number;
+  deltaY: number;
+  shiftKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+}
+
+/**
+ * Alt+滚轮 / Shift+滚轮 悬停在小黑身上时调系统音量，返回要调几格（+1 调大，-1 调小，0 表示不调、照常把滚轮转给后面的窗口）。
+ * 有的系统按住 Shift 时会把竖向滚动换成横向，所以 deltaY 为 0 时看 deltaX。Ctrl 组合留给后面的窗口缩放用。
+ */
+export function wheelVolumeSteps(evt: WheelLike, overPet: boolean): number {
+  if (!overPet || evt.ctrlKey) return 0;
+  if (!evt.shiftKey && !evt.altKey) return 0;
+  const delta = evt.deltaY !== 0 ? evt.deltaY : evt.deltaX;
+  if (delta === 0) return 0;
+  return delta < 0 ? 1 : -1;
+}
+
+/** 小胶囊里显示的音量文字，例如“音量 46%”。 */
+export function formatVolumeLabel(level: number): string {
+  const pct = Number.isFinite(level) ? Math.round(Math.min(100, Math.max(0, level))) : 0;
+  return `音量 ${pct}%`;
+}
+
+export const MIN_PET_SCALE = 0.5;
+export const MAX_PET_SCALE = 1.45;
+
 export function computeEffectivePetScale(
   baseScale: number,
   fullscreenActive: boolean,
   fullscreenMode: FullscreenMode
 ): number {
   const safeBase = Number.isFinite(baseScale)
-    ? Math.min(Math.max(baseScale, 0.5), 2.5)
+    ? Math.min(Math.max(baseScale, MIN_PET_SCALE), MAX_PET_SCALE)
     : 1.0;
   if (fullscreenActive && fullscreenMode === 'corner_mini') {
     return Math.max(0.35, Number((safeBase * 0.55).toFixed(4)));
@@ -285,4 +315,30 @@ export class SettingsSyncCoordinator {
     this.flushPendingSave();
     this.disposed = true;
   }
+}
+
+/**
+ * 盯住 devicePixelRatio 的变化（例如把窗口拖到缩放比例不同的显示器）。
+ * matchMedia 只能监听“当前这个 DPR 不再成立”，所以每次变化后要按新值重新挂一次。
+ */
+export function watchDevicePixelRatio(
+  onChange: (dpr: number) => void,
+  signal?: AbortSignal,
+  win: Pick<Window, 'devicePixelRatio' | 'matchMedia'> = window,
+): void {
+  if (typeof win.matchMedia !== 'function') return;
+  let current: MediaQueryList | null = null;
+  const handler = () => {
+    if (signal?.aborted) return;
+    arm();
+    onChange(win.devicePixelRatio || 1);
+  };
+  const arm = () => {
+    current?.removeEventListener('change', handler);
+    if (signal?.aborted) return;
+    current = win.matchMedia(`(resolution: ${win.devicePixelRatio || 1}dppx)`);
+    current.addEventListener('change', handler);
+  };
+  signal?.addEventListener('abort', () => current?.removeEventListener('change', handler), { once: true });
+  arm();
 }

@@ -75,6 +75,28 @@ function ensureEmoteStyles(): void {
       0%, 100% { transform: translateY(0); opacity: 0.9; }
       50% { transform: translateY(5px); opacity: 1; }
     }
+    /* 系统开了“减少动画”：漫符只淡入，不再循环闪烁、漂浮、旋转 */
+    @media (prefers-reduced-motion: reduce) {
+      .xh-emote-pop {
+        animation: xhEmoteFade 160ms ease-out forwards;
+      }
+      .xh-emote-twinkle,
+      .xh-emote-float,
+      .xh-emote-spin,
+      .xh-emote-sweat {
+        animation: none;
+      }
+      .xh-emote-zzz-1,
+      .xh-emote-zzz-2,
+      .xh-emote-zzz-3 {
+        animation: none;
+        opacity: 1;
+      }
+    }
+    @keyframes xhEmoteFade {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
   `;
   document.head.appendChild(style);
 }
@@ -104,11 +126,12 @@ const EMOTE_SVGS: Record<Exclude<EyeStyleType, 'normal'>, string> = {
     </g>
   </svg>`,
   dizzy: `<svg class="xh-emote-pop" viewBox="0 0 64 56" width="64" height="56" fill="none">
-    <g class="xh-emote-spin">
-      <ellipse cx="32" cy="26" rx="20" ry="9" stroke="#FFFFFF" stroke-width="4" stroke-dasharray="18 8" />
-      <ellipse cx="32" cy="26" rx="20" ry="9" stroke="#FBBF24" stroke-width="2.2" stroke-dasharray="18 8" />
-      <circle cx="13" cy="26" r="3" fill="#FDE047" stroke="#FFFFFF" stroke-width="1.2" />
-      <circle cx="51" cy="26" r="3" fill="#FDE047" stroke="#FFFFFF" stroke-width="1.2" />
+    <g transform="rotate(-10 32 30)">
+      <ellipse cx="32" cy="30" rx="21" ry="7.5" stroke="#FFFFFF" stroke-width="3.4" stroke-dasharray="4 4" opacity="0.9"/>
+      <ellipse cx="32" cy="30" rx="21" ry="7.5" stroke="#F59E0B" stroke-width="2" stroke-dasharray="4 4"/>
+      <g transform="translate(53.00 30.00)"><path d="M0 -6.2 L1.8 -1.8 L6.2 0 L1.8 1.8 L0 6.2 L-1.8 1.8 L-6.2 0 L-1.8 -1.8 Z" fill="#FACC15" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/><animateMotion dur="1.1s" repeatCount="indefinite" path="M0 0 A21 7.5 0 1 1 -42.00 0.00 A21 7.5 0 1 1 0 0"/></g>
+      <g transform="translate(21.50 36.50)"><path d="M0 -6.2 L1.8 -1.8 L6.2 0 L1.8 1.8 L0 6.2 L-1.8 1.8 L-6.2 0 L-1.8 -1.8 Z" fill="#F59E0B" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/><animateMotion dur="1.1s" repeatCount="indefinite" path="M0 0 A21 7.5 0 1 1 21.00 -12.99 A21 7.5 0 1 1 0 0"/></g>
+      <g transform="translate(21.50 23.50)"><path d="M0 -6.2 L1.8 -1.8 L6.2 0 L1.8 1.8 L0 6.2 L-1.8 1.8 L-6.2 0 L-1.8 -1.8 Z" fill="#FDE047" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/><animateMotion dur="1.1s" repeatCount="indefinite" path="M0 0 A21 7.5 0 1 1 21.00 12.99 A21 7.5 0 1 1 0 0"/></g>
     </g>
   </svg>`,
   sleepy: `<svg viewBox="0 0 64 56" width="64" height="56" fill="none">
@@ -133,10 +156,14 @@ const EMOTE_SVGS: Record<Exclude<EyeStyleType, 'normal'>, string> = {
   </svg>`,
 };
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
 function parseStaticSvgNode(svgMarkup: string): Node | null {
   if (typeof DOMParser === 'undefined') return null;
   try {
-    const doc = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+    // 按 XML 解析时必须带 SVG 命名空间，否则得到的是“无命名空间的 svg 元素”，浏览器根本不画
+    const markup = svgMarkup.includes('xmlns=') ? svgMarkup : svgMarkup.replace('<svg ', `<svg xmlns="${SVG_NS}" `);
+    const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
     if (doc.documentElement && doc.documentElement.nodeName.toLowerCase() === 'svg') {
       return document.importNode(doc.documentElement, true);
     }
@@ -144,6 +171,12 @@ function parseStaticSvgNode(svgMarkup: string): Node | null {
     return null;
   }
   return null;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false;
 }
 
 /**
@@ -180,6 +213,10 @@ export class PetEmoteOverlay {
       return;
     }
     const svgNode = parseStaticSvgNode(EMOTE_SVGS[next]);
+    if (svgNode && prefersReducedMotion()) {
+      // SVG 自带的公转动画不受 CSS 控制，减少动画时直接拿掉，星星停在轨道上
+      (svgNode as Element).querySelectorAll('animateMotion').forEach((el) => el.remove());
+    }
     if (svgNode) {
       this.el.replaceChildren(svgNode);
     }

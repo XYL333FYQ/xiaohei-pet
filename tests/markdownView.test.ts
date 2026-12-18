@@ -90,4 +90,12 @@ describe('MarkdownView', () => {
     expect(writeText).toHaveBeenCalledWith('const x = 42;');
     expect(btn.textContent).toContain('已复制');
   });
+
+  it('keeps the asterisks of kaomoji instead of turning them into italics', () => {
+    const host = renderMarkdown('好耶 (*^▽^*) 记得*按时*喝水\n\n`a*(b)*c`');
+    expect(host.textContent).toContain('(*^▽^*)');
+    expect(host.querySelectorAll('em')).toHaveLength(1);
+    expect(host.querySelector('em')?.textContent).toBe('按时');
+    expect(host.querySelector('code')?.textContent).toBe('a*(b)*c');
+  });
 });

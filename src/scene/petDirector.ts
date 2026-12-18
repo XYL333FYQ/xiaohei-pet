@@ -9,7 +9,10 @@ import type { BoneController } from './boneController';
 import type { FormCoordinator } from './formCoordinator';
 import type { HeixiuEffect } from './heixiuEffect';
 import type { PetFSM } from './petFSM';
-import { speakWithLipSync, stopSpeechSynthesis } from './tts';
+import { isTtsSpeaking, speakWithLipSync, stopSpeechSynthesis } from './tts';
+import { plainBubbleText } from './plainText';
+
+export { plainBubbleText };
 import type { BaseAnimType, PetPoseInput, HitboxRect, RigMotion } from '../types/protocol';
 
 const ANIMATION: Partial<Record<DesktopPhase, BaseAnimType>> = {
@@ -17,6 +20,8 @@ const ANIMATION: Partial<Record<DesktopPhase, BaseAnimType>> = {
 };
 const HEAD_OFFSET_PX = 190;
 const MAX_BUBBLE_CHARS = 96;
+const TTS_BUBBLE_GRACE_MS = 20_000;
+
 
 interface DesktopMonitor {
   x: number;
@@ -40,7 +45,62 @@ interface DirectorOptions {
   isAvailable(): boolean;
   onOpenChat?: () => Promise<unknown> | void;
   onHitboxChange?: () => void;
+  /** 摔狠了落地时调用一次（播放音效等） */
+  onHardLanding?: () => void;
 }
+
+const BUBBLE_THEME_ID = 'xh-bubble-theme';
+
+/**
+ * 头顶气泡和办公徽章的配色：跟随系统浅色/深色（规范红线 4）。
+ * 颜色放在 CSS 变量里，深色模式下整体换一套，不再固定白底。
+ */
+export function ensureBubbleTheme(): void {
+  if (typeof document === 'undefined' || document.getElementById(BUBBLE_THEME_ID)) return;
+  const style = document.createElement('style');
+  style.id = BUBBLE_THEME_ID;
+  style.textContent = `
+    :root {
+      --xh-bubble-text: #16222a;
+      --xh-bubble-muted: #475569;
+      --xh-bubble-bg: rgba(250, 252, 255, 0.92);
+      --xh-bubble-border: rgba(15, 23, 42, 0.12);
+      --xh-bubble-shadow: 0 8px 22px rgba(15, 23, 42, 0.14);
+      --xh-bubble-accent: #0071e3;
+      --xh-bubble-raised: #ffffff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --xh-bubble-text: #f5f5f7;
+        --xh-bubble-muted: #a1a1a6;
+        --xh-bubble-bg: rgba(34, 34, 38, 0.9);
+        --xh-bubble-border: rgba(255, 255, 255, 0.14);
+        --xh-bubble-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+        --xh-bubble-accent: #0a84ff;
+        --xh-bubble-raised: rgba(255, 255, 255, 0.1);
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+/**
+ * 拖拽时身体像被拎着一样往速度反方向摆（脚落在后面），被甩出去或跳跃时顺着飞行方向微微前倾。
+ * 返回绕屏幕法线的转角（弧度），正值为逆时针。
+ */
+export function dragTilt(phase: string, drift: number): number {
+  const speed = Math.tanh(drift * 1.6);
+  if (phase === 'drag') return 0.08 - 0.26 * speed;
+  if (phase === 'fall' || phase === 'jump') return -0.12 * speed;
+  return 0;
+}
+
+/** 落地冲击（0..1）达到这个值算“摔狠了”：眼睛转圈、耳朵耷拉一会儿 */
+export const HARD_LANDING_IMPACT = 0.8;
+const DIZZY_MS = 1400;
+/** 被拎起来时吃惊一下（头上冒“！？”）；短时间内反复拖不重复吃惊 */
+const GRAB_SURPRISE_MS = 800;
+const GRAB_SURPRISE_COOLDOWN_MS = 6000;
 
 export class PetDirector {
   private readonly desktop = new DesktopMotionBridge();
@@ -63,10 +123,17 @@ export class PetDirector {
   private pending?: { action: unknown; direct: boolean };
   private source: 'direct' | 'ambient' | undefined;
   private holdUntil = 0;
+  /** 短暂表情（被拎起来吃惊、摔狠了晕乎乎）的结束时间（performance.now 毫秒），0 表示没有 */
+  private reactUntil = 0;
+  private lastGrabSurprise = Number.NEGATIVE_INFINITY;
   private bodyPose: PetPoseInput = {};
   private gazePose: PetPoseInput = {};
   private readonly listeners: UnlistenFn[] = [];
   private speechUntil = 0;
+  /** 小黑隐藏/全屏/正在思考时到点的番茄钟和提醒，等小黑能说话了再补上 */
+  private lastWatchError = '';
+  private lastWatchErrorAt = 0;
+  private heldNotices: { message: string; seconds: number; onShown?: () => void }[] = [];
   private cancelTts: (() => void) | null = null;
   private cachedBubbleHitbox: HitboxRect | null = null;
   private cachedOfficeHitbox: HitboxRect | null = null;
@@ -75,9 +142,17 @@ export class PetDirector {
   private disposed = false;
   yaw = 0;
   tilt = 0;
+  /** 后端给的水平速度（-1..1），拖拽和被抛出时用来做身体摆动 */
+  private drift = 0;
+  /**
+   * 摆动支点在“鼠标抓点”和“脚底”之间的混合：拖拽时为 1（绕手摆），
+   * 松手后平滑回到 0（绕脚），这样落地踉跄时脚不会在地上滑。
+   */
+  grabPivot = 0;
 
   constructor(private readonly options: DirectorOptions) {
     const { root, pet, bones, heixiu } = options;
+    ensureBubbleTheme();
     this.bubble.type = 'button';
     this.bubble.setAttribute('role', 'status');
     this.bubble.setAttribute('aria-label', '点击打开聊天窗口查看完整回复');
@@ -100,12 +175,12 @@ export class PetDirector {
       'margin:0',
       'padding:9px 13px',
       'box-sizing:border-box',
-      'border-radius:14px',
-      'color:#16222a',
-      'background:rgba(250,252,255,0.92)',
+      'border-radius:16px',
+      'color:var(--xh-bubble-text)',
+      'background:var(--xh-bubble-bg)',
       'backdrop-filter:blur(12px)',
-      'border:1px solid rgba(15,23,42,0.12)',
-      'box-shadow:0 8px 22px rgba(15,23,42,0.14)',
+      'border:1px solid var(--xh-bubble-border)',
+      'box-shadow:var(--xh-bubble-shadow)',
       'font:13.5px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif',
       'overflow-wrap:anywhere',
       'z-index:24',
@@ -114,7 +189,7 @@ export class PetDirector {
       'display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden;width:100%;';
     this.bubbleHint.textContent = '点击查看完整回复 ›';
     this.bubbleHint.style.cssText =
-      'display:none;font-size:11px;line-height:1.2;color:#475569;opacity:0.85;';
+      'display:none;font-size:11px;line-height:1.2;color:var(--xh-bubble-muted);opacity:0.85;';
     this.bubble.append(this.bubbleText, this.bubbleHint);
     this.bubble.addEventListener('pointerdown', (evt) => {
       evt.stopPropagation();
@@ -137,19 +212,19 @@ export class PetDirector {
       'gap:6px',
       'max-width:calc(100% - 28px)',
       'padding:6px 12px',
-      'border:1px solid rgba(15,23,42,0.14)',
+      'border:1px solid var(--xh-bubble-border)',
       'border-radius:999px',
-      'background:rgba(250,252,255,0.94)',
+      'background:var(--xh-bubble-bg)',
       'backdrop-filter:blur(16px) saturate(170%)',
       '-webkit-backdrop-filter:blur(16px) saturate(170%)',
-      'box-shadow:0 8px 22px rgba(15,23,42,0.16)',
-      'color:#1d1d1f',
+      'box-shadow:var(--xh-bubble-shadow)',
+      'color:var(--xh-bubble-text)',
       'font:600 12px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif',
       'cursor:pointer',
       'white-space:nowrap',
     ].join(';');
     this.officeDot.style.cssText =
-      'width:7px;height:7px;border-radius:999px;flex-shrink:0;background:#0071e3;';
+      'width:7px;height:7px;border-radius:999px;flex-shrink:0;background:var(--xh-bubble-accent);';
     this.officePointer.style.cssText = [
       'position:absolute',
       'left:50%',
@@ -157,9 +232,9 @@ export class PetDirector {
       'width:9px',
       'height:9px',
       'transform:translateX(-50%) rotate(45deg)',
-      'background:rgba(250,252,255,0.94)',
-      'border-right:1px solid rgba(15,23,42,0.14)',
-      'border-bottom:1px solid rgba(15,23,42,0.14)',
+      'background:var(--xh-bubble-bg)',
+      'border-right:1px solid var(--xh-bubble-border)',
+      'border-bottom:1px solid var(--xh-bubble-border)',
       'pointer-events:none',
     ].join(';');
     this.officeBadge.append(this.officeDot, this.officeText, this.officePointer);
@@ -245,7 +320,7 @@ export class PetDirector {
         heixiu.setSignText(input.sign_text);
         if (input.portal_move) this.portal();
       },
-      reset: () => {
+      reset: finished => {
         pet.setExternalPoseActive(false);
         this.autonomy(true);
         this.bodyPose = {};
@@ -257,14 +332,26 @@ export class PetDirector {
         options.model.getAdapter()?.setGazeTarget(0, 0);
         heixiu.setCount(0);
         heixiu.setSignText(undefined);
-        this.stopSpeech();
+        // 自然演完但朗读还没念完：留着气泡和声音，由 step() 等念完再收；被打断时照常立即收
+        if (!(finished && isTtsSpeaking())) this.stopSpeech();
       },
     });
     this.companion = new CompanionController({
       getScene: getDesktopScene, isVisible: options.isAvailable,
       onReply: action => this.play(action, false),
       onError: error => console.debug('Companion response skipped', error),
+      onWatchError: error => this.reportWatchError(error),
     });
+  }
+
+  /** 陪看发图失败时说一声，10 分钟内同样的话不重复。 */
+  private reportWatchError(error: unknown): void {
+    const now = Date.now();
+    const message = watchErrorNotice(error);
+    if (message === this.lastWatchError && now - this.lastWatchErrorAt < 10 * 60_000) return;
+    this.lastWatchError = message;
+    this.lastWatchErrorAt = now;
+    this.speakLocalNotice(message, 6, true, true);
   }
 
   private autonomy(enabled: boolean): void {
@@ -278,6 +365,7 @@ export class PetDirector {
     await Promise.all([
       this.desktop.start(motion => {
         this.facing = motion.facing;
+        this.drift = (motion.drift ?? 0) / 100;
         const previous = this.motion.seatSupport;
         this.motion = {
           progress: motion.progress, seatSupport: motion.seat_support,
@@ -288,13 +376,32 @@ export class PetDirector {
           this.options.pet.setPerformanceBase(this.restPose());
         }
         if (this.phase === motion.phase) return;
+        const leftObserve = this.phase === 'observe';
         this.phase = motion.phase;
+        // 张望时扭过去的头，离开张望就转回来，不能一路歪着头走路、坐下
+        if (leftObserve && !this.thinkingActive && !this.reactUntil) this.applyPose();
         if (!this.corner) this.options.pet.setDesktopAnimation(ANIMATION[motion.phase]);
-        if (motion.phase === 'drag') this.interrupt();
+        if (motion.phase === 'drag') {
+          this.interrupt();
+          const now = performance.now();
+          if (now - this.lastGrabSurprise > GRAB_SURPRISE_COOLDOWN_MS) {
+            this.lastGrabSurprise = now;
+            this.react({ eye: 'shock', ears: 'alert' }, GRAB_SURPRISE_MS);
+          }
+        }
         if (motion.phase === 'observe' && !this.quiet && !this.choreography.running) {
           this.options.bones.setTargetPose({ head_yaw: this.facing * 23, nod: 6, ears: 'alert' });
         }
         if (motion.phase === 'portal') this.portal();
+        if (
+          motion.phase === 'stumble' &&
+          this.motion.impact >= HARD_LANDING_IMPACT &&
+          !this.thinkingActive &&
+          !this.choreography.running
+        ) {
+          this.react({ eye: 'dizzy', ears: 'droop' }, DIZZY_MS);
+          this.options.onHardLanding?.();
+        }
       }),
       listen<{turn_id: string}>('evt_chat_ack', ({ payload }) => {
         this.companion.interruptAmbient();
@@ -333,11 +440,6 @@ export class PetDirector {
         this.autonomy(true);
       }).then(attach),
       listen<boolean>('evt_focus_changed', ({ payload }) => this.setQuiet(payload)).then(attach),
-      listen<string>('evt_pet_welcome', ({ payload }) => {
-        if (typeof payload === 'string' && payload.trim() && this.options.isAvailable()) {
-          this.speak(payload, 5.5);
-        }
-      }).then(attach),
       listen<string>('evt_office_badge', ({ payload }) => {
         this.officeStatus = payload;
         this.updateOfficeBadge();
@@ -348,11 +450,11 @@ export class PetDirector {
         this.officeStatus = nextStatus;
         this.updateOfficeBadge();
         if (nextStatus === 'waiting') {
-          this.speakLocalNotice('办公区有需要你确认的操作哦~', 5.0, true);
+          this.speakLocalNotice('文件那边有一步要你确认，点我头上的小牌子。', 5.0, true);
         } else if (nextStatus === 'completed') {
-          this.speakLocalNotice('办公任务完成啦，点右上方徽章去查看吧！', 5.0, false);
+          this.speakLocalNotice('文件弄好了，点我头上的小牌子看看。', 5.0, false);
         } else if (nextStatus === 'failed') {
-          this.speakLocalNotice('办公过程遇到了一点状况，打开看看吧。', 5.0, true);
+          this.speakLocalNotice('文件那边出了点问题，点我头上的小牌子看看。', 5.0, true);
         }
       }).then(attach),
     ]);
@@ -371,6 +473,12 @@ export class PetDirector {
     if (!this.options.heixiu.isTransitionActive()) {
       void this.options.heixiu.playPortalTransition(() => undefined);
     }
+  }
+
+  /** 短暂的表情反应（吃惊、晕），盖在当前姿势上，到时间由 step 恢复 */
+  private react(pose: PetPoseInput, ms: number): void {
+    this.reactUntil = performance.now() + ms;
+    this.options.bones.setTargetPose({ ...this.bodyPose, ...this.gazePose, ...pose });
   }
 
   private applyPose(): void {
@@ -421,10 +529,10 @@ export class PetDirector {
 
   private updateOfficeBadge(): void {
     const labels: Record<string, { text: string; color: string }> = {
-      working: { text: '小黑办公中…', color: '#10b981' },
-      waiting: { text: '办公待确认 · 点我', color: '#f59e0b' },
-      completed: { text: '办公完成 · 查看', color: '#0071e3' },
-      failed: { text: '办公出错 · 查看', color: '#ef4444' },
+      working: { text: '正在整理文件…', color: '#10b981' },
+      waiting: { text: '等你确认 · 点我', color: '#f59e0b' },
+      completed: { text: '整理好了 · 点我看', color: '#0071e3' },
+      failed: { text: '出了点问题 · 点我看', color: '#ef4444' },
     };
     const meta = labels[this.officeStatus];
     const urgent = this.officeStatus === 'waiting' || this.officeStatus === 'failed';
@@ -442,7 +550,7 @@ export class PetDirector {
         ? `0 0 0 3px ${meta.color}33`
         : 'none';
     this.officeBadge.style.borderColor =
-      urgent ? `${meta.color}55` : 'rgba(15,23,42,0.14)';
+      urgent ? `${meta.color}55` : 'var(--xh-bubble-border)';
     this.officeBadge.style.display = 'inline-flex';
     this.positionOfficeBadge();
     this.cachedOfficeHitbox = this.measureOfficeHitbox();
@@ -523,20 +631,39 @@ export class PetDirector {
     this.play({ steps: [{ kind: 'climb', target_id: nearest.t.id, seconds: 1.4 }] }, true);
   }
 
-  speakLocalNotice(message: string, seconds = 5.0, bypassQuiet = false): void {
-    if (
-      !this.options.isAvailable() ||
-      this.thinkingActive ||
-      this.source === 'direct' ||
-      (!bypassQuiet && this.quiet)
-    ) {
+  /**
+   * 本地提醒气泡。holdUntilVisible 用于番茄钟、自定义提醒这类用户自己定的事：
+   * 小黑暂时说不了话（隐藏、全屏、正在思考）时不丢，等能说了再补上。
+   */
+  speakLocalNotice(
+    message: string,
+    seconds = 5.0,
+    bypassQuiet = false,
+    holdUntilVisible = false,
+    onShown?: () => void,
+  ): void {
+    if (!this.canSpeakNow()) {
+      if (holdUntilVisible) this.holdNotice(message, seconds, onShown);
       return;
     }
+    if (!bypassQuiet && this.quiet) return;
     this.speak(message, seconds);
+    onShown?.();
+  }
+
+  private canSpeakNow(): boolean {
+    return this.options.isAvailable() && !this.thinkingActive && this.source !== 'direct';
+  }
+
+  private holdNotice(message: string, seconds: number, onShown?: () => void): void {
+    this.heldNotices = this.heldNotices.filter((item) => item.message !== message);
+    this.heldNotices.push({ message, seconds, onShown });
+    // 最多补 3 条，太旧的就不说了
+    if (this.heldNotices.length > 3) this.heldNotices.shift();
   }
 
   private speak(message: string, seconds: number): void {
-    const normalized = message.trim();
+    const normalized = plainBubbleText(message);
     if (!normalized) {
       this.stopSpeech();
       return;
@@ -554,7 +681,9 @@ export class PetDirector {
       this.positionOfficeBadge();
       this.cachedOfficeHitbox = this.measureOfficeHitbox();
     }
-    this.speechUntil = performance.now() + seconds * 1000;
+    // 至少留够读完的时间（每字 0.075 秒，1.8～8 秒），和云端编排的 say 规则一致
+    const readable = Math.min(8, Math.max(1.8, chars.length * 0.075));
+    this.speechUntil = performance.now() + Math.max(seconds, readable) * 1000;
     this.options.model.getAdapter()?.setSpeechActive(true);
     if (!this.quiet) {
       this.cancelTts = speakWithLipSync(normalized, (weight) => {
@@ -648,18 +777,34 @@ export class PetDirector {
       this.pending = undefined;
       this.play(next.action, next.direct);
     }
+    if (this.heldNotices.length && !this.speechUntil && this.canSpeakNow()) {
+      const held = this.heldNotices.shift()!;
+      this.speak(held.message, held.seconds);
+      held.onShown?.();
+    }
     this.choreography.step(dt);
-    if (this.speechUntil && now >= this.speechUntil) this.stopSpeech();
+    // 开了朗读时，气泡等这句念完再收（最多多留 20 秒，防止语音引擎不回调）
+    if (
+      this.speechUntil &&
+      now >= this.speechUntil &&
+      !(isTtsSpeaking() && now < this.speechUntil + TTS_BUBBLE_GRACE_MS)
+    ) this.stopSpeech();
+    if (this.reactUntil && now >= this.reactUntil) {
+      this.reactUntil = 0;
+      // 晕完回到当前该有的姿势；如果这期间开始思考或在表演，就交给它们，不去覆盖
+      if (!this.thinkingActive && !this.choreography.running) this.applyPose();
+    }
     // 行走时模型转向行进方向约 ±80°（±75°~85°），彻底消除螃蟹侧向滑步
     const targetYaw =
       this.phase === 'walk'
         ? this.facing * 1.4
         : this.phase === 'climb'
-          ? this.facing * 0.45
+          ? this.facing * 1.25
           : 0;
-    const tip = this.phase === 'drag' ? 0.08 : 0;
+    const tip = dragTilt(this.phase, this.drift);
     this.yaw = MathUtils.damp(this.yaw, targetYaw, 10, dt);
     this.tilt = MathUtils.damp(this.tilt, tip, 12, dt);
+    this.grabPivot = MathUtils.damp(this.grabPivot, this.phase === 'drag' ? 1 : 0, 9, dt);
   }
 
   dispose(): void {
@@ -672,4 +817,11 @@ export class PetDirector {
     this.bubble.remove();
     this.officeBadge.remove();
   }
+}
+
+/** 陪看发给云端失败时小黑说的话：把后端的错误原文放在后面，方便用户判断是 Key、网络还是额度的问题。 */
+export function watchErrorNotice(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const detail = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
+  return detail ? `陪看没能连上云端模型：${detail}` : '陪看没能连上云端模型，去设置里看看 API Key 和网络吧。';
 }

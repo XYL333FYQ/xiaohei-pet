@@ -171,14 +171,42 @@ pub fn cmd_update_hitboxes(
 pub fn cmd_adjust_system_volume(
     window: tauri::WebviewWindow,
     delta_steps: i32,
-) -> Result<(), String> {
+) -> Result<Option<u32>, String> {
     if window.label() != "main" {
         return Err("当前窗口无权调节系统音量".into());
     }
     if delta_steps == 0 {
-        return Ok(());
+        return Ok(None);
     }
-    adjust_system_volume_impl(delta_steps.clamp(-50, 50))
+    adjust_system_volume_impl(delta_steps.clamp(-50, 50)).map(Some)
+}
+
+/// 用户在系统里设的双击速度（毫秒）。Windows 默认 500，限制在 200–900 之间防止异常值。
+#[tauri::command]
+pub fn cmd_double_click_ms() -> u32 {
+    clamp_double_click_ms(system_double_click_ms())
+}
+
+fn clamp_double_click_ms(ms: u32) -> u32 {
+    if ms == 0 {
+        return 500;
+    }
+    ms.clamp(200, 900)
+}
+
+#[cfg(windows)]
+fn system_double_click_ms() -> u32 {
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
+}
+
+#[cfg(not(windows))]
+fn system_double_click_ms() -> u32 {
+    500
+}
+
+/// 调完后的音量换成 0–100 的整数百分比，给小黑头顶的小胶囊显示。
+fn volume_percent(scalar: f32) -> u32 {
+    (scalar.clamp(0.0, 1.0) * 100.0).round() as u32
 }
 
 #[derive(Clone)]
@@ -298,12 +326,6 @@ pub fn cmd_overlay_ready(
     let fullscreen = detect_foreground_fullscreen(window_hwnd_raw(&window));
     let mut policy = state.policy();
     policy.fullscreen = fullscreen;
-    if !policy.ready {
-        let app = window.app_handle().clone();
-        tauri::async_runtime::spawn(async move {
-            crate::ui_windows::onboarding(&app);
-        });
-    }
     policy.ready = true;
     Ok(OverlaySnapshot {
         hidden: policy.boss_hidden,
@@ -762,7 +784,7 @@ fn detect_foreground_fullscreen(_self_hwnd_raw: Option<isize>) -> bool {
 }
 
 #[cfg(windows)]
-fn adjust_system_volume_impl(delta_steps: i32) -> Result<(), String> {
+fn adjust_system_volume_impl(delta_steps: i32) -> Result<u32, String> {
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
@@ -814,19 +836,34 @@ fn adjust_system_volume_impl(delta_steps: i32) -> Result<(), String> {
         endpoint
             .SetMasterVolumeLevelScalar(next, std::ptr::null())
             .map_err(|e| format!("SetMasterVolumeLevelScalar failed: {e}"))?;
+        Ok(volume_percent(next))
     }
-
-    Ok(())
 }
 
 #[cfg(not(windows))]
-fn adjust_system_volume_impl(_delta_steps: i32) -> Result<(), String> {
-    Ok(())
+fn adjust_system_volume_impl(delta_steps: i32) -> Result<u32, String> {
+    Ok(volume_percent(0.5 + delta_steps as f32 * 0.02))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_click_time_falls_back_and_clamps() {
+        assert_eq!(clamp_double_click_ms(0), 500);
+        assert_eq!(clamp_double_click_ms(500), 500);
+        assert_eq!(clamp_double_click_ms(50), 200);
+        assert_eq!(clamp_double_click_ms(5000), 900);
+    }
+
+    #[test]
+    fn volume_percent_rounds_and_clamps() {
+        assert_eq!(volume_percent(0.456), 46);
+        assert_eq!(volume_percent(0.0), 0);
+        assert_eq!(volume_percent(1.3), 100);
+        assert_eq!(volume_percent(-0.2), 0);
+    }
 
     #[test]
     fn physical_to_logical_scales_and_guards_invalid_factor() {

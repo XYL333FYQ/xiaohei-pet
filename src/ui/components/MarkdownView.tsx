@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Check, Copy } from 'lucide-react';
 import { marked, type Token, type Tokens } from 'marked';
+import { protectKaomojiAsterisks } from '../../scene/plainText';
 import { isTauriRuntime } from '../../bridge/tauriBridge';
 
 interface MarkdownViewProps {
@@ -92,7 +93,7 @@ const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) =>
               if (ok) setCopied(true);
             });
           }}
-          className="inline-flex items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11px] font-medium transition-colors"
+          className="inline-flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[11px] font-medium transition-colors"
           style={{
             color: copied ? 'var(--success)' : 'var(--text-primary)',
             background: copied ? 'var(--success-soft)' : 'transparent',
@@ -103,7 +104,7 @@ const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) =>
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
-      <pre className="apple-scroll overflow-x-auto px-3 py-2.5 text-[12.5px] leading-[1.55] font-mono" style={{ margin: 0 }}>
+      <pre className="apple-scroll overflow-x-auto px-3 py-2.5 text-[13px] leading-[1.55] font-mono" style={{ margin: 0 }}>
         <code>{code}</code>
       </pre>
     </div>
@@ -259,7 +260,7 @@ function renderBlockTokens(tokens: Token[], keyPrefix: string): React.ReactNode 
       case 'table': {
         const table = token as Tokens.Table;
         return (
-          <div key={key} className="apple-scroll my-2 overflow-x-auto rounded-[10px]">
+          <div key={key} className="apple-scroll my-2 overflow-x-auto rounded-[12px]">
             <table>
               <thead>
                 <tr>
@@ -306,7 +307,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = React.memo(({ content, 
   const rendered = useMemo(() => {
     if (!content) return null;
     try {
-      const tokens = marked.lexer(content, { gfm: true, breaks: true });
+      const tokens = marked.lexer(protectKaomojiAsterisks(content), { gfm: true, breaks: true });
       return renderBlockTokens(tokens, 'md');
     } catch {
       return undefined;

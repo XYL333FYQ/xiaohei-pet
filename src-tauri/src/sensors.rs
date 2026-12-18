@@ -44,6 +44,15 @@ pub fn cmd_desktop_context(window: tauri::WebviewWindow) -> Result<DesktopContex
         .unwrap_or_default())
 }
 
+/// 键鼠闲置秒数，只给小黑本地用（久坐提醒判断人是不是离开了电脑），不发给云端。
+#[tauri::command]
+pub fn cmd_input_idle(window: tauri::WebviewWindow) -> Result<u32, String> {
+    if window.label() != "main" {
+        return Err("当前窗口无权读取闲置时间".into());
+    }
+    Ok(input_idle())
+}
+
 pub fn set_sampling(enabled: bool) {
     SAMPLING.store(enabled, Ordering::Relaxed);
 }
@@ -86,6 +95,14 @@ pub fn is_sensitive_window(app_or_exe: &str, title: &str) -> bool {
         "网上银行",
         "网银",
         "internet banking",
+        "online banking",
+        // 英文版 Firefox 的私密窗口、中文版 Firefox 的私密浏览
+        "private browsing",
+        "私密浏览",
+        "支付宝",
+        "alipay",
+        "微信支付",
+        "paypal",
     ];
     SENSITIVE_TITLES
         .iter()
@@ -454,6 +471,10 @@ mod tests {
         assert!(is_sensitive_window("chrome.exe", "无痕浏览窗口"));
         assert!(is_sensitive_window("explorer.exe", "Windows 凭据管理器"));
         assert!(is_sensitive_window("chrome.exe", "某银行个人网上银行登录"));
+        assert!(is_sensitive_window("firefox.exe", "Mozilla Firefox Private Browsing"));
+        assert!(is_sensitive_window("firefox.exe", "新标签页 — Mozilla Firefox 私密浏览"));
+        assert!(is_sensitive_window("chrome.exe", "支付宝 - 网上支付 安全快速！"));
+        assert!(is_sensitive_window("msedge.exe", "Log in to your PayPal account"));
     }
 
     #[test]

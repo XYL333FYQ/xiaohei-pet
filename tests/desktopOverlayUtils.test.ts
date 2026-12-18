@@ -13,6 +13,10 @@ import {
   buildHitboxes,
   computeEffectiveHidden,
   computeEffectivePetScale,
+  MAX_PET_SCALE,
+  formatVolumeLabel,
+  wheelVolumeSteps,
+  watchDevicePixelRatio,
 } from '../src/ui/desktopOverlayUtils';
 import type { AppSettings, HitboxRect } from '../src/types/protocol';
 
@@ -176,6 +180,9 @@ describe('buildHitboxes, computeEffectiveHidden, and computeEffectivePetScale', 
     expect(computeEffectivePetScale(1.0, true, 'corner_mini')).toBeGreaterThanOrEqual(0.35);
     expect(computeEffectivePetScale(1.2, true, 'keep')).toBeCloseTo(1.2, 5);
     expect(computeEffectivePetScale(1.2, false, 'corner_mini')).toBeCloseTo(1.2, 5);
+    // 145% 以上窗口装不下：旧设置里存的 250% 按 145% 显示，滑块上限也是 145%
+    expect(computeEffectivePetScale(2.5, false, 'keep')).toBeCloseTo(MAX_PET_SCALE, 5);
+    expect(MAX_PET_SCALE).toBe(1.45);
   });
 });
 
@@ -281,5 +288,72 @@ describe('SettingsSyncCoordinator', () => {
       sync.dispose();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('wheel volume over Xiaohei', () => {
+  const wheel = (over: Partial<{ deltaX: number; deltaY: number; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }>) => ({
+    deltaX: 0, deltaY: 0, shiftKey: false, altKey: false, ctrlKey: false, ...over,
+  });
+
+  it('turns volume with Alt+wheel as well as Shift+wheel, only over the pet', () => {
+    expect(wheelVolumeSteps(wheel({ altKey: true, deltaY: -100 }), true)).toBe(1);
+    expect(wheelVolumeSteps(wheel({ altKey: true, deltaY: 100 }), true)).toBe(-1);
+    expect(wheelVolumeSteps(wheel({ shiftKey: true, deltaY: -100 }), true)).toBe(1);
+    // 不在小黑身上、没按修饰键、或者按着 Ctrl（留给后面窗口缩放）都不调音量
+    expect(wheelVolumeSteps(wheel({ altKey: true, deltaY: -100 }), false)).toBe(0);
+    expect(wheelVolumeSteps(wheel({ deltaY: -100 }), true)).toBe(0);
+    expect(wheelVolumeSteps(wheel({ altKey: true, ctrlKey: true, deltaY: -100 }), true)).toBe(0);
+  });
+
+  it('still works when the system turns Shift+wheel into a sideways scroll', () => {
+    expect(wheelVolumeSteps(wheel({ shiftKey: true, deltaX: -120 }), true)).toBe(1);
+    expect(wheelVolumeSteps(wheel({ shiftKey: true, deltaX: 120 }), true)).toBe(-1);
+    expect(wheelVolumeSteps(wheel({ shiftKey: true }), true)).toBe(0);
+  });
+
+  it('shows the new volume as a whole percent', () => {
+    expect(formatVolumeLabel(46.4)).toBe('音量 46%');
+    expect(formatVolumeLabel(130)).toBe('音量 100%');
+    expect(formatVolumeLabel(Number.NaN)).toBe('音量 0%');
+  });
+});
+
+describe('watchDevicePixelRatio', () => {
+  it('re-arms on every DPR change and stops after abort', () => {
+    const queries: string[] = [];
+    const lists: Array<{ fire: () => void; removed: boolean }> = [];
+    const win = {
+      devicePixelRatio: 1,
+      matchMedia(query: string) {
+        queries.push(query);
+        let handler: (() => void) | null = null;
+        const entry = { fire: () => handler?.(), removed: false };
+        lists.push(entry);
+        return {
+          addEventListener: (_: string, h: () => void) => {
+            handler = h;
+          },
+          removeEventListener: () => {
+            entry.removed = true;
+          },
+        } as unknown as MediaQueryList;
+      },
+    };
+    const seen: number[] = [];
+    const ac = new AbortController();
+    watchDevicePixelRatio((dpr) => seen.push(dpr), ac.signal, win);
+    expect(queries).toEqual(['(resolution: 1dppx)']);
+
+    win.devicePixelRatio = 1.5;
+    lists[0].fire();
+    expect(seen).toEqual([1.5]);
+    expect(queries[1]).toBe('(resolution: 1.5dppx)');
+    expect(lists[0].removed).toBe(true);
+
+    ac.abort();
+    expect(lists[1].removed).toBe(true);
+    lists[1].fire();
+    expect(seen).toEqual([1.5]);
   });
 });

@@ -52,6 +52,11 @@ function ensureCapsuleStyles(): void {
         background: #0a84ff;
       }
     }
+    @media (prefers-reduced-motion: reduce) {
+      .xh-status-capsule {
+        animation: none;
+      }
+    }
     @keyframes xhCapsuleBounce {
       from {
         opacity: 0;
@@ -64,6 +69,12 @@ function ensureCapsuleStyles(): void {
     }
   `;
   document.head.appendChild(style);
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 /**
@@ -108,9 +119,10 @@ export class PetStatusCapsule {
       return;
     }
     this.labelEl.textContent = normalized;
-    // 重播入场弹性动效
-    this.el.style.animation = 'none';
     this.el.style.display = 'inline-flex';
+    // 重播入场动效；系统设置了“减少动画”时不播
+    if (prefersReducedMotion()) return;
+    this.el.style.animation = 'none';
     void this.el.offsetWidth;
     this.el.style.animation = '';
   }

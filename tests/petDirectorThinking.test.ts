@@ -33,7 +33,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-async function setupDirector() {
+async function setupDirector(extra: { onHardLanding?: () => void } = {}) {
   const root = document.body.appendChild(document.createElement('div'));
   const scene = new THREE.Scene();
   const heixiu = new HeixiuEffect({ transitionDurationSec: 0 });
@@ -69,6 +69,7 @@ async function setupDirector() {
     model,
     heixiu,
     isAvailable: () => true,
+    ...extra,
   });
   await director.start();
   return { root, heixiu, bones, model, pet, director, playClip, stopClip, setBaseAnim };
@@ -143,6 +144,117 @@ describe('PetDirector thinking state, VRMA clip scheduling, and walk yaw', () =>
     });
     expect(director.isThinking()).toBe(false);
     expect(heixiu.getCount()).toBe(0);
+
+    director.dispose();
+    pet.dispose();
+  });
+
+  it('swings the body against the drag direction and settles when the pointer stops', async () => {
+    const { pet, director } = await setupDirector();
+    let now = performance.now();
+    const settle = () => {
+      for (let i = 0; i < 40; i++) {
+        now += 16;
+        director.step(0.016, now);
+      }
+    };
+    const drag = (drift?: number) =>
+      tauri.listeners.get('evt_desktop_motion')?.({
+        payload: { phase: 'drag', facing: 1, progress: 0, seat_support: null, air_speed: 0, impact: 0, drift },
+      });
+
+    drag(70);
+    settle();
+    expect(director.tilt).toBeLessThan(-0.1);
+    expect(director.grabPivot).toBeGreaterThan(0.95);
+
+    drag(-70);
+    settle();
+    expect(director.tilt).toBeGreaterThan(0.25);
+
+    // 旧版后端没有 drift 字段时保持原来的轻微歪头
+    drag(undefined);
+    settle();
+    expect(director.tilt).toBeCloseTo(0.08, 2);
+
+    // 松手后支点回到脚底，落地踉跄时脚不会在地上滑
+    tauri.listeners.get('evt_desktop_motion')?.({
+      payload: { phase: 'stumble', facing: 1, progress: 0, seat_support: null, air_speed: 0, impact: 40, drift: 0 },
+    });
+    settle();
+    expect(director.grabPivot).toBeLessThan(0.05);
+
+    director.dispose();
+    pet.dispose();
+  });
+
+  it('turns the head back after looking around, instead of walking off with it turned', async () => {
+    const { pet, bones, director } = await setupDirector();
+    const send = (phase: string) =>
+      tauri.listeners.get('evt_desktop_motion')?.({
+        payload: { phase, facing: 1, progress: 0, seat_support: null, air_speed: 0, impact: 0 },
+      });
+    const headYaw = () => (bones as unknown as { targets: { head_yaw: number } }).targets.head_yaw;
+
+    send('observe');
+    expect(headYaw()).toBeGreaterThan(20);
+    send('walk');
+    expect(headYaw()).toBe(0);
+
+    director.dispose();
+    pet.dispose();
+  });
+
+  it('looks surprised when picked up, without repeating on quick re-grabs', async () => {
+    const { pet, bones, director } = await setupDirector();
+    const send = (phase: string) =>
+      tauri.listeners.get('evt_desktop_motion')?.({
+        payload: { phase, facing: 1, progress: 0, seat_support: null, air_speed: 0, impact: 0 },
+      });
+    let now = performance.now();
+
+    send('drag');
+    expect(bones.getCurrentEye()).toBe('shock');
+    now += 900;
+    director.step(0.016, now);
+    expect(bones.getCurrentEye()).not.toBe('shock');
+
+    // 松手又马上拎起来：不再每次都吃惊
+    send('fall');
+    send('idle');
+    send('drag');
+    expect(bones.getCurrentEye()).not.toBe('shock');
+
+    director.dispose();
+    pet.dispose();
+  });
+
+  it('looks dizzy for a moment after a hard landing, but not after a gentle one', async () => {
+    const onHardLanding = vi.fn();
+    const { pet, bones, director } = await setupDirector({ onHardLanding });
+    const land = (impact: number) => {
+      tauri.listeners.get('evt_desktop_motion')?.({
+        payload: { phase: 'fall', facing: 1, progress: 0, seat_support: null, air_speed: 80, impact: 0 },
+      });
+      tauri.listeners.get('evt_desktop_motion')?.({
+        payload: { phase: 'stumble', facing: 1, progress: 0, seat_support: 'floor', air_speed: 0, impact },
+      });
+    };
+    let now = performance.now();
+
+    land(40);
+    expect(bones.getCurrentEye()).not.toBe('dizzy');
+    expect(onHardLanding).not.toHaveBeenCalled();
+
+    land(92);
+    expect(bones.getCurrentEye()).toBe('dizzy');
+    expect(onHardLanding).toHaveBeenCalledTimes(1);
+    now += 600;
+    director.step(0.016, now);
+    expect(bones.getCurrentEye()).toBe('dizzy');
+    now += 1000;
+    director.step(0.016, now);
+    expect(bones.getCurrentEye()).not.toBe('dizzy');
 
     director.dispose();
     pet.dispose();

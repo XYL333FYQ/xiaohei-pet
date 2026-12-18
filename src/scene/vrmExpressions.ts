@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { VRMExpressionPresetName, type VRM } from '@pixiv/three-vrm';
 import type { BaseAnimType, EyeStyleType } from '../types/protocol';
+import { createBlinkScheduler, type Rng } from './idleLife';
 
 const MAX_SPEECH_MOUTH_WEIGHT = 0.85;
 
@@ -51,9 +52,10 @@ export interface VrmExpressionDriver {
 }
 
 /** 管理 VRM 眨眼、情绪闭眼与口型动画（仅驱动经过验证的 `blink` 与口型通道）。 */
-export function createVrmExpressionDriver(vrm: VRM): VrmExpressionDriver {
+export function createVrmExpressionDriver(vrm: VRM, rng?: Rng): VrmExpressionDriver {
   const mouthExpressionName = resolveMouthExpressionName(vrm);
-  let blinkTimer = 0;
+  // 不规则眨眼：间隔随机、偶尔连眨两下，避免固定 3.4 秒节拍的机器人感
+  const blinkScheduler = createBlinkScheduler(rng);
   let speechActive = false;
   let speechTime = 0;
   let mouthWeight = 0;
@@ -73,23 +75,14 @@ export function createVrmExpressionDriver(vrm: VRM): VrmExpressionDriver {
           : undefined;
     },
     apply(safeDt: number, currentAnim: BaseAnimType, eye: EyeStyleType): void {
-      if (safeDt > 0) {
-        blinkTimer += safeDt;
-      }
+      const scheduledBlink = blinkScheduler.update(safeDt);
       const manager = vrm.expressionManager;
       if (!manager) {
         return;
       }
 
       const styleBlink = mapEyeStyleToVrmBlink(eye);
-      let autoBlink = 0;
-      if (currentAnim !== 'sleep' && styleBlink < 0.8) {
-        const cyclePos = blinkTimer % 3.4;
-        if (cyclePos >= 3.24) {
-          const t = (cyclePos - 3.24) / 0.16;
-          autoBlink = Math.sin(Math.min(Math.max(t, 0), 1) * Math.PI);
-        }
-      }
+      const autoBlink = currentAnim !== 'sleep' && styleBlink < 0.8 ? scheduledBlink : 0;
       const blinkWeight =
         currentAnim === 'sleep'
           ? 1.0

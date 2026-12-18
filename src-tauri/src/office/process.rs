@@ -90,7 +90,7 @@ pub(super) fn binary(app: &AppHandle) -> Result<PathBuf, String> {
         .flatten()
         .find(|path| path.is_file())
         .ok_or_else(|| {
-            "未检测到 Crush 引擎二进制（开发模式请运行 pnpm.cmd run prepare:crush）。左侧/上方「轻量工具箱」仍可离线直接整理工作区。".into()
+            "办公助手还没装好（开发时请先运行 pnpm.cmd run prepare:crush）。「离线小工具」不用联网，现在就能整理文件夹。".into()
         })
 }
 

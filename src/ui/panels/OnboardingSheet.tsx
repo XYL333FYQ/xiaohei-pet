@@ -1,21 +1,32 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Hand, Menu, MessageSquare, Move } from 'lucide-react';
 import { ModalSheet } from '../components/ApplePrimitives';
-import { GUIDE_STEPS } from './shared';
+import { guideSteps, type GuideStep } from './shared';
+
+const STEP_ICONS: Record<GuideStep['icon'], typeof Hand> = {
+  hand: Hand,
+  move: Move,
+  chat: MessageSquare,
+  menu: Menu,
+};
 /* ------------------ 4. 初次见面引导弹层 ------------------ */
 
 interface OnboardingSheetProps {
   open: boolean;
   onClose: () => void;
   onOpenCloudSettings: () => void;
+  /** 设置里真正生效的快捷键，引导里照着写 */
+  shortcuts?: Record<string, string | null | undefined>;
 }
 
 export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
   open,
   onClose,
   onOpenCloudSettings,
+  shortcuts,
 }) => {
   const [step, setStep] = useState(0);
+  const GUIDE_STEPS = guideSteps(shortcuts);
 
   useEffect(() => {
     if (open) setStep(0);
@@ -23,17 +34,18 @@ export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
 
   const current = GUIDE_STEPS[step];
   const isLast = step === GUIDE_STEPS.length - 1;
+  const StepIcon = STEP_ICONS[current.icon];
 
   return (
-    <ModalSheet open={open} onClose={onClose} panelName="onboarding" title="初次见面">
+    <ModalSheet open={open} onClose={onClose} panelName="onboarding" title="入门引导">
       <div className="xchat-guide flex flex-col gap-3.5 py-1">
         <div className="flex items-center justify-between">
           <span
             data-field="step"
-            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
+            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
             style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
           >
-            <Sparkles className="h-3 w-3" />
+            <StepIcon className="h-3 w-3" aria-hidden="true" />
             <span>{`${step + 1} / ${GUIDE_STEPS.length}`}</span>
           </span>
           <div className="flex gap-1.5">
@@ -53,32 +65,40 @@ export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
         <h3 data-field="guide-title" className="text-[16px] font-semibold tracking-[-0.01em]">
           {current.title}
         </h3>
-        <p data-field="guide-text" className="text-[13.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+        <p data-field="guide-text" className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
           {current.text}
         </p>
 
         <div className="flex items-center justify-end gap-2 pt-2">
-          <button
-            type="button"
-            data-field="skip"
-            onClick={onClose}
-            className="apple-btn-secondary rounded-[10px] px-3.5 py-2 text-[13px] font-medium"
-          >
-            {isLast ? '稍后设置' : '跳过'}
-          </button>
+          {isLast ? (
+            <button
+              type="button"
+              data-field="open-model"
+              onClick={onOpenCloudSettings}
+              className="apple-btn-secondary rounded-[8px] px-3.5 py-2 text-[13px] font-medium"
+            >
+              去填模型 Key
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-field="skip"
+              onClick={onClose}
+              className="apple-btn-secondary rounded-[8px] px-3.5 py-2 text-[13px] font-medium"
+            >
+              跳过
+            </button>
+          )}
           <button
             type="button"
             data-field="next"
             onClick={() => {
-              if (!isLast) {
-                setStep((s) => s + 1);
-              } else {
-                onOpenCloudSettings();
-              }
+              if (!isLast) setStep((s) => s + 1);
+              else onClose();
             }}
-            className="apple-btn-primary rounded-[10px] px-4 py-2 text-[13px] font-medium"
+            className="apple-btn-primary rounded-[8px] px-4 py-2 text-[13px] font-medium"
           >
-            {isLast ? '打开模型设置' : '下一步'}
+            {isLast ? '开始使用' : '下一步'}
           </button>
         </div>
       </div>

@@ -14,6 +14,11 @@ interface ActiveSpeechSession {
 
 let activeSession: ActiveSpeechSession | null = null;
 
+/** 朗读是否还在进行（念完、出错或被取消后为 false）。 */
+export function isTtsSpeaking(): boolean {
+  return activeSession !== null;
+}
+
 function readStorageFlag(key: string): boolean {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
@@ -53,6 +58,10 @@ export function isTtsSupported(): boolean {
 
 export function sanitizeSpeechText(raw: string): string {
   const collapsed = raw
+    // 链接只念文字，网址和表情符号不念（语音引擎会逐个字母或读出表情名字）
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, ' ')
     .replace(/[`*_~>#]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
