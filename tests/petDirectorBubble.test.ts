@@ -46,6 +46,9 @@ describe('PetDirector adaptive clickable bubble', () => {
     );
     expect(plainBubbleText('2*3=6，snake_case 保持原样')).toBe('2*3=6，snake_case 保持原样');
     expect(plainBubbleText('这是*重点*，2*3*4 和 a * b 不动')).toBe('这是重点，2*3*4 和 a * b 不动');
+    // 颜文字里的星号保留，同一句里的 Markdown 照样去掉
+    expect(plainBubbleText('好耶 (*^▽^*) 今天**很开心**')).toBe('好耶 (*^▽^*) 今天很开心');
+    expect(plainBubbleText('✧*。٩(ˊᗜˋ*)و✧*。 *加油*')).toBe('✧*。٩(ˊᗜˋ*)و✧*。 加油');
   });
 
   it('adapts height without a 112px cap, truncates long text gracefully, reports hitbox, and opens chat on click', async () => {

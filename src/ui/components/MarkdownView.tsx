@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Check, Copy } from 'lucide-react';
 import { marked, type Token, type Tokens } from 'marked';
+import { protectKaomojiAsterisks } from '../../scene/plainText';
 import { isTauriRuntime } from '../../bridge/tauriBridge';
 
 interface MarkdownViewProps {
@@ -306,7 +307,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = React.memo(({ content, 
   const rendered = useMemo(() => {
     if (!content) return null;
     try {
-      const tokens = marked.lexer(content, { gfm: true, breaks: true });
+      const tokens = marked.lexer(protectKaomojiAsterisks(content), { gfm: true, breaks: true });
       return renderBlockTokens(tokens, 'md');
     } catch {
       return undefined;
