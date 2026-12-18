@@ -68,6 +68,8 @@ export function createChairAndMask(
   ledgeMask.visible = false;
   root.add(ledgeMask);
 
+  let lastSeatBlend = 0;
+
   return {
     get seatSurface() {
       return seatSurface;
@@ -81,11 +83,15 @@ export function createChairAndMask(
       ledgeMask.rotation.y = -root.rotation.y;
 
       if (chair) {
-        // 椅子不再一闪就冒出来：淡入同时从略小、略低处轻轻“落”到位，
-        // 小黑往下坐的那一刻椅子刚好到齐。
+        // 坐下：小黑开始弯腿时椅子才从略小、略低处淡入长出来，屁股碰到椅面前刚好到齐；
+        // 起身：一离开椅面椅子就很快收掉，不再留下半透明的椅腿残影。
+        const standingUp = seatBlend < lastSeatBlend - 1e-4;
+        lastSeatBlend = seatBlend;
         const appear =
           motion.seatSupport === 'floor' && leaving
-            ? easeMotion(seatBlend * 1.9)
+            ? standingUp
+              ? easeMotion((seatBlend - 0.45) / 0.3)
+              : easeMotion((seatBlend - 0.1) / 0.4)
             : 0;
         const opacity = appear;
         chair.visible = opacity > 0.001;

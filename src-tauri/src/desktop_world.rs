@@ -244,6 +244,9 @@ struct Route {
     duration: f64,
 }
 
+/// 起跳前下蹲蓄力的时长（秒）
+pub const JUMP_WINDUP_SEC: f64 = 0.16;
+
 pub struct World {
     pub x: f64,
     pub y: f64,
@@ -270,6 +273,8 @@ pub struct World {
     fling: (f64, f64),
     /// 设置里的角色大小（1.0 = 100%），决定甩高时屏幕顶要留多少空
     pet_scale: f64,
+    /// 起跳前先下蹲蓄力的剩余秒数；这段时间原地不动，前端播下蹲
+    jump_windup: f64,
 }
 
 impl World {
@@ -310,6 +315,7 @@ impl World {
             patrol_config,
             fling: (0.0, 0.0),
             pet_scale: 1.0,
+            jump_windup: 0.0,
         }
     }
 
@@ -345,7 +351,9 @@ impl World {
             } else {
                 None
             },
-            air_speed: if matches!(self.phase, Phase::Fall | Phase::Jump) {
+            air_speed: if self.phase == Phase::Jump && self.jump_windup > 0.0 {
+                0
+            } else if matches!(self.phase, Phase::Fall | Phase::Jump) {
                 (self.vy / (23.0 * self.visual_scale))
                     .round()
                     .clamp(-100.0, 100.0) as i8
@@ -356,7 +364,7 @@ impl World {
                 let vx = match self.phase {
                     Phase::Drag => self.fling.0,
                     Phase::Fall if self.route.is_none() => self.vx,
-                    Phase::Jump => self.vx,
+                    Phase::Jump if self.jump_windup <= 0.0 => self.vx,
                     _ => 0.0,
                 };
                 (vx / (9.0 * self.visual_scale.max(0.1)))
@@ -483,6 +491,7 @@ impl World {
                     ((-vy0 + (vy0 * vy0 - 2.0 * g * rise).max(0.0).sqrt()) / g).max(0.16);
                 self.vx = (dx / flight_time).clamp(-680.0 * scale, 680.0 * scale);
                 self.fall_start_y = self.y;
+                self.jump_windup = JUMP_WINDUP_SEC;
                 Phase::Jump
             }
             Action::Climb => {
@@ -721,6 +730,10 @@ impl World {
                         self.x = aim_x;
                         self.y = f64::from(target.y);
                     }
+                    Action::Jump if self.jump_windup > 0.0 => {
+                        // 还在下蹲蓄力，不往前走，也不算进飞行时间
+                        route.elapsed -= dt;
+                    }
                     Action::Jump => {
                         let step_x = self.vx * dt;
                         if (aim_x - self.x).abs() <= step_x.abs() && self.vy > 0.0 {
@@ -749,7 +762,12 @@ impl World {
         if self.phase == Phase::Fall && self.route.is_none() && self.vx != 0.0 {
             self.fly_sideways(surfaces, dt, scale);
         }
-        if matches!(self.phase, Phase::Jump | Phase::Fall) {
+        let winding_up = self.phase == Phase::Jump && self.jump_windup > 0.0;
+        if winding_up {
+            // 下蹲蓄力：原地不动，等腿弯下去再弹起来
+            self.jump_windup = (self.jump_windup - dt).max(0.0);
+        }
+        if matches!(self.phase, Phase::Jump | Phase::Fall) && !winding_up {
             self.fall_start_y = self.fall_start_y.min(self.y);
             self.vy += 1900.0 * scale * dt;
             let next_y = self.y + self.vy * dt;
@@ -1046,6 +1064,27 @@ mod tests {
     }
 
     #[test]
+    fn jump_crouches_in_place_before_taking_off() {
+        let scene = [floor(), ledge(280, 480)];
+        let mut world = World::new(285.0, &scene[0]);
+        world.action(Action::Climb, &scene[1], None, 1.0).unwrap();
+        advance(&mut world, &scene, 140);
+        let (x0, y0) = (world.x, world.y);
+        world
+            .action(Action::Jump, &scene[0], Some(200.0), 1.0)
+            .unwrap();
+        // 前 0.1 秒还在原地下蹲：不动、不报腾空速度、不报横向漂移
+        advance(&mut world, &scene, 6);
+        assert_eq!(world.phase, Phase::Jump);
+        assert_eq!((world.x, world.y), (x0, y0));
+        assert_eq!(world.event().air_speed, 0);
+        assert_eq!(world.event().drift, 0);
+        // 蓄力结束后才离地
+        advance(&mut world, &scene, 8);
+        assert!(world.y < y0, "should be rising after the crouch");
+    }
+
+    #[test]
     fn jumps_clear_of_the_ledge_and_recovers_on_the_floor() {
         let scene = [floor(), ledge(280, 480)];
         let mut world = World::new(285.0, &scene[0]);
@@ -1054,7 +1093,7 @@ mod tests {
         world
             .action(Action::Jump, &scene[0], Some(200.0), 1.0)
             .unwrap();
-        advance(&mut world, &scene, 5);
+        advance(&mut world, &scene, 15);
         assert_eq!(world.phase, Phase::Jump);
         assert!(
             world.event().drift < 0,

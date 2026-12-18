@@ -799,7 +799,7 @@ export class PetDirector {
       this.phase === 'walk'
         ? this.facing * 1.4
         : this.phase === 'climb'
-          ? this.facing * 0.45
+          ? this.facing * 1.25
           : 0;
     const tip = dragTilt(this.phase, this.drift);
     this.yaw = MathUtils.damp(this.yaw, targetYaw, 10, dt);

@@ -48,6 +48,14 @@ const WALK_CYCLE_PX = 80;
 const MAX_EYE_YAW_RAD = THREE.MathUtils.degToRad(14);
 const MAX_EYE_PITCH_RAD = THREE.MathUtils.degToRad(10);
 
+/** 进入睡觉后多久坐下来打盹（之前是一直站着揉眼睛） */
+export const SLEEP_SIT_AFTER_SEC = 2.6;
+export const SIT_DOWN_SEC = 0.8;
+const TAIL_SIDE_CURL = 0.8;
+const LIFT_DEADBAND = 0.012;
+const TAIL_TIP_LIFT = -0.22;
+export const STAND_UP_SEC = 0.75;
+
 const PHYSICS_LOCKED_ANIMS = new Set<BaseAnimType>([
   'sit',
   'drag',
@@ -656,10 +664,13 @@ function createVrmRigAdapter(
 
   const updateBasePose = (alpha: number, dt = 0, immediateVrmaInit = false): void => {
     const supported = motion.seatSupport === 'window' || (motion.seatSupport === 'floor' && seatSurface > 0);
-    const sitting = currentAnim === 'sit' && supported;
-    const leaving = currentAnim === 'sit' || currentAnim === 'idle';
+    // 睡觉：先站着揉眼睛打哈欠，过一会儿坐下来（地上坐椅子、窗沿上坐窗沿）低头打盹
+    const dozing = currentAnim === 'sleep' && animElapsed >= SLEEP_SIT_AFTER_SEC;
+    const sitting = (currentAnim === 'sit' || dozing) && supported;
+    const leaving = currentAnim === 'sit' || currentAnim === 'idle' || currentAnim === 'sleep';
+    // 坐下、起身各约 0.8 秒，看得清弯腿、落座、撑起来的过程
     seated = supported && leaving
-      ? THREE.MathUtils.clamp(seated + (sitting ? dt / 0.55 : -dt / 0.58), 0, 1)
+      ? THREE.MathUtils.clamp(seated + (sitting ? dt / SIT_DOWN_SEC : -dt / STAND_UP_SEC), 0, 1)
       : 0;
     const seatBlend = easeMotion(seated);
     chairAndMask.update(seatBlend, motion, leaving);
@@ -739,6 +750,12 @@ function createVrmRigAdapter(
         prevWalkPosition = walkPosition;
       }
       mixer.update(Math.max(0, mixerDt));
+      const lift = activeClipId ? getVrmaClip(activeClipId)?.liftScale : undefined;
+      if (lift && bones.hips && hipsRestPos) {
+        // 只放大真正离地的那段（高出站姿一点以上），站着时的细小起伏不动，落地后能回到原位
+        const above = bones.hips.position.y - hipsRestPos.y - LIFT_DEADBAND;
+        if (above > 0) bones.hips.position.y += above * (lift - 1);
+      }
       for (const bone of trackedHumanoidBones) {
         vrmaQuats.get(bone)?.copy(bone.quaternion);
       }
@@ -811,6 +828,7 @@ function createVrmRigAdapter(
     {
       const def = activeClipId ? getVrmaClip(activeClipId) : undefined;
       keepHandsOffFace(dt, vrmaWeight, !!def?.handsNearFace, { left: leftOverride, right: rightOverride });
+      keepHandsOutOfSkirt(dt, { left: leftOverride, right: rightOverride });
     }
 
     // 同步矩阵确保下方脚踝与骨盆世界坐标即刻反映本帧骨骼变化
@@ -915,6 +933,71 @@ function createVrmRigAdapter(
     upper.quaternion.copy(parentQ.invert().multiply(worldQ));
     upper.updateMatrixWorld(true);
   };
+  // —— 手不插进金色裙摆 ——
+  // 裙摆是一块硬的、向外张开的板子（腰下约 0.33~0.47 身高、半宽约 0.18 身高）。
+  // 垂手站着、走路摆臂时指尖会正好插进去，这里在指尖落进裙摆范围时把上臂往外微微打开，刚好让手落在裙摆外沿。
+  const skirtGuard = { left: 0, right: 0 };
+  const SKIRT_BOTTOM = 0.31 * targetHeight;
+  const SKIRT_TOP = 0.48 * targetHeight;
+  const SKIRT_EDGE = 0.195 * targetHeight;
+  const SKIRT_DEPTH = 0.24 * targetHeight;
+  const skirtOutAngle = (side: 'left' | 'right'): number => {
+    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+    const tipNode = fingerTips[side];
+    if (!upper || !tipNode || !bones.hips) return 0;
+    const { tip, head: hips, pivot, arm } = faceTmp;
+    root.worldToLocal(tipNode.getWorldPosition(tip));
+    root.worldToLocal(bones.hips.getWorldPosition(hips));
+    root.worldToLocal(upper.getWorldPosition(pivot));
+    const x = Math.abs(tip.x - hips.x);
+    if (tip.y < SKIRT_BOTTOM || tip.y > SKIRT_TOP || x >= SKIRT_EDGE || Math.abs(tip.z - hips.z) > SKIRT_DEPTH) return 0;
+    arm.subVectors(tip, pivot);
+    const reach = Math.max(arm.length(), 1e-4);
+    return Math.min(0.4, Math.asin(Math.min(1, (SKIRT_EDGE - x) / reach)) * 1.1);
+  };
+  const rotateUpperArmOut = (side: 'left' | 'right', angle: number): void => {
+    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+    const tipNode = fingerTips[side];
+    if (!upper || !tipNode || !upper.parent || angle <= 1e-4) return;
+    const { tip, pivot, arm, axis, q, parentQ, worldQ } = faceTmp;
+    upper.getWorldPosition(pivot);
+    tipNode.getWorldPosition(tip);
+    arm.subVectors(tip, pivot);
+    // 往身体外侧（左手往 +x、右手往 -x）带指尖
+    root.getWorldQuaternion(q);
+    axis.set(side === 'left' ? 1 : -1, 0, 0).applyQuaternion(q);
+    // 左右在模型空间里由 hips 位置判断，避免模型朝向不同导致方向反了
+    if (bones.hips) {
+      const { head: hips } = faceTmp;
+      bones.hips.getWorldPosition(hips);
+      const out = pivot.clone().sub(hips);
+      out.y = 0;
+      if (out.lengthSq() > 1e-10) axis.copy(out.normalize());
+    }
+    axis.crossVectors(arm, axis);
+    if (axis.lengthSq() < 1e-10) return;
+    axis.normalize();
+    q.setFromAxisAngle(axis, angle);
+    upper.getWorldQuaternion(worldQ);
+    worldQ.premultiply(q);
+    upper.parent.getWorldQuaternion(parentQ);
+    upper.quaternion.copy(parentQ.invert().multiply(worldQ));
+    upper.updateMatrixWorld(true);
+  };
+  const keepHandsOutOfSkirt = (dt: number, skip: { left: boolean; right: boolean }): void => {
+    const alpha = dt > 0 ? 1 - Math.exp(-12 * dt) : 1;
+    root.updateMatrixWorld(true);
+    for (const side of ['left', 'right'] as const) {
+      // 先按上一帧的角度打开，再看还差多少，补上；这样不会每帧来回抖
+      rotateUpperArmOut(side, skirtGuard[side]);
+      const more = skip[side] ? 0 : skirtOutAngle(side);
+      const target = skip[side] ? 0 : skirtGuard[side] + more;
+      const relax = more <= 1e-4 ? skirtGuard[side] * (1 - alpha * 0.08) : target;
+      const next = skirtGuard[side] + (relax - skirtGuard[side]) * alpha;
+      if (next > skirtGuard[side]) rotateUpperArmOut(side, next - skirtGuard[side]);
+      skirtGuard[side] = Math.max(0, next);
+    }
+  };
   const keepHandsOffFace = (dt: number, weight: number, allow: boolean, skip: { left: boolean; right: boolean }): void => {
     // 程序化动作（拖拽、爬窗等）或允许手靠近脸的动作里，且没有残留的下压角度时，整段跳过，省一次整棵骨骼树的矩阵更新
     if ((allow || weight <= 0.001) && faceGuard.left < 1e-3 && faceGuard.right < 1e-3) return;
@@ -976,8 +1059,10 @@ function createVrmRigAdapter(
     const tailAmp = currentPose.tail_speed <= 0.01 ? 0.085 + 0.035 * Math.sin(animTime * 0.37) : 0.18;
     for (let i = 0; i < bones.tail.length; i++) {
       const phase = tailPhase - i * 0.55;
-      const yaw = Math.sin(phase) * tailAmp * (1 + i * 0.15);
-      const pitch = Math.cos(phase * 0.5) * tailAmp * 0.3;
+      // 尾巴根部往身体一侧弯、尾巴梢往上翘一点，正面看时尾巴尖能从腿边露出来
+      // （以前直直拖在正后方，只有侧身才看得到）
+      const yaw = Math.sin(phase) * tailAmp * (1 + i * 0.15) + (i === 0 ? TAIL_SIDE_CURL : TAIL_SIDE_CURL * 0.25);
+      const pitch = Math.cos(phase * 0.5) * tailAmp * 0.3 + (i === 0 ? 0 : TAIL_TIP_LIFT);
       applyExtraWithOffset(bones.tail[i], pitch, yaw, 0);
     }
   };
