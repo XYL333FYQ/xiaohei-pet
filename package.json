@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "prepare:crush": "node scripts/prepare-crush.mjs",
     "build:desktop": "node scripts/prepare-crush.mjs && tauri build --config src-tauri/tauri.office.conf.json",
-    "optimize:models": "node scripts/optimize-models.mjs"
+    "optimize:models": "node scripts/optimize-models.mjs",
+    "build:preview": "vite build -c vite.preview.config.ts"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.4.0",
