@@ -844,11 +844,8 @@ function createVrmRigAdapter(
     {
       const def = activeClipId ? getVrmaClip(activeClipId) : undefined;
       keepHandsOffFace(dt, vrmaWeight, !!def?.handsNearFace, { left: leftOverride, right: rightOverride });
-      keepHandsOutOfSkirt(
-        dt,
-        { left: leftOverride, right: rightOverride },
-        vrmaWeight > 0.5 && !!def && def.category !== 'base'
-      );
+      // 坐着时裙摆摊在腿上，手本来就放在腿上，不用往外推
+      keepHandsOutOfSkirt(dt, { left: leftOverride || seated > 0.5, right: rightOverride || seated > 0.5 });
     }
 
     // 同步矩阵确保下方脚踝与骨盆世界坐标即刻反映本帧骨骼变化
@@ -962,6 +959,8 @@ function createVrmRigAdapter(
   // 裙摆是一块硬的、向外张开的板子（腰下约 0.33~0.47 身高、半宽约 0.18 身高）。
   // 垂手站着、走路摆臂时指尖会正好插进去，这里在指尖落进裙摆范围时把上臂往外微微打开，刚好让手落在裙摆外沿。
   const skirtGuard = { left: 0, right: 0 };
+  /** 第一次量到的胯高（待机站姿），之后裙摆范围按胯相对它的升降一起移动 */
+  let skirtHipsRef: number | null = null;
   const SKIRT_BOTTOM = 0.31 * targetHeight;
   const SKIRT_TOP = 0.48 * targetHeight;
   const SKIRT_EDGE = 0.195 * targetHeight;
@@ -974,8 +973,11 @@ function createVrmRigAdapter(
     root.worldToLocal(tipNode.getWorldPosition(tip));
     root.worldToLocal(bones.hips.getWorldPosition(hips));
     root.worldToLocal(upper.getWorldPosition(pivot));
+    // 裙摆跟着胯走：跳起来、坐下时胯的高度变了，裙摆的范围也跟着上下移
+    if (skirtHipsRef === null) skirtHipsRef = hips.y;
+    const lift = hips.y - skirtHipsRef;
     const x = Math.abs(tip.x - hips.x);
-    if (tip.y < SKIRT_BOTTOM || tip.y > SKIRT_TOP || x >= SKIRT_EDGE || Math.abs(tip.z - hips.z) > SKIRT_DEPTH) return 0;
+    if (tip.y < SKIRT_BOTTOM + lift || tip.y > SKIRT_TOP + lift || x >= SKIRT_EDGE || Math.abs(tip.z - hips.z) > SKIRT_DEPTH) return 0;
     arm.subVectors(tip, pivot);
     const reach = Math.max(arm.length(), 1e-4);
     return Math.min(0.4, Math.asin(Math.min(1, (SKIRT_EDGE - x) / reach)) * 1.1);
@@ -1009,27 +1011,13 @@ function createVrmRigAdapter(
     upper.quaternion.copy(parentQ.invert().multiply(worldQ));
     upper.updateMatrixWorld(true);
   };
-  const keepHandsOutOfSkirt = (
-    dt: number,
-    skip: { left: boolean; right: boolean },
-    inClip: boolean
-  ): void => {
+  const keepHandsOutOfSkirt = (dt: number, skip: { left: boolean; right: boolean }): void => {
     const alpha = dt > 0 ? 1 - Math.exp(-12 * dt) : 1;
     root.updateMatrixWorld(true);
     for (const side of ['left', 'right'] as const) {
-      if (inClip) {
-        // 打招呼、跳舞这类动捕片段里手的路线难预料：先按上一帧的角度打开，再看还差多少补上，角度慢慢才收，不会来回抖
-        rotateUpperArmOut(side, skirtGuard[side]);
-        const more = skip[side] ? 0 : skirtOutAngle(side);
-        const target = skip[side] ? 0 : skirtGuard[side] + more;
-        const relax = more <= 1e-4 ? skirtGuard[side] * (1 - alpha * 0.08) : target;
-        const next = skirtGuard[side] + (relax - skirtGuard[side]) * alpha;
-        if (next > skirtGuard[side]) rotateUpperArmOut(side, next - skirtGuard[side]);
-        skirtGuard[side] = Math.max(0, next);
-        continue;
-      }
-      // 回到待机、走路这类常驻动作后，按这一帧原本的手位算要打开多少，跟着收回来。
-      // 以前片段里攒下的角度要 4 秒才慢慢落，片段结束时手会先往外甩一下再一点点挪回。
+      // 每一帧按这一帧原本的手位算要打开多少：要开得多就马上开，要收就慢慢收。
+      // 以前动捕片段里是“只攒不收”：开心小跳时手反复碰到裙摆，角度一路攒到 56°，
+      // 一只手就一直平举着；片段结束时也会先往外甩一下再一点点挪回。
       const need = skip[side] ? 0 : skirtOutAngle(side);
       const rate = need > skirtGuard[side] ? alpha : alpha * 0.35;
       skirtGuard[side] += (need - skirtGuard[side]) * rate;

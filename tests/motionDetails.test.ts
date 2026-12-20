@@ -50,8 +50,24 @@ describe('小毛病里的动作细节（体验找茬 小17–小19）', () => {
     expect(rigSource).toContain('SEAT_SETTLE_NOD * seatSettle');
   });
 
-  it('小17 片段结束收手：回到待机/走路后护裙摆的角度按当帧算，不再攒着慢慢落', () => {
-    expect(rigSource).toMatch(/vrmaWeight > 0\.5 && !!def && def\.category !== 'base'/);
-    expect(rigSource).toContain('const need = skip[side] ? 0 : skirtOutAngle(side);');
+  it('小17 甩手：所有动作里护裙摆的角度都按当帧算，要收就收，不再“只攒不收”', () => {
+    const body = rigSource.slice(rigSource.indexOf('const keepHandsOutOfSkirt'), rigSource.indexOf('const keepHandsOffFace'));
+    // 片段内外走同一套：没有单独的 inClip 分支
+    expect(body).not.toContain('inClip');
+    expect(body).toContain('const need = skip[side] ? 0 : skirtOutAngle(side);');
+    expect(body).toContain('const rate = need > skirtGuard[side] ? alpha : alpha * 0.35;');
+    // 平滑没跟上时当帧补齐，手不会插进裙摆
+    expect(body).toContain('if (rest > 0.01) rotateUpperArmOut(side, rest);');
+  });
+
+  it('开心小跳：裙摆范围跟着胯一起升降，跳起来时不会把手越推越开', () => {
+    const fn = rigSource.slice(rigSource.indexOf('const skirtOutAngle'), rigSource.indexOf('const rotateUpperArmOut'));
+    expect(fn).toContain('const lift = hips.y - skirtHipsRef;');
+    expect(fn).toContain('SKIRT_BOTTOM + lift');
+    expect(fn).toContain('SKIRT_TOP + lift');
+  });
+
+  it('坐着时手放在腿上，不再被护裙摆往外撑开', () => {
+    expect(rigSource).toContain('keepHandsOutOfSkirt(dt, { left: leftOverride || seated > 0.5, right: rightOverride || seated > 0.5 });');
   });
 });
