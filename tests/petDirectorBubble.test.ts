@@ -380,8 +380,8 @@ describe('bubble theme', () => {
 
 describe('welcomeMessage', () => {
   it('names the chat shortcut that is really registered, or only double-click when none is', () => {
-    expect(welcomeMessage({ chat: 'Alt+C' })).toBe('你好呀，我是小黑！双击我或按 Alt+C 就能聊天，右键还有更多功能。');
-    expect(welcomeMessage({ chat: null })).toBe('你好呀，我是小黑！双击我就能聊天，右键还有更多功能。');
+    expect(welcomeMessage({ chat: 'Alt+C' })).toBe('你好呀，我是小黑！双击我或按 Alt+C 就能聊天。想看怎么玩，右键我，选「更多 → 入门引导」。');
+    expect(welcomeMessage({ chat: null })).toBe('你好呀，我是小黑！双击我就能聊天。想看怎么玩，右键我，选「更多 → 入门引导」。');
     expect(welcomeMessage({})).not.toContain('Alt+C');
   });
 });

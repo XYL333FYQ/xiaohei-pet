@@ -240,15 +240,9 @@ pub fn cmd_welcome_shown(window: WebviewWindow, app: AppHandle) -> Result<(), St
     if window.label() != "main" {
         return Err("当前窗口无权记录欢迎状态".into());
     }
-    mark_welcome_shown_at(&welcome_marker(&app))?;
-    // 第一次见面：欢迎语说完，接着把入门引导打开（可以跳过，以后右键 → 更多 → 入门引导 还能再看）
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(error) = open_onboarding(&app) {
-            eprintln!("[welcome] {error}");
-        }
-    });
-    Ok(())
+    // v2 规格：首次启动不自动弹大窗，只用小黑头顶的轻气泡打招呼；
+    // 气泡里告诉用户「右键 → 更多 → 入门引导」可以看玩法。
+    mark_welcome_shown_at(&welcome_marker(&app))
 }
 
 #[cfg(test)]

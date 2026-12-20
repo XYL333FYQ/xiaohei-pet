@@ -1520,7 +1520,8 @@ export async function bootstrapPetWindow(): Promise<void> {
   if (inTauri && !disposed) {
     const pending = await invoke<boolean>('cmd_welcome_pending').catch(() => false);
     if (pending && !disposed) {
-      director?.speakLocalNotice(welcomeMessage(liveShortcuts), 6.5, true, true, () => {
+      // 字多了，多留一会儿（找茬报告：6.5 秒没读完就没了）
+      director?.speakLocalNotice(welcomeMessage(liveShortcuts), 12, true, true, () => {
         void invoke('cmd_welcome_shown').catch((error) => console.debug('Welcome marker', error));
       });
     }

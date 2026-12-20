@@ -112,10 +112,12 @@ describe('托盘和右键菜单用同一张功能名表（体验找茬 大13、�
 });
 
 describe('入门引导（体验找茬 大11、大12、中18）', () => {
-  it('第一次见面：欢迎语说完自动打开引导，右键 → 更多 → 入门引导 能再看', () => {
+  it('第一次见面按 v2 规格不自动弹引导窗，只用气泡说「右键 → 更多 → 入门引导」', () => {
     const uiRs = readProjectText('src-tauri/src/ui_windows.rs');
     const shown = uiRs.slice(uiRs.indexOf('pub fn cmd_welcome_shown'), uiRs.indexOf('#[cfg(test)]'));
-    expect(shown).toContain('open_onboarding');
+    expect(shown).not.toContain('open_onboarding');
+    const boot = readProjectText('src/petBootstrap.ts');
+    expect(boot).toMatch(/speakLocalNotice\(welcomeMessage\(liveShortcuts\), 12,/);
     expect(trayRs).toContain('MENU_GUIDE');
     expect(MENU_LABELS.guide).toBe('入门引导');
   });
