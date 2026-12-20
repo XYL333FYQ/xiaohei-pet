@@ -164,7 +164,9 @@ describe('React OfficeWindow', () => {
     const events = new Map<string, (e: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
 
     const withReview = makeView({

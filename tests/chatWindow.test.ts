@@ -183,7 +183,10 @@ describe('React ChatWindow', () => {
     const events = new Map<string, (e: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      // 只删自己：旧的监听晚一步取消时，不能把新挂上的同名监听也删掉（真实 Tauri 也是各管各的）
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
     tauri.invoke.mockImplementation(async (cmd: string, args?: { conversationId?: number }) => {
       if (cmd === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
@@ -281,7 +284,10 @@ describe('React ChatWindow', () => {
     const events = new Map<string, (e: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      // 只删自己：旧的监听晚一步取消时，不能把新挂上的同名监听也删掉（真实 Tauri 也是各管各的）
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
     tauri.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
@@ -371,7 +377,10 @@ describe('React ChatWindow', () => {
     const events = new Map<string, (event: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      // 只删自己：旧的监听晚一步取消时，不能把新挂上的同名监听也删掉（真实 Tauri 也是各管各的）
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
     const active = {
       scope: 'window',
@@ -603,7 +612,10 @@ describe('React ChatWindow', () => {
     const events = new Map<string, (e: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      // 只删自己：旧的监听晚一步取消时，不能把新挂上的同名监听也删掉（真实 Tauri 也是各管各的）
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
 
     const initialClips = [
