@@ -98,7 +98,7 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
                 style={
                   minutes === String(m)
                     ? { background: 'var(--accent)', color: '#fff' }
-                    : { background: 'var(--bg-canvas)', color: 'var(--text-primary)' }
+                    : { background: 'var(--fill-control)', color: 'var(--text-primary)' }
                 }
               >
                 {formatReminderMinutes(m)}
@@ -157,8 +157,7 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
             <div
               key={item.id}
               data-reminder={item.id}
-              className="flex items-center gap-2 rounded-[12px] border px-3 py-2 text-[13px]"
-              style={{ borderColor: 'var(--border-subtle)' }}
+              className="apple-card flex items-center gap-2 px-3 py-2 text-[13px]"
             >
               <span className="min-w-0 flex-1 truncate">{item.label}</span>
               <span className="shrink-0 text-[12px]" style={{ color: 'var(--text-secondary)' }}>

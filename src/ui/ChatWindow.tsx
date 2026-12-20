@@ -259,7 +259,7 @@ const ThinkingCard: React.FC<{ text: string; streaming?: boolean }> = ({ text, s
   return (
     <div
       className="xchat-thinking mb-2 overflow-hidden rounded-[12px] border transition-colors"
-      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-subtle)' }}
     >
       <button
         type="button"
@@ -976,7 +976,7 @@ const ChatWindowApp: React.FC<{
             onClick={() => showPanel('history')}
             aria-label="打开对话历史"
             title="对话历史"
-            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[12px] px-2.5 text-[13px] font-medium"
+            className="apple-btn-plain inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium"
           >
             <History className="h-3.5 w-3.5" />
             <span>历史</span>
@@ -1035,7 +1035,7 @@ const ChatWindowApp: React.FC<{
             onClick={() => showPanel('reminder')}
             aria-label="定个提醒"
             title="定个提醒"
-            className="apple-btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-[12px]"
+            className="apple-btn-plain inline-flex h-8 w-8 items-center justify-center rounded-[8px]"
           >
             <BellRing className="h-3.5 w-3.5" />
           </button>
@@ -1046,7 +1046,7 @@ const ChatWindowApp: React.FC<{
             onClick={() => showPanel('settings', 'general')}
             aria-label="打开设置"
             title="设置"
-            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[12px] px-2.5 text-[13px] font-medium"
+            className="apple-btn-plain inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium"
           >
             <Settings className="h-3.5 w-3.5" />
             <span>设置</span>
@@ -1055,7 +1055,7 @@ const ChatWindowApp: React.FC<{
       </header>
 
       {/* -------- 主体区域：消息流 + 悬浮输入 -------- */}
-      <main className="xchat-main flex min-h-0 min-w-0 flex-1 flex-col">
+      <main className="xchat-main flex min-h-0 min-w-0 flex-1 flex-col" style={{ background: 'var(--chat-bg)' }}>
         <div
           ref={feedRef}
           data-ui="messages"
@@ -1127,10 +1127,9 @@ const ChatWindowApp: React.FC<{
                 <div
                   className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
+                    // iMessage 风格：你的消息是蓝色，小黑的是浅灰，都不加边框和阴影
                     background: isUser ? 'var(--user-bubble)' : 'var(--assistant-bubble)',
                     color: isUser ? 'var(--user-bubble-text)' : 'var(--text-primary)',
-                    border: isUser ? 'none' : '1px solid var(--border-subtle)',
-                    boxShadow: 'var(--shadow-sm)',
                   }}
                 >
                   {!isUser && msg.reasoning && <ThinkingCard text={msg.reasoning} />}
@@ -1188,7 +1187,6 @@ const ChatWindowApp: React.FC<{
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
-                    boxShadow: 'var(--shadow-sm)',
                   }}
                 >
                   <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
@@ -1202,11 +1200,9 @@ const ChatWindowApp: React.FC<{
                   小黑
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[16px] border px-3.5 py-2.5"
+                  className="max-w-[88%] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: 'var(--assistant-bubble)',
-                    borderColor: 'var(--border-subtle)',
-                    boxShadow: 'var(--shadow-sm)',
                   }}
                 >
                   {activeTurn.reasoningText && (
@@ -1235,7 +1231,6 @@ const ChatWindowApp: React.FC<{
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
-                    boxShadow: 'var(--shadow-sm)',
                   }}
                 >
                   <p className="whitespace-pre-wrap text-[14px] leading-relaxed">{stoppedTurn.userText}</p>
@@ -1246,11 +1241,9 @@ const ChatWindowApp: React.FC<{
                   小黑 · 未完成，不会保存到历史
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[16px] border px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] rounded-[16px] px-3.5 py-2.5 opacity-85"
                   style={{
                     background: 'var(--assistant-bubble)',
-                    borderColor: 'var(--border-subtle)',
-                    boxShadow: 'var(--shadow-sm)',
                   }}
                 >
                   {stoppedTurn.reasoningText && <ThinkingCard text={stoppedTurn.reasoningText} />}
@@ -1271,7 +1264,6 @@ const ChatWindowApp: React.FC<{
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
-                    boxShadow: 'var(--shadow-sm)',
                   }}
                 >
                   <p className="whitespace-pre-wrap text-[14px] leading-relaxed">

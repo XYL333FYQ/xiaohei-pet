@@ -119,8 +119,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
     >
       <div className="flex flex-col gap-3.5">
         <div
-          className="flex items-center gap-2.5 rounded-[12px] border px-3.5 py-2.5"
-          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+          className="apple-card flex items-center gap-2.5 px-3.5 py-2.5"
         >
           <StatusDot tone={tone} pulse={watchState === 'active'} />
           <p data-field="watch-state" className="min-w-0 flex-1 text-[13px] font-medium">
@@ -206,7 +205,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
           <p
             data-field="watch-privacy"
             className="rounded-[12px] px-3 py-2 text-[12px] leading-relaxed"
-            style={{ background: 'var(--bg-canvas)', color: 'var(--text-secondary)' }}
+            style={{ background: 'var(--bg-card)', color: 'var(--text-secondary)' }}
           >
             {WATCH_PRIVACY_NOTE}
           </p>

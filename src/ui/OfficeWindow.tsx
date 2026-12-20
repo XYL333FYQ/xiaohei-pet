@@ -457,8 +457,7 @@ const QuestionCard: React.FC<{
         return (
           <fieldset
             key={item.id}
-            className="flex flex-col gap-2 rounded-[12px] border p-3"
-            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+            className="apple-card flex flex-col gap-2 p-3"
           >
             <legend className="px-1 text-[13px] font-medium">{item.question}</legend>
             {item.description && (

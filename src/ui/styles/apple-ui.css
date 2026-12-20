@@ -1,71 +1,203 @@
 @import "tailwindcss";
 
 :root {
+  /* 颜色取自 macOS / iOS 的系统色：窗口底色、分组底色、卡片、填充、分隔线 */
   --bg-canvas: #f5f5f7;
+  --bg-grouped: #f2f2f7;
   --bg-surface: #ffffff;
-  --bg-elevated: rgba(255, 255, 255, 0.8);
-  --bg-subtle: rgba(142, 142, 147, 0.1);
-  --bg-hover: rgba(120, 120, 128, 0.14);
-  --border-subtle: rgba(60, 60, 67, 0.11);
-  --border-strong: rgba(60, 60, 67, 0.22);
+  --bg-card: #ffffff;
+  --bg-elevated: rgba(250, 250, 252, 0.72);
+  --bg-subtle: rgba(118, 118, 128, 0.08);
+  --bg-hover: rgba(118, 118, 128, 0.14);
+  --fill-control: rgba(118, 118, 128, 0.12);
+  --border-subtle: rgba(60, 60, 67, 0.12);
+  --border-strong: rgba(60, 60, 67, 0.24);
   --text-primary: #1d1d1f;
   --text-secondary: #6e6e73;
   --text-tertiary: #8e8e93;
-  --accent: #0071e3;
-  --accent-hover: #0066cc;
-  --accent-soft: rgba(0, 113, 227, 0.12);
+  --accent: #007aff;
+  --accent-hover: #0066d6;
+  --accent-soft: rgba(0, 122, 255, 0.12);
   --success: #248a3d;
   --success-soft: rgba(52, 199, 89, 0.14);
   --warning: #b25000;
   --warning-soft: rgba(255, 159, 10, 0.16);
   --danger: #d70015;
-  --danger-soft: rgba(255, 59, 48, 0.14);
-  --user-bubble: #0071e3;
+  --danger-soft: rgba(255, 59, 48, 0.12);
+  --seg-selected: #ffffff;
+  --switch-off: rgba(120, 120, 128, 0.2);
+  --chat-bg: #ffffff;
+  --user-bubble: #007aff;
   --user-bubble-text: #ffffff;
-  --assistant-bubble: #ffffff;
-  --code-bg: #f3f4f6;
-  --code-header: #e8eaef;
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-lg: 0 18px 46px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.06);
+  --assistant-bubble: #f0f0f3;
+  --code-bg: #f6f6f8;
+  --code-header: #ececf0;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05), 0 0 0 0.5px rgba(0, 0, 0, 0.03);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.16), 0 6px 16px rgba(0, 0, 0, 0.06), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg-canvas: #161618;
-    --bg-surface: #222226;
-    --bg-elevated: rgba(34, 34, 38, 0.8);
-    --bg-subtle: rgba(255, 255, 255, 0.07);
-    --bg-hover: rgba(255, 255, 255, 0.12);
-    --border-subtle: rgba(255, 255, 255, 0.11);
-    --border-strong: rgba(255, 255, 255, 0.22);
+    --bg-canvas: #1e1e20;
+    --bg-grouped: #1c1c1e;
+    --bg-surface: #242426;
+    --bg-card: #2c2c2e;
+    --bg-elevated: rgba(36, 36, 38, 0.72);
+    --bg-subtle: rgba(118, 118, 128, 0.16);
+    --bg-hover: rgba(118, 118, 128, 0.26);
+    --fill-control: rgba(118, 118, 128, 0.24);
+    --border-subtle: rgba(255, 255, 255, 0.1);
+    --border-strong: rgba(255, 255, 255, 0.2);
     --text-primary: #f5f5f7;
     --text-secondary: #a1a1a6;
     --text-tertiary: #8e8e93;
     --accent: #0a84ff;
-    --accent-hover: #3399ff;
-    --accent-soft: rgba(10, 132, 255, 0.18);
+    --accent-hover: #409cff;
+    --accent-soft: rgba(10, 132, 255, 0.2);
     --success: #30d158;
     --success-soft: rgba(48, 209, 88, 0.18);
     --warning: #ff9f0a;
     --warning-soft: rgba(255, 159, 10, 0.2);
     --danger: #ff453a;
     --danger-soft: rgba(255, 69, 58, 0.18);
+    --seg-selected: #636366;
+    --switch-off: rgba(120, 120, 128, 0.36);
+    --chat-bg: #1c1c1e;
     --user-bubble: #0a84ff;
     --user-bubble-text: #ffffff;
-    --assistant-bubble: #242429;
-    --code-bg: #18181b;
-    --code-header: #202025;
-    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
-    --shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.52);
+    --assistant-bubble: #2c2c2e;
+    --code-bg: #161618;
+    --code-header: #212124;
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+    --shadow-card: none;
+    --shadow-lg: 0 28px 70px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.1);
   }
 }
 
 .apple-window {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-size: 13px;
   color: var(--text-primary);
   background: var(--bg-canvas);
   user-select: text;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.apple-window ::selection {
+  background: var(--accent-soft);
+}
+
+/* 键盘操作时统一的蓝色光圈，鼠标点击不出现 */
+.apple-window :where(button, a, summary, [role="tab"]):focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1px var(--accent);
+}
+
+/* 系统设置那种分组卡片：浅灰底上一块块白卡片 */
+.apple-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+}
+
+/* 卡片里再放开关行时不再套一层卡片，变成卡片里的一行 */
+.apple-card .apple-card {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.apple-section-label {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* 工具栏按钮：平时透明，鼠标放上去才有底色（macOS 工具栏的样子） */
+.apple-btn-plain {
+  background: transparent;
+  color: var(--text-primary);
+  transition: background-color 160ms ease, color 160ms ease, transform 120ms ease;
+}
+
+.apple-btn-plain:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.apple-btn-plain:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.apple-btn-plain:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 滑块：细轨道 + 白色圆钮，替掉 Windows 自带的样子 */
+.apple-window input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 22px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.apple-window input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--accent) var(--range-fill, 50%), var(--fill-control) var(--range-fill, 50%));
+}
+
+.apple-window input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  transition: transform 120ms ease;
+}
+
+.apple-window input[type="range"]:active::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+.apple-window input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 1px 4px rgba(0, 0, 0, 0.22);
+}
+
+.apple-window input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--fill-control);
+}
+
+.apple-window input[type="range"]::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.apple-window input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+}
+
+/* 复选框跟系统强调色走 */
+.apple-window input[type="checkbox"]:not([role="switch"]) {
+  accent-color: var(--accent);
 }
 
 .apple-frosted {

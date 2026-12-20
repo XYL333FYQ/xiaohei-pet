@@ -64,19 +64,20 @@ function ensureMenuStyles(): void {
   style.id = STYLE_ID;
   style.textContent = `
     .xh-apple-menu {
-      --xh-menu-bg: rgba(252, 252, 254, 0.88);
-      --xh-menu-border: rgba(15, 23, 42, 0.12);
+      /* macOS 右键菜单：磨砂底、鼠标所在项整块变蓝、白字 */
+      --xh-menu-bg: rgba(246, 246, 248, 0.82);
+      --xh-menu-border: rgba(0, 0, 0, 0.1);
       --xh-menu-text: #1d1d1f;
-      --xh-menu-muted: #6e6e73;
-      --xh-menu-sep: rgba(60, 60, 67, 0.11);
-      --xh-menu-hover: rgba(0, 113, 227, 0.12);
-      --xh-menu-hover-text: #0071e3;
+      --xh-menu-muted: #86868b;
+      --xh-menu-sep: rgba(60, 60, 67, 0.14);
+      --xh-menu-hover: #007aff;
+      --xh-menu-hover-text: #ffffff;
       --xh-menu-danger: #d70015;
-      --xh-menu-danger-hover: rgba(255, 59, 48, 0.12);
-      --xh-menu-shadow: 0 18px 42px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.08);
+      --xh-menu-danger-hover: #ff3b30;
+      --xh-menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
       position: fixed;
       z-index: 60;
-      width: 204px;
+      width: 212px;
       max-width: calc(100vw - 16px);
       max-height: calc(100vh - 16px);
       overflow-y: auto;
@@ -84,15 +85,15 @@ function ensureMenuStyles(): void {
       box-sizing: border-box;
       border-radius: 12px;
       background: var(--xh-menu-bg);
-      backdrop-filter: blur(22px) saturate(180%);
-      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      backdrop-filter: blur(30px) saturate(190%);
+      -webkit-backdrop-filter: blur(30px) saturate(190%);
       border: 1px solid var(--xh-menu-border);
       box-shadow: var(--xh-menu-shadow);
       color: var(--xh-menu-text);
-      font: 12px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif;
+      font: 13px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
       display: none;
       flex-direction: column;
-      gap: 2px;
+      gap: 1px;
       pointer-events: auto;
       user-select: none;
       transform-origin: top left;
@@ -100,24 +101,25 @@ function ensureMenuStyles(): void {
     }
     @media (prefers-color-scheme: dark) {
       .xh-apple-menu {
-        --xh-menu-bg: rgba(34, 34, 38, 0.88);
+        --xh-menu-bg: rgba(40, 40, 42, 0.82);
         --xh-menu-border: rgba(255, 255, 255, 0.14);
         --xh-menu-text: #f5f5f7;
         --xh-menu-muted: #98989d;
-        --xh-menu-sep: rgba(255, 255, 255, 0.11);
-        --xh-menu-hover: rgba(10, 132, 255, 0.22);
-        --xh-menu-hover-text: #3399ff;
+        --xh-menu-sep: rgba(255, 255, 255, 0.12);
+        --xh-menu-hover: #0a84ff;
+        --xh-menu-hover-text: #ffffff;
         --xh-menu-danger: #ff453a;
-        --xh-menu-danger-hover: rgba(255, 69, 58, 0.18);
-        --xh-menu-shadow: 0 22px 48px rgba(0, 0, 0, 0.55);
+        --xh-menu-danger-hover: #ff453a;
+        --xh-menu-shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(0, 0, 0, 0.6);
       }
     }
     .xh-apple-menu-item {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 8px;
       width: 100%;
-      padding: 5px 8px;
+      min-height: 26px;
+      padding: 3px 9px;
       border: none;
       border-radius: 8px;
       background: transparent;
@@ -125,7 +127,7 @@ function ensureMenuStyles(): void {
       font: inherit;
       text-align: left;
       cursor: pointer;
-      transition: background-color 120ms ease, color 120ms ease;
+      transition: background-color 90ms ease, color 90ms ease;
     }
     .xh-apple-menu-item:hover,
     .xh-apple-menu-item:focus-visible {
@@ -139,7 +141,13 @@ function ensureMenuStyles(): void {
     .xh-apple-menu-item[data-danger="true"]:hover,
     .xh-apple-menu-item[data-danger="true"]:focus-visible {
       background: var(--xh-menu-danger-hover);
-      color: var(--xh-menu-danger);
+      color: #ffffff;
+    }
+    .xh-apple-menu-item:hover .xh-apple-menu-kbd,
+    .xh-apple-menu-item:focus-visible .xh-apple-menu-kbd,
+    .xh-apple-menu-item:hover .xh-apple-menu-chevron,
+    .xh-apple-menu-item:focus-visible .xh-apple-menu-chevron {
+      color: rgba(255, 255, 255, 0.85);
     }
     .xh-apple-menu-icon {
       display: inline-flex;
@@ -157,9 +165,9 @@ function ensureMenuStyles(): void {
       white-space: nowrap;
     }
     .xh-apple-menu-kbd {
-      font-size: 11px;
+      font-size: 12px;
       color: var(--xh-menu-muted);
-      font-family: ui-monospace, "SF Mono", Consolas, monospace;
+      font-family: inherit;
       flex-shrink: 0;
     }
     .xh-apple-menu-chevron {
@@ -173,15 +181,15 @@ function ensureMenuStyles(): void {
     .xh-apple-menu-more {
       display: flex;
       flex-direction: column;
-      gap: 2px;
-      padding-left: 8px;
+      gap: 1px;
+      padding-left: 10px;
     }
     .xh-apple-menu-more[hidden] {
       display: none;
     }
     .xh-apple-menu-sep {
       height: 1px;
-      margin: 2px 6px;
+      margin: 4px 9px;
       background: var(--xh-menu-sep);
       flex-shrink: 0;
     }

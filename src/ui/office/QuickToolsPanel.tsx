@@ -154,7 +154,7 @@ export const QuickToolsPanel: React.FC<{
                 onClick={() => setTab(key)}
                 className="flex-1 rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors"
                 style={{
-                  background: tab === key ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                  background: tab === key ? 'var(--accent-soft)' : 'var(--fill-control)',
                   color: tab === key ? 'var(--accent)' : 'var(--text-secondary)',
                 }}
               >
@@ -189,7 +189,7 @@ export const QuickToolsPanel: React.FC<{
                 <span>看看文件夹里有什么</span>
               </button>
               {overview && (
-                <div className="flex flex-col gap-1.5 rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+                <div className="flex flex-col gap-1.5 rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card)' }}>
                   <div className="font-medium">
                     共 {overview.totalFiles} 个文件 · {formatBytes(overview.totalBytes)}
                     {overview.truncated ? '（文件太多，只数了前 1 万个）' : ''}
@@ -271,7 +271,7 @@ export const QuickToolsPanel: React.FC<{
                 </button>
               </div>
               {matches.length > 0 && (
-                <div className="apple-scroll flex max-h-36 flex-col gap-1 overflow-y-auto rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+                <div className="apple-scroll flex max-h-36 flex-col gap-1 overflow-y-auto rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card)' }}>
                   {matches.map((m, idx) => (
                     <button
                       key={`${m.relPath}-${m.line}-${idx}`}
@@ -316,7 +316,7 @@ export const QuickToolsPanel: React.FC<{
               </button>
 
               {organizePlan && organizePlan.length > 0 && (
-                <div className="flex flex-col gap-2 rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+                <div className="flex flex-col gap-2 rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card)' }}>
                   <div className="apple-scroll flex max-h-32 flex-col gap-1 overflow-y-auto text-[11px] font-mono">
                     {organizePlan.map((m) => (
                       <div key={m.fromRel} className="truncate">

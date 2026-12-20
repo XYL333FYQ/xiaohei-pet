@@ -480,8 +480,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             </div>
 
             <div
-              className="rounded-[12px] border px-3 py-2.5"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+              className="apple-card px-3 py-2.5"
             >
               <div className="flex items-center justify-between text-[13px] font-medium">
                 <span>角色大小</span>
@@ -505,7 +504,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     void applyAppearanceChange(saveSettings({ pet_scale: scaleDraft }));
                   }
                 }}
-                className="mt-2 w-full accent-[var(--accent)]"
+                className="mt-2 w-full"
+                style={{
+                  ['--range-fill' as string]: `${Math.round(
+                    ((scaleDraft - MIN_PET_SCALE) / (MAX_PET_SCALE - MIN_PET_SCALE)) * 100
+                  )}%`,
+                }}
               />
             </div>
 
@@ -532,8 +536,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               return (
                 <div
                   data-section="behavior-freedom"
-                  className="flex flex-col gap-2.5 rounded-[12px] border p-3"
-                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+                  className="apple-card flex flex-col gap-2.5 p-3"
                 >
                   <span className="text-[13px] font-medium">走动节奏</span>
 
@@ -692,14 +695,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             />
 
             <div
-              className="overflow-hidden rounded-[12px] border"
-              style={{ borderColor: 'var(--border-subtle)' }}
+              className="apple-card overflow-hidden"
             >
               <button
                 type="button"
                 onClick={() => setShortcutsExpanded((v) => !v)}
-                className="flex w-full items-center justify-between px-3 py-2.5 text-[13px] font-medium"
-                style={{ background: 'var(--bg-canvas)' }}
+                className="flex w-full items-center justify-between px-3.5 py-2.5 text-[13px] font-medium"
+                style={{ background: 'var(--bg-card)' }}
               >
                 <span className="inline-flex items-center gap-2">
                   <Keyboard className="h-3.5 w-3.5" style={{ color: 'var(--text-secondary)' }} />
@@ -777,15 +779,15 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             </button>
 
 
-            <details data-section="desktop-advanced" className="rounded-[12px] border px-3 py-2" style={{ borderColor: 'var(--border-subtle)' }}>
+            <details data-section="desktop-advanced" className="apple-card px-3.5 py-2">
               <summary className="cursor-pointer select-none py-1 text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                 高级（自定义动作、反馈问题时用）
               </summary>
               <div className="mt-2 flex flex-col gap-3">
                 <div
                   data-section="animations"
-                  className="flex flex-col gap-2.5 rounded-[12px] border p-3"
-                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+                  className="flex flex-col gap-2.5 rounded-[12px] p-3"
+                  style={{ background: 'var(--bg-subtle)' }}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-2 text-[13px] font-medium">
@@ -898,7 +900,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 </span>
               </label>
 
-              <details data-field="advanced" className="rounded-[12px] border px-3 py-2" style={{ borderColor: 'var(--border-subtle)' }}>
+              <details data-field="advanced" className="apple-card px-3.5 py-2">
                 <summary className="cursor-pointer text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                   高级（换别家模型时才用）
                 </summary>
@@ -1011,8 +1013,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             </div>
 
             <fieldset
-              className="rounded-[12px] border p-3"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+              className="apple-card p-3"
             >
               <legend className="px-1 text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                 触发主动回应的事件
@@ -1035,8 +1036,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             </fieldset>
 
             <fieldset
-              className="rounded-[12px] border p-3"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+              className="apple-card p-3"
             >
               <legend className="px-1 text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                 允许发给模型的桌面信息
@@ -1080,8 +1080,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
             <fieldset
               data-group="care"
-              className="flex flex-col gap-3 rounded-[12px] border p-3"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+              className="apple-card flex flex-col gap-3 p-3"
             >
               <legend className="px-1 text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                 休息提醒和番茄钟
@@ -1215,8 +1214,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 memories.map((item) => (
                   <div
                     key={item.id}
-                    className="xchat-memory-row flex items-start justify-between gap-2 rounded-[12px] border px-3 py-2.5"
-                    style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+                    className="apple-card xchat-memory-row flex items-start justify-between gap-2 px-3 py-2.5"
                   >
                     <p className="min-w-0 flex-1 text-[13px] leading-relaxed">{item.text}</p>
                     <div className="flex shrink-0 items-center gap-1">
