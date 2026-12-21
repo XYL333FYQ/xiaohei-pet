@@ -116,7 +116,8 @@ pub fn cmd_read_clipboard(window: tauri::WebviewWindow) -> Result<String, String
 
 #[cfg(windows)]
 pub(crate) use platform::{
-    capture_window, current_external, executable_path, external_window, window_title,
+    capture_window, current_external, executable_path, external_window, window_alive,
+    window_title,
 };
 
 #[cfg(windows)]
@@ -178,6 +179,16 @@ mod platform {
             return None;
         }
         Some(pid)
+    }
+
+    /// 窗口还在、还属于同一个进程（最小化或暂时隐藏也算在）。
+    pub(crate) fn window_alive(hwnd: HWND, pid: u32) -> bool {
+        if hwnd.is_invalid() || !unsafe { IsWindow(hwnd) }.as_bool() {
+            return false;
+        }
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        owner != 0 && owner == pid
     }
 
     pub(crate) fn current_external() -> Option<(HWND, u32)> {

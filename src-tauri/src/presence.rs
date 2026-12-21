@@ -78,6 +78,10 @@ impl Target {
     fn live(&self) -> bool {
         crate::sensors::external_window(HWND(self.raw as *mut _)) == Some(self.pid)
     }
+    /// 窗口没关（最小化、暂时隐藏都算没关）。
+    fn alive(&self) -> bool {
+        crate::sensors::window_alive(HWND(self.raw as *mut _), self.pid)
+    }
 }
 
 #[derive(Default)]
@@ -100,6 +104,7 @@ fn frame_allowed(executable: &str, live_title: Option<&str>) -> bool {
     live_title.is_some_and(|title| !crate::sensors::is_sensitive_window(executable, title))
 }
 const PRIVATE_REASON: &str = "隐私页面，暂时不看";
+const HIDDEN_REASON: &str = "窗口最小化了，恢复后接着看";
 
 fn lock(app: &AppHandle) -> std::sync::MutexGuard<'_, Session> {
     app.state::<Presence>()
@@ -169,6 +174,24 @@ impl Session {
         // 自动专注遇到陪看要让路（focus() 里陪看时 auto 恒为 false），这里立刻退出，不用等下一秒。
         if self.status.focus == Focus::Auto {
             self.status.quiet = false;
+        }
+    }
+    /// 「锁定窗口」：窗口真关了才结束陪看；只是最小化或暂时隐藏就先不截（watch_current 会拦），
+    /// 恢复后接着看。以前一最小化就把整个陪看停掉了。
+    fn track_window(&mut self, alive: bool, visible: bool) {
+        if self.status.watch == Watch::Off || self.target.is_none() {
+            return;
+        }
+        if !alive {
+            self.stop();
+            return;
+        }
+        if !visible {
+            if self.status.watch == Watch::Active && self.status.reason.is_empty() {
+                self.status.reason = HIDDEN_REASON.into();
+            }
+        } else if self.status.reason == HIDDEN_REASON {
+            self.status.reason.clear();
         }
     }
     fn stop(&mut self) {
@@ -323,10 +346,15 @@ pub fn tick(app: &AppHandle) {
         s.pause("屏幕已锁定");
     }
     s.focus(raw, idle, Instant::now());
+    if s.status.scope == Scope::Window {
+        let window = s.target.as_ref().map(|t| (t.alive(), t.live()));
+        if let Some((alive, visible)) = window {
+            s.track_window(alive, visible);
+        }
+    }
     if s.status.watch == Watch::Active {
         let current = s.target.clone();
         match s.status.scope {
-            Scope::Window if current.as_ref().is_some_and(|t| !t.live()) => s.stop(),
             Scope::Foreground | Scope::App => {
                 let candidate = external.and_then(|(h, p)| Target::new(h, p));
                 let by_app = s.status.scope == Scope::App;
@@ -346,7 +374,7 @@ pub fn tick(app: &AppHandle) {
                     });
                     if let Some(t) = next {
                         s.choose(t)
-                    } else {
+                    } else if !current.as_ref().is_some_and(Target::alive) {
                         s.pause("所选应用没有可用窗口");
                     }
                 } else if !by_app && s.target.is_some() {
@@ -458,7 +486,7 @@ fn control(
                 s.status.scope = scope;
                 s.choose(target);
             } else if s.status.scope == Scope::Window
-                && !s.target.as_ref().is_some_and(Target::live)
+                && !s.target.as_ref().is_some_and(Target::alive)
             {
                 return Err("原窗口已经关闭".into());
             }
@@ -614,6 +642,26 @@ mod tests {
         s.status.focus = Focus::Auto;
         s.boss = true;
         assert!(s.watch_blocker().is_some());
+    }
+    #[test]
+    fn minimizing_the_locked_window_waits_instead_of_ending_the_watch() {
+        let mut s = Session::default();
+        s.status.scope = Scope::Window;
+        s.choose(target("B站 - 番剧"));
+        s.activate();
+        s.track_window(true, false);
+        assert_eq!(s.status.watch, Watch::Active);
+        assert_eq!(s.status.reason, HIDDEN_REASON);
+        assert!(s.target.is_some());
+        s.track_window(true, true);
+        assert!(s.status.reason.is_empty());
+        // 暂停时原因不被覆盖；窗口真关了才结束
+        s.pause("手动暂停");
+        s.track_window(true, false);
+        assert_eq!(s.status.reason, "手动暂停");
+        s.track_window(false, false);
+        assert_eq!(s.status.watch, Watch::Off);
+        assert!(s.target.is_none());
     }
     fn target(title: &str) -> Target {
         Target {
