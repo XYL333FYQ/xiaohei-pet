@@ -188,3 +188,14 @@ describe('第 4 轮复查：新对话的第一条回答中提前写的下一条'
     close();
   });
 });
+
+describe('第 4 轮复查：防 T 字的手臂速度', () => {
+  it('某只手被程序化手势接管（比如挥手）时速度也清零，恢复后不按跳过之前的方向选抬 / 压', () => {
+    const proc = (globalThis as unknown as {
+      process: { cwd(): string; getBuiltinModule(name: 'node:fs'): { readFileSync(p: string, e: 'utf8'): string } };
+    }).process;
+    const src = proc.getBuiltinModule('node:fs').readFileSync(`${proc.cwd()}/src/scene/vrmRig.ts`, 'utf8');
+    const body = src.slice(src.indexOf('const keepArmsOutOfTPose'), src.indexOf('const keepHandsOutOfSkirt'));
+    expect(body).toMatch(/if \(skip\[side\]\) \{[^}]*tPosePrevElev\[side\] = NaN;[^}]*tPoseElevVel\[side\] = 0;\s*\}\s*if \(skip\[side\]\) continue;/);
+  });
+});
