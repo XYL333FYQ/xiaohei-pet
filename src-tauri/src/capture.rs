@@ -434,18 +434,6 @@ mod platform {
 mod platform {
     use super::{CaptureTarget, Screenshot};
 
-    fn ensure_not_private(hwnd: HWND) -> Result<(), String> {
-        let executable = crate::sensors::external_window(hwnd)
-            .and_then(crate::sensors::executable_path)
-            .unwrap_or_default();
-        let title = crate::sensors::window_title(hwnd).unwrap_or_default();
-        if crate::sensors::is_sensitive_window(&executable, &title) {
-            Err(super::PRIVATE_WINDOW.into())
-        } else {
-            Ok(())
-        }
-    }
-
     pub fn capture(target: CaptureTarget) -> Result<Screenshot, String> {
         if let CaptureTarget::Region {
             x,
