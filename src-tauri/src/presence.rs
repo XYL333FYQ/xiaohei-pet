@@ -105,6 +105,10 @@ fn frame_allowed(executable: &str, live_title: Option<&str>) -> bool {
 }
 const PRIVATE_REASON: &str = "隐私页面，暂时不看";
 const HIDDEN_REASON: &str = "窗口最小化了，恢复后接着看";
+const LOCKED_REASON: &str = "屏幕已锁定";
+const PET_HIDDEN_REASON: &str = "小黑已隐藏";
+const FOCUS_REASON: &str = "专注中";
+const FOCUS_OVER_REASON: &str = "专注结束了，点「继续」接着看";
 
 fn lock(app: &AppHandle) -> std::sync::MutexGuard<'_, Session> {
     app.state::<Presence>()
@@ -153,7 +157,10 @@ impl Session {
             Focus::Normal => false,
         };
         if self.status.quiet {
-            self.pause("专注中");
+            self.pause(FOCUS_REASON);
+        } else if self.status.watch == Watch::Paused && self.status.reason == FOCUS_REASON {
+            // 手动专注期间暂停的陪看：专注结束后不再显示「专注中」，等用户自己点继续。
+            self.status.reason = FOCUS_OVER_REASON.into();
         }
     }
     /// 用户亲手开始/继续陪看前的检查。自动专注只是小黑自己安静下来，不能挡住用户开的陪看；
@@ -192,6 +199,17 @@ impl Session {
             }
         } else if self.status.reason == HIDDEN_REASON {
             self.status.reason.clear();
+        }
+    }
+    /// 锁屏、藏起小黑这种系统原因暂停的陪看，原因消失后自动接着看（用户没让它停）。
+    /// 用户手动暂停的不会被这里动到。
+    fn resume_after(&mut self, reason: &str) {
+        if self.status.watch == Watch::Paused
+            && self.status.reason == reason
+            && !self.locked
+            && self.watch_blocker().is_none()
+        {
+            self.activate();
         }
     }
     fn stop(&mut self) {
@@ -307,7 +325,9 @@ pub fn set_boss(app: &AppHandle, hidden: bool) {
     let mut s = lock(app);
     s.boss = hidden;
     if hidden {
-        s.pause("小黑已隐藏");
+        s.pause(PET_HIDDEN_REASON);
+    } else {
+        s.resume_after(PET_HIDDEN_REASON);
     }
     let status = s.status.clone();
     drop(s);
@@ -343,7 +363,9 @@ pub fn tick(app: &AppHandle) {
     let before = s.status.clone();
     s.locked = locked;
     if locked {
-        s.pause("屏幕已锁定");
+        s.pause(LOCKED_REASON);
+    } else {
+        s.resume_after(LOCKED_REASON);
     }
     s.focus(raw, idle, Instant::now());
     if s.status.scope == Scope::Window {
@@ -662,6 +684,45 @@ mod tests {
         s.track_window(false, false);
         assert_eq!(s.status.watch, Watch::Off);
         assert!(s.target.is_none());
+    }
+    #[test]
+    fn system_pauses_resume_by_themselves_but_manual_ones_do_not() {
+        let mut s = Session::default();
+        s.choose(target("B站"));
+        s.activate();
+        // 锁屏暂停，解锁后自动接着看
+        s.locked = true;
+        s.pause(LOCKED_REASON);
+        s.resume_after(LOCKED_REASON);
+        assert_eq!(s.status.watch, Watch::Paused);
+        s.locked = false;
+        s.resume_after(LOCKED_REASON);
+        assert_eq!(s.status.watch, Watch::Active);
+        assert!(s.status.reason.is_empty());
+        // 藏起小黑同理；但如果期间改成了「一直专注」就不自动恢复
+        s.boss = true;
+        s.pause(PET_HIDDEN_REASON);
+        s.boss = false;
+        s.status.focus = Focus::Quiet;
+        s.resume_after(PET_HIDDEN_REASON);
+        assert_eq!(s.status.watch, Watch::Paused);
+        s.status.focus = Focus::Auto;
+        s.resume_after(PET_HIDDEN_REASON);
+        assert_eq!(s.status.watch, Watch::Active);
+        // 手动暂停不会被解锁带起来
+        s.pause("手动暂停");
+        s.resume_after(LOCKED_REASON);
+        assert_eq!(s.status.watch, Watch::Paused);
+        // 手动专注结束后，原因不再停在「专注中」
+        let now = Instant::now();
+        s.activate();
+        s.status.focus = Focus::Quiet;
+        s.focus(Some(1), 0, now);
+        assert_eq!(s.status.reason, FOCUS_REASON);
+        s.status.focus = Focus::Normal;
+        s.focus(Some(1), 0, now);
+        assert_eq!(s.status.watch, Watch::Paused);
+        assert_eq!(s.status.reason, FOCUS_OVER_REASON);
     }
     fn target(title: &str) -> Target {
         Target {
