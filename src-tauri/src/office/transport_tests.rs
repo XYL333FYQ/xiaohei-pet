@@ -62,3 +62,12 @@ fn detects_windows_pipe_busy_errors() {
     assert!(is_pipe_busy(&std::io::Error::from_raw_os_error(231)));
     assert!(!is_pipe_busy(&std::io::Error::from_raw_os_error(2)));
 }
+
+#[test]
+fn pipe_errors_are_plain_chinese_without_os_codes() {
+    for code in [2, 5, 231, 1450] {
+        let message = pipe_error(&std::io::Error::from_raw_os_error(code));
+        assert!(!message.contains("os error"), "{message}");
+        assert!(message.contains("办公助手"), "{message}");
+    }
+}

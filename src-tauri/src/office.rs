@@ -368,7 +368,7 @@ impl OfficeRuntime {
             .json(Method::GET, &self.route("/sessions"), None)
             .await?;
         let mut sessions = serde_json::from_value::<Option<Vec<OfficeSession>>>(result)
-            .map_err(|e| e.to_string())?
+            .map_err(|_| "办公助手的对话列表读不出来".to_string())?
             .unwrap_or_default();
         sessions.retain(|session| session.parent_session_id.is_empty());
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
