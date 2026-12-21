@@ -64,6 +64,37 @@ export function seatSettleCurve(u: number): number {
   return u <= 0 || u >= 1 ? 0 : Math.sin(Math.PI * u) * (1 - 0.35 * u);
 }
 
+const smoothstep = (a: number, b: number, x: number): number => {
+  const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/** 平举成 T 字时，上臂往身前收的最大角度（弧度，约 34°） */
+export const T_POSE_FORWARD_SWING = 0.6;
+/** 手肘伸直的平举再往身前弯的最大角度（弧度，约 40°）：光把上臂往前收，正面看还是一字平举 */
+export const T_POSE_ELBOW_BEND = 0.7;
+/**
+ * 手臂“平举像 T 字”的程度（方向都在模型根空间里，+y 向上、+z 朝前）。
+ * u = 上臂方向（肩→肘），f = 小臂方向（肘→手）。
+ * arm：上臂接近水平、正面看横着伸得很开、小臂没往上举 —— 正面看就是一字平举
+ *      （小臂朝前时正对镜头被压扁了，正面看照样是 T 字）。
+ *      举过头、垂下、往正前方伸、或者小臂竖起来（拍手前、欢呼的“仙人掌”手）都不算。
+ * elbow：再乘上手肘伸直的程度，只有直胳膊才需要往前弯手肘。
+ */
+export function tPoseWeight(
+  ux: number, uy: number, uz: number,
+  fx: number, fy: number, fz: number
+): { arm: number; elbow: number } {
+  // 往下 20° 以内全算、45° 外不算（A 字站姿）；往上抬过 6° 就开始减、30° 外完全不管（欢呼的 V 字、伸懒腰）
+  const level = uy >= 0 ? 1 - smoothstep(0.1, 0.5, uy) : 1 - smoothstep(0.35, 0.7, -uy);
+  // 正面看上臂横着伸出去多长（往前伸 45° 时正面看仍有七成长，照样像 T 字）
+  const sideways = smoothstep(0.35, 0.7, Math.abs(ux));
+  const notRaised = 1 - smoothstep(0.4, 0.75, fy);
+  const straight = smoothstep(0.55, 0.9, ux * fx + uy * fy + uz * fz);
+  const arm = level * sideways * notRaised;
+  return { arm, elbow: arm * straight };
+}
+
 /**
  * 金色裙摆在某个高度的水平半径（模型根空间，单位同身高 0.99 的模型）。
  * dy = 高度 - 胯骨高度；front = 方向朝正前方的程度（0 = 正侧面，1 = 正前方）。
@@ -867,6 +898,7 @@ function createVrmRigAdapter(
     // 5. 动捕手臂不挡脸（只作用于 VRMA 驱动的手臂，程序化手势如挥手保持原样）
     {
       const def = activeClipId ? getVrmaClip(activeClipId) : undefined;
+      keepArmsOutOfTPose({ left: leftOverride, right: rightOverride });
       keepHandsOffFace(dt, vrmaWeight, !!def?.handsNearFace, { left: leftOverride, right: rightOverride });
       // 坐着时裙摆摊在腿上，手本来就放在腿上，不用往外推
       keepHandsOutOfSkirt(dt, { left: leftOverride || seated > 0.5, right: rightOverride || seated > 0.5 });
@@ -1053,6 +1085,39 @@ function createVrmRigAdapter(
     axis.crossVectors(arm, axis);
     if (axis.lengthSq() < 1e-10) return;
     rotateUpperArmAbout(side, axis.normalize(), angle);
+  };
+  // —— 手臂别平举成 T 字 ——
+  // 不少动捕片段抬手时是从身体两侧平着抬上去的（打招呼开头、伸展 relax 一整段），
+  // 起跳、下落的程序化甩手在交叉过渡里也会划过水平线。小黑手臂短、手心朝下，
+  // 正面看就是一个 T 字（红线 3：不许露出 T-pose）。
+  // 每帧看上臂和小臂：快要平举、朝两侧、手肘伸直时，绕竖直轴把上臂往身前收、手肘往身前弯，
+  // 像是在身前张开双臂。按当帧姿势算，没有状态，过渡连续。
+  const tPoseTmp = { s: new THREE.Vector3(), e: new THREE.Vector3(), w: new THREE.Vector3(), up: new THREE.Vector3() };
+  const keepArmsOutOfTPose = (skip: { left: boolean; right: boolean }): void => {
+    root.updateMatrixWorld(true);
+    const { s: sh, e: el, w: wr, up } = tPoseTmp;
+    for (const side of ['left', 'right'] as const) {
+      if (skip[side]) continue;
+      const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+      const lower = side === 'left' ? bones.leftLowerArm : bones.rightLowerArm;
+      const hand = side === 'left' ? bones.leftHand : bones.rightHand;
+      if (!upper || !lower || !hand) continue;
+      root.worldToLocal(upper.getWorldPosition(sh));
+      root.worldToLocal(lower.getWorldPosition(el));
+      root.worldToLocal(hand.getWorldPosition(wr));
+      wr.sub(el);
+      el.sub(sh);
+      if (el.lengthSq() < 1e-10 || wr.lengthSq() < 1e-10) continue;
+      el.normalize();
+      wr.normalize();
+      const weight = tPoseWeight(el.x, el.y, el.z, wr.x, wr.y, wr.z);
+      if (weight.arm <= 1e-3) continue;
+      // 绕模型的竖直轴转：左手（+x）往 +z 转是负角度，右手相反
+      up.set(0, 1, 0).applyQuaternion(root.getWorldQuaternion(faceTmp.q));
+      const toFront = -Math.sign(el.x || 1);
+      rotateUpperArmAbout(side, up, toFront * T_POSE_FORWARD_SWING * weight.arm);
+      rotateUpperArmAbout(side, up, toFront * T_POSE_ELBOW_BEND * weight.elbow, lower);
+    }
   };
   const keepHandsOutOfSkirt = (dt: number, skip: { left: boolean; right: boolean }): void => {
     const alpha = dt > 0 ? 1 - Math.exp(-12 * dt) : 1;
