@@ -120,7 +120,9 @@ describe('第 2 轮：整理文件窗口找茬', () => {
       expect(btn).toBeDefined();
       return btn!;
     });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     toggle.click();
+    await vi.waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('true'));
     const testBtn = await vi.waitFor(() => {
       const btn = root.querySelector<HTMLButtonElement>('[data-action="office-test-provider"]');
       expect(btn?.disabled).toBe(false);
