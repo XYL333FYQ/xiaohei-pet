@@ -32,7 +32,13 @@ function ensureCapsuleStyles(): void {
       animation: xhCapsuleBounce 210ms cubic-bezier(0.22, 1.25, 0.36, 1);
       white-space: nowrap;
       overflow: hidden;
+    }
+    /* 胶囊是 flex 容器，省略号要加在文字这一格上，否则长文字被硬切、没有“…” */
+    .xh-status-capsule-label {
+      min-width: 0;
+      overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .xh-status-capsule-dot {
       width: 6px;
@@ -102,6 +108,7 @@ export class PetStatusCapsule {
     dot.setAttribute('aria-hidden', 'true');
 
     this.labelEl = document.createElement('span');
+    this.labelEl.className = 'xh-status-capsule-label';
     this.el.append(dot, this.labelEl);
     root.appendChild(this.el);
   }
@@ -146,7 +153,12 @@ export class PetStatusCapsule {
       }
     }
 
-    const clampedX = Math.round(Math.min(Math.max(76, anchorX), vw - 76));
+    // 胶囊以 anchorX 为中心；按它实际宽度的一半夹在窗口里，长文字靠边时也不会被窗口切掉一截
+    const measured = this.el.getBoundingClientRect().width;
+    const halfW = measured > 0 ? Math.min(measured, vw - 16) / 2 : 76;
+    const minX = 8 + halfW;
+    const maxX = Math.max(minX, vw - 8 - halfW);
+    const clampedX = Math.round(Math.min(Math.max(minX, anchorX), maxX));
     const clampedY = Math.round(Math.min(Math.max(10, anchorY), vh - 36));
     if (clampedX === this.lastX && clampedY === this.lastY) return;
     this.lastX = clampedX;
