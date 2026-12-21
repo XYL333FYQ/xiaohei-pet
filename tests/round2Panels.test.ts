@@ -78,6 +78,18 @@ describe('第 2 轮：陪看面板找茬', () => {
   });
 });
 
+describe('第 2 轮：陪看面板出错提示', () => {
+  it('拉窗口列表失败的提示，换成“当前窗口”后不再挂着', async () => {
+    tauri.invoke.mockRejectedValueOnce(new Error('读不到窗口列表'));
+    const host = mount(
+      React.createElement(WatchSheet, { open: true, onClose: vi.fn(), onPresenceUpdate: vi.fn(), presence: presence('off') })
+    );
+    await vi.waitFor(() => expect(host.textContent).toContain('读不到窗口列表'));
+    React.act(() => host.querySelector<HTMLButtonElement>('[data-scope="foreground"]')!.click());
+    expect(host.textContent).not.toContain('读不到窗口列表');
+  });
+});
+
 describe('第 2 轮：提醒面板', () => {
   it('面板开着时定时刷新剩余时间，关掉后不再刷新', async () => {
     vi.useFakeTimers();

@@ -172,6 +172,8 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
             onChange={(nextScope) => {
               setScope(nextScope);
               setTargetId('');
+              // 上一档拉列表失败的提示和新选的范围无关，换范围就清掉
+              setStatusMsg('');
             }}
             options={[
               { value: 'window', label: '这一个窗口' },
