@@ -228,4 +228,23 @@ describe('第 3 轮：聊天窗口找茬', () => {
     expect(bubble.textContent?.split('思考中').length).toBe(2);
     close();
   });
+  it('还没连模型时按 Enter 会说明原因，不是没反应', async () => {
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_cloud_status') return { chat_configured: false, model: 'deepseek-flash' };
+      if (cmd === 'cmd_chat_history') return { conversation_id: 1, messages: [] };
+      return [];
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await vi.waitFor(() => expect(root.textContent).toContain('连接 DeepSeek'));
+    const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
+    setControlValue(input, '你好');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-ui="status"]')?.textContent).toContain('设置 → 模型'),
+    );
+    expect(tauri.invoke.mock.calls.some(([cmd]) => cmd === 'cmd_chat_send')).toBe(false);
+    expect(input.value).toBe('你好');
+    close();
+  });
 });

@@ -754,7 +754,13 @@ const ChatWindowApp: React.FC<{
     const typed = raw.trim();
     const captured = override ? override.attachment : attachmentRef.current;
     const captureTime = override ? (override.attachedAt ?? Date.now()) : attachedAtRef.current;
-    if (sendDisabled || (!typed && !captured)) return;
+    if (!typed && !captured) return;
+    // 还没连模型时按 Enter 以前没有任何反应，用户以为卡住了
+    if (ready && !cloud.chat_configured && !activeTurn) {
+      say('还没连接模型，先在「设置 → 模型」填好 API Key 再发送。');
+      return;
+    }
+    if (sendDisabled) return;
     const tooLong = tooLongMessage(typed);
     if (tooLong) {
       say(tooLong);
