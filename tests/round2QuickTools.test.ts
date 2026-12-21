@@ -89,4 +89,14 @@ describe('第 2 轮：离线小工具换文件夹', () => {
     expect(host.querySelector('[data-tool-tab="overview"]')!.getAttribute('aria-pressed')).toBe('false');
     expect(host.querySelector('[data-tool-tab="search"]')!.getAttribute('aria-pressed')).toBe('true');
   });
+
+  it('查找页的两个输入框都有名字，不只靠灰色提示字', () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    root = createRoot(host);
+    render('D:/A');
+    click(host, '[data-action="toggle-quick-tools"]');
+    click(host, '[data-tool-tab="search"]');
+    expect(host.querySelector('[data-field="local-search-query"]')!.getAttribute('aria-label')).toBe('要找的文字');
+    expect(host.querySelector('[data-field="local-search-ext"]')!.getAttribute('aria-label')).toContain('扩展名');
+  });
 });

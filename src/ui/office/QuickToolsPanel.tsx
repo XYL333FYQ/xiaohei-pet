@@ -271,6 +271,7 @@ export const QuickToolsPanel: React.FC<{
               <input
                 type="text"
                 data-field="local-search-query"
+                aria-label="要找的文字"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="输入关键词…"
@@ -279,6 +280,8 @@ export const QuickToolsPanel: React.FC<{
               <div className="flex gap-1.5">
                 <input
                   type="text"
+                  data-field="local-search-ext"
+                  aria-label="只找这种扩展名的文件（可不填）"
                   value={extFilter}
                   onChange={(e) => setExtFilter(e.target.value)}
                   placeholder="扩展名（如 md）"
