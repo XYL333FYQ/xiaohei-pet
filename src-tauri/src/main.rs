@@ -11,6 +11,7 @@ mod office;
 mod presence;
 mod sensors;
 mod shell_preferences;
+mod shortcut_keys;
 mod shortcuts;
 mod storage;
 mod tray;

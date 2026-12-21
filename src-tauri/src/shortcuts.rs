@@ -2,6 +2,8 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+use crate::shortcut_keys as keys;
+
 type Bindings = BTreeMap<String, Option<String>>;
 struct Shortcuts {
     file: PathBuf,
@@ -28,15 +30,30 @@ const LEGACY_DEFAULTS: [(&str, &[&str]); 5] = [
     ("watch", &["Ctrl+Alt+P"]),
     ("chat", &["Alt+C", "Ctrl+Alt+C"]),
 ];
+/// 报“撞键”时给用户看的中文名，和设置页 SHORTCUT_NAMES（src/ui/panels/shared.ts）一致。
+fn action_label(action: &str) -> &str {
+    match action {
+        "boss" => "隐藏 / 显示",
+        "clipboard" => "剪贴板",
+        "capture" => "框选截图",
+        "watch" => "暂停陪看",
+        "chat" => "聊天",
+        "office" => "办公",
+        "focus" => "专注",
+        other => other,
+    }
+}
 fn is_legacy_default(action: &str, key: &str) -> bool {
     LEGACY_DEFAULTS
         .iter()
-        .any(|(name, keys)| *name == action && keys.iter().any(|k| k.eq_ignore_ascii_case(key)))
+        .any(|(name, keys)| *name == action && keys.iter().any(|k| keys::same(k, key)))
 }
-fn bind(app: &AppHandle, action: &str, key: &str) -> Result<(), String> {
+/// 注册一个全局快捷键，成功时返回统一写法（存盘和界面展示都用它）。
+fn bind(app: &AppHandle, action: &str, key: &str) -> Result<String, String> {
+    let shortcut = keys::parse(key)?;
     let action = action.to_string();
     app.global_shortcut()
-        .on_shortcut(key, move |app, _, event| {
+        .on_shortcut(shortcut, move |app, _, event| {
             if event.state != ShortcutState::Pressed {
                 return;
             }
@@ -62,7 +79,18 @@ fn bind(app: &AppHandle, action: &str, key: &str) -> Result<(), String> {
                 }
             });
         })
-        .map_err(|e| format!("快捷键无法注册：{e}"))
+        .map_err(|e| {
+            eprintln!("[shortcut] register {key}: {e}");
+            "这个组合键注册不上，可能已被别的软件占用，换一个试试".to_string()
+        })?;
+    Ok(keys::display(&shortcut))
+}
+fn unbind(app: &AppHandle, key: &str) -> Result<(), String> {
+    let shortcut = keys::parse(key)?;
+    app.global_shortcut().unregister(shortcut).map_err(|e| {
+        eprintln!("[shortcut] unregister {key}: {e}");
+        "旧的快捷键没能取消，请重启小黑后再试".to_string()
+    })
 }
 pub fn register(app: &AppHandle) -> tauri::Result<()> {
     let file = app
@@ -82,8 +110,8 @@ pub fn register(app: &AppHandle) -> tauri::Result<()> {
         let key = custom
             .into_iter()
             .chain(defaults.iter().copied())
-            .find(|k| bind(app, name, k).is_ok());
-        live.insert(name.into(), key.map(str::to_owned));
+            .find_map(|k| bind(app, name, k).ok());
+        live.insert(name.into(), key);
     }
     app.manage(Shortcuts {
         file,
@@ -119,7 +147,7 @@ pub async fn cmd_set_shortcut(
     let (_, defaults) = DEFAULTS
         .iter()
         .find(|(id, _)| *id == action)
-        .ok_or("未知快捷键")?;
+        .ok_or("未知的快捷键项目")?;
     let key = key.trim();
     if key.is_empty() && !defaults.is_empty() {
         return Err("此操作需要保留快捷键".into());
@@ -127,38 +155,48 @@ pub async fn cmd_set_shortcut(
     let state = app.state::<Shortcuts>();
     let mut live = state.live.lock().unwrap_or_else(|e| e.into_inner());
     let old = live.get(&action).cloned().flatten();
-    if old.as_deref().unwrap_or("").eq_ignore_ascii_case(key) {
+    if !key.is_empty() {
+        // 先校验格式，免得把看不懂的文字当成“没改”或存进文件
+        keys::parse(key)?;
+    }
+    let unchanged = match old.as_deref() {
+        Some(old) => !key.is_empty() && keys::same(old, key),
+        None => key.is_empty(),
+    };
+    if unchanged {
         return Ok(live.clone());
     }
+    let mut bound = None;
     if !key.is_empty() {
-        if live.values().flatten().any(|k| k.eq_ignore_ascii_case(key)) {
-            return Err("快捷键已分配给另一项操作".into());
+        if let Some((other, _)) = live
+            .iter()
+            .find(|(name, k)| **name != action && k.as_deref().is_some_and(|k| keys::same(k, key)))
+        {
+            return Err(format!("这个组合键已经给「{}」用了", action_label(other)));
         }
-        bind(&app, &action, key)?;
+        bound = Some(bind(&app, &action, key)?);
     }
     let mut next = live.clone();
-    next.insert(action.clone(), (!key.is_empty()).then(|| key.to_owned()));
+    next.insert(action.clone(), bound.clone());
     let file = &state.file;
     let temp = file.with_extension("tmp");
     let result = (|| -> Result<(), String> {
-        std::fs::write(&temp, serde_json::to_vec(&next).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(&next).map_err(|e| e.to_string())?;
+        std::fs::write(&temp, bytes).map_err(|e| format!("快捷键没保存上：{e}"))?;
         if let Some(k) = old.as_deref() {
-            app.global_shortcut()
-                .unregister(k)
-                .map_err(|e| e.to_string())?;
+            unbind(&app, k)?;
         }
         if let Err(e) = std::fs::rename(&temp, file) {
             if let Some(k) = old.as_deref() {
                 let _ = bind(&app, &action, k);
             }
-            return Err(e.to_string());
+            return Err(format!("快捷键没保存上：{e}"));
         }
         Ok(())
     })();
     if let Err(e) = result {
-        if !key.is_empty() {
-            let _ = app.global_shortcut().unregister(key);
+        if let Some(k) = bound.as_deref() {
+            let _ = unbind(&app, k);
         }
         return Err(e);
     }
@@ -210,7 +248,17 @@ mod tests {
     }
 
     #[test]
+    fn every_default_is_a_valid_shortcut_in_its_normalized_form() {
+        for (_, keys) in DEFAULTS {
+            for key in keys {
+                assert_eq!(keys::normalize(key).as_deref(), Ok(*key));
+            }
+        }
+    }
+
+    #[test]
     fn old_saved_defaults_are_replaced_but_real_customs_survive() {
+        assert!(is_legacy_default("chat", "Ctrl + Alt + C"));
         assert!(is_legacy_default("chat", "alt+c"));
         assert!(is_legacy_default("capture", "Ctrl+Alt+A"));
         assert!(!is_legacy_default("chat", "Ctrl+Alt+Shift+K"));
