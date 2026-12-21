@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PetContextMenu } from '../src/ui/petContextMenu';
 import { PetStatusCapsule } from '../src/ui/petStatusCapsule';
 
 afterEach(() => {
@@ -51,5 +52,33 @@ describe('第 2 轮：头顶气泡读屏', () => {
     expect(src).not.toContain("this.bubble.setAttribute('role', 'status')");
     expect(src).not.toContain("this.bubble.setAttribute('aria-label'");
     expect(src).toContain("this.bubble.setAttribute('aria-live', 'polite')");
+  });
+});
+
+describe('第 2 轮：右键菜单', () => {
+  const state = { variant: 'black', resting: false, quiet: false, watch: 'off', bossHidden: false } as const;
+
+  it('按 Tab 收起菜单，焦点不会跑出去而菜单还挂着', () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const menu = new PetContextMenu({ root, onAction: vi.fn() });
+    menu.open(20, 20, state);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    expect(root.contains(document.activeElement)).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+    expect(menu.isOpen()).toBe(false);
+    expect(root.contains(document.activeElement)).toBe(false);
+    menu.dispose();
+  });
+
+  it('长菜单名折行显示，不用省略号切掉番茄钟剩余分钟', () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const menu = new PetContextMenu({ root, onAction: vi.fn() });
+    menu.open(20, 20, { ...state, pomodoroPhase: 'focus', pomodoroMinutesLeft: 25 });
+    const css = document.getElementById('xiaohei-apple-menu-styles')?.textContent ?? '';
+    const rule = /\.xh-apple-menu-label\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toContain('white-space: normal');
+    expect(rule).not.toContain('text-overflow: ellipsis');
+    expect(root.textContent).toContain('专注还剩 25 分钟');
+    menu.dispose();
   });
 });
