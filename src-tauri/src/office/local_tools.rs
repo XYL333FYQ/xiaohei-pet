@@ -122,7 +122,7 @@ fn resolve_workspace_root(
 /// 不能借这几个本地工具去读、去搬任意别的文件夹。
 fn pick_authorised_root(requested: Option<&str>, authorised: &[String]) -> Result<PathBuf, String> {
     let Some(first) = authorised.first() else {
-        return Err("请先选择一个工作目录".into());
+        return Err("请先选一个文件夹".into());
     };
     let candidate = requested
         .map(str::trim)
@@ -130,42 +130,42 @@ fn pick_authorised_root(requested: Option<&str>, authorised: &[String]) -> Resul
         .unwrap_or(first);
     let canonical = fs::canonicalize(Path::new(candidate)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            "工作目录找不到了，可能被移动或删除，请重新选择".to_string()
+            "这个文件夹找不到了，可能被移动或删除了，请重新选一个".to_string()
         } else {
-            format!("无法访问工作目录：{e}")
+            format!("打不开这个文件夹：{e}")
         }
     })?;
     if !canonical.is_dir() {
-        return Err("工作目录路径无效".into());
+        return Err("这个文件夹的位置不对，请重新选一个".into());
     }
     let allowed = authorised
         .iter()
         .filter_map(|p| fs::canonicalize(Path::new(p)).ok())
         .any(|p| p == canonical);
     if !allowed {
-        return Err("只能在已连接的工作目录里使用这些工具".into());
+        return Err("这些工具只能在选好的文件夹里用".into());
     }
     Ok(canonical)
 }
 
 fn validate_clean_relative(rel: &str) -> Result<PathBuf, String> {
     if rel.trim().is_empty() || rel.contains('\0') {
-        return Err("无效的相对路径".into());
+        return Err("只能用选好的文件夹里的文件".into());
     }
     let path = Path::new(rel);
     if path.is_absolute() {
-        return Err("仅允许工作区内的相对路径".into());
+        return Err("只能用选好的文件夹里的文件".into());
     }
     let mut clean = PathBuf::new();
     for comp in path.components() {
         match comp {
             Component::Normal(part) => clean.push(part),
             Component::CurDir => {}
-            _ => return Err("路径越界或包含非法上级引用".into()),
+            _ => return Err("只能用选好的文件夹里的文件".into()),
         }
     }
     if clean.as_os_str().is_empty() {
-        return Err("路径不能为空".into());
+        return Err("没有指定文件".into());
     }
     Ok(clean)
 }
@@ -173,9 +173,9 @@ fn validate_clean_relative(rel: &str) -> Result<PathBuf, String> {
 fn resolve_confined_existing(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let clean = validate_clean_relative(rel)?;
     let joined = root.join(clean);
-    let canonical = fs::canonicalize(&joined).map_err(|e| format!("无法读取目标路径：{e}"))?;
+    let canonical = fs::canonicalize(&joined).map_err(|e| format!("读不到这个文件：{e}"))?;
     if !canonical.starts_with(root) {
-        return Err("安全拦截：目标路径越出当前工作区".into());
+        return Err("为了安全，小黑不会动选好的文件夹以外的东西".into());
     }
     Ok(canonical)
 }
@@ -190,14 +190,14 @@ fn resolve_confined_new_dest(root: &Path, rel: &str) -> Result<PathBuf, String> 
         // 用 symlink_metadata：断掉的链接 exists() 是 false，但改名过去会把它顶掉
         if fs::symlink_metadata(&current).is_ok() {
             if is_last {
-                return Err(format!("目标文件已存在，已跳过：{}", clean.display()));
+                return Err(format!("同名文件已经有了，跳过了：{}", clean.display()));
             }
             let canon = fs::canonicalize(&current).map_err(|e| e.to_string())?;
             if !canon.starts_with(root) {
-                return Err("安全拦截：目标目录链接指向工作区外部".into());
+                return Err("为了安全，小黑不会动选好的文件夹以外的东西".into());
             }
             if !canon.is_dir() {
-                return Err("目标上级路径不是目录".into());
+                return Err("目标位置不是文件夹".into());
             }
         }
     }
@@ -375,7 +375,7 @@ fn search_workspace(
 ) -> Result<Vec<SearchMatch>, String> {
     let needle = query.trim();
     if needle.is_empty() || needle.chars().count() > 120 {
-        return Err("请输入 1 至 120 个字的检索关键词".into());
+        return Err("要找的文字请写 1 到 120 个字".into());
     }
     let needle_lower = needle.to_lowercase();
     let ext_want = ext_filter
@@ -494,7 +494,7 @@ fn is_archive_target(to_rel: &str) -> bool {
 
 fn preview_organize(root: &Path) -> Result<Vec<OrganizeMove>, String> {
     let mut plan = Vec::new();
-    let entries = fs::read_dir(root).map_err(|e| format!("读取目录失败：{e}"))?;
+    let entries = fs::read_dir(root).map_err(|e| format!("读不了这个文件夹：{e}"))?;
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else {
             continue;
@@ -540,7 +540,7 @@ fn preview_organize(root: &Path) -> Result<Vec<OrganizeMove>, String> {
 
 fn apply_organize(root: &Path, moves: &[OrganizeMove]) -> Result<OrganizeApplyResult, String> {
     if moves.len() > 200 {
-        return Err("单次最多确认归档 200 个文件".into());
+        return Err("一次最多归类 200 个文件，请分几次来".into());
     }
     let mut moved = 0usize;
     let mut skipped = Vec::new();
@@ -569,7 +569,7 @@ fn apply_organize(root: &Path, moves: &[OrganizeMove]) -> Result<OrganizeApplyRe
         };
         if let Some(parent) = dest.parent() {
             if let Err(err) = fs::create_dir_all(parent) {
-                skipped.push(format!("{}（创建目录失败：{err}）", item.to_rel));
+                skipped.push(format!("{}（新建文件夹失败：{err}）", item.to_rel));
                 continue;
             }
         }
@@ -651,13 +651,13 @@ pub fn office_open_workspace_item(
         std::process::Command::new(explorer)
             .arg(arg)
             .spawn()
-            .map_err(|e| format!("无法打开资源管理器：{e}"))?;
+            .map_err(|e| format!("打不开文件资源管理器：{e}"))?;
         Ok(())
     }
     #[cfg(not(windows))]
     {
         let _ = clean;
-        Err("目前仅支持 Windows 资源管理器定位".into())
+        Err("这个功能目前只支持 Windows".into())
     }
 }
 

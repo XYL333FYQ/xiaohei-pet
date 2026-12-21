@@ -466,7 +466,7 @@ pub fn cmd_set_focus(
     }
     set_focus_mode(&app, mode)
 }
-pub const WATCH_NEEDS_KEY: &str = "陪看要用云端模型看画面，请先在设置的「模型」里填好 DeepSeek API Key";
+pub const WATCH_NEEDS_KEY: &str = "陪看要用模型看画面，请先在「设置 → 模型」填好 API Key";
 pub fn toggle_watch(app: &AppHandle) -> Result<(), String> {
     let action = match lock(app).status.watch {
         Watch::Active => "pause",
@@ -501,7 +501,7 @@ fn control(
                 return Err("屏幕锁着，解锁后再陪看".into());
             }
             if action == "resume" && s.status.watch != Watch::Paused {
-                return Err("陪看未暂停".into());
+                return Err("陪看没有暂停".into());
             }
             if action == "start" {
                 let scope = scope.unwrap_or_default();
@@ -511,7 +511,7 @@ fn control(
                         crate::sensors::external_window(h).and_then(|p| Target::new(h, p))
                     }),
                 }
-                .ok_or("请选择可见的目标窗口")?;
+                .ok_or("请选一个能看到的窗口")?;
                 s.status.comment.clear();
                 s.status.scope = scope;
                 s.choose(target);

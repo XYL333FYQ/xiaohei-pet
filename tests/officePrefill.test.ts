@@ -68,7 +68,7 @@ describe('办公窗口：从聊天带进来的任务', () => {
     const unmount = mountOfficeWindow(root);
 
     const textarea = await vi.waitFor(() => {
-      const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]');
+      const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]');
       expect(el?.disabled).toBe(false);
       return el!;
     });
@@ -94,7 +94,7 @@ describe('办公窗口：从聊天带进来的任务', () => {
     const unmount = mountOfficeWindow(root);
 
     const textarea = await vi.waitFor(() => {
-      const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]');
+      const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]');
       expect(el?.disabled).toBe(false);
       expect(handlers.has('evt_office_prefill')).toBe(true);
       return el!;

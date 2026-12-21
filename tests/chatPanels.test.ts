@@ -173,7 +173,7 @@ describe('ChatPanels modules', () => {
     expect(note?.textContent).toContain('网银');
     const start = host.querySelector<HTMLButtonElement>('[data-watch="start"]')!;
     expect(start.disabled).toBe(true);
-    expect(host.querySelector('[data-field="watch-needs-key"]')?.textContent).toContain('先连接 DeepSeek');
+    expect(host.querySelector('[data-field="watch-needs-key"]')?.textContent).toContain('先在「设置 → 模型」填好 API Key');
     React.act(() => {
       host.querySelector<HTMLButtonElement>('[data-action="watch-connect-cloud"]')!.click();
     });

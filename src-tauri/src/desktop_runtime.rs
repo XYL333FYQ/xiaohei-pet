@@ -344,7 +344,7 @@ fn visible_windows() -> Vec<NativeRect> {
         let title = String::from_utf16_lossy(&title[..len]);
         if matches!(
             title.as_str(),
-            "Xiaohei Pet" | "和小黑聊聊" | "小黑办公" | "小黑 · 办公" | "框选截图"
+            "Xiaohei Pet" | "和小黑聊聊" | "小黑 · 整理文件" | "框选截图"
         ) {
             return BOOL(1);
         }

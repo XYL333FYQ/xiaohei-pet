@@ -70,7 +70,7 @@ impl OfficeState {
     fn current(&self) -> Result<Arc<OfficeRuntime>, String> {
         lock(&self.active)
             .clone()
-            .ok_or_else(|| "请先连接办公目录".into())
+            .ok_or_else(|| "请先选一个文件夹".into())
     }
 
     fn status(&self) -> OfficeView {
@@ -118,8 +118,8 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let saving = |e: &dyn std::fmt::Display| format!("办公设置没保存上：{e}");
-    fs::create_dir_all(path.parent().ok_or("找不到办公设置目录")?).map_err(|e| saving(&e))?;
+    let saving = |e: &dyn std::fmt::Display| format!("整理文件的设置没保存上：{e}");
+    fs::create_dir_all(path.parent().ok_or("找不到保存设置的文件夹，请重启小黑再试")?).map_err(|e| saving(&e))?;
     let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
     fs::write(&temp, serde_json::to_vec(value).map_err(|e| saving(&e))?).map_err(|e| saving(&e))?;
     fs::rename(&temp, path).map_err(|e| {
@@ -194,7 +194,7 @@ fn validate_provider(profile: &ProviderProfile) -> Result<(), String> {
         return Ok(());
     }
     let candidate =
-        reqwest::Url::parse(&profile.base_url).map_err(|_| "办公模型服务地址格式不正确")?;
+        reqwest::Url::parse(&profile.base_url).map_err(|_| "接口地址的格式不对，请检查一下")?;
     let loopback = matches!(
         candidate.host_str(),
         Some("localhost" | "127.0.0.1" | "[::1]")
@@ -206,13 +206,13 @@ fn validate_provider(profile: &ProviderProfile) -> Result<(), String> {
         || candidate.query().is_some()
         || candidate.fragment().is_some()
     {
-        return Err("办公模型需要 HTTPS 或本机 HTTP 服务地址".into());
+        return Err("接口地址要以 https:// 开头（本机地址可以用 http://）".into());
     }
     if profile.model.is_empty()
         || profile.model.len() > 160
         || profile.model.chars().any(char::is_control)
     {
-        return Err("请填写有效的模型 ID".into());
+        return Err("请填写正确的模型名称".into());
     }
     Ok(())
 }
@@ -368,7 +368,7 @@ impl OfficeRuntime {
                 })),
             )
             .await?;
-        let id = response["id"].as_str().ok_or("办公助手没有返回工作区信息")?;
+        let id = response["id"].as_str().ok_or("整理文件那边没有回应，请点「重新连接」")?;
         *lock(&self.workspace) = identifier(id)?.to_owned();
         Ok(())
     }
@@ -390,7 +390,7 @@ impl OfficeRuntime {
             .json(Method::GET, &self.route("/sessions"), None)
             .await?;
         let mut sessions = serde_json::from_value::<Option<Vec<OfficeSession>>>(result)
-            .map_err(|_| "办公助手的对话列表读不出来".to_string())?
+            .map_err(|_| "整理文件的对话列表读不出来，请点「重新连接」".to_string())?
             .unwrap_or_default();
         sessions.retain(|session| session.parent_session_id.is_empty());
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
@@ -552,7 +552,7 @@ fn native_config(state: &OfficeState, cloud: &CloudState) -> Result<(PathBuf, St
         (key, model)
     } else {
         validate_provider(&profile)?;
-        let key = load_credential(OFFICE_CREDENTIAL)?.ok_or("请先在办公模型设置里填写 API Key")?;
+        let key = load_credential(OFFICE_CREDENTIAL)?.ok_or("还没填 API Key，请先在「设置 → 模型」填好")?;
         (key, profile.model.clone())
     };
     let config = state.dir.join("crush-config");
@@ -566,11 +566,11 @@ fn native_config(state: &OfficeState, cloud: &CloudState) -> Result<(PathBuf, St
 fn canonical_folder(input: &str) -> Result<String, String> {
     let path = Path::new(input)
         .canonicalize()
-        .map_err(|e| format!("无法打开目录：{e}"))?;
+        .map_err(|e| format!("打不开这个文件夹：{e}"))?;
     if !path.is_dir() {
-        return Err("请选择目录".into());
+        return Err("请选一个文件夹".into());
     }
-    let text = path.to_str().ok_or("该目录名称包含不支持的字符")?;
+    let text = path.to_str().ok_or("这个文件夹的名字里有不支持的字符，请换一个文件夹")?;
     let text = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
     } else {
@@ -589,7 +589,7 @@ fn workspace_data(dir: &Path, path: &str) -> Result<PathBuf, String> {
     identifier(&id)?;
     write_json(&dir.join("workspace-ids.json"), &registry)?;
     let result = dir.join("workspaces").join(id);
-    fs::create_dir_all(&result).map_err(|e| format!("无法创建办公数据目录：{e}"))?;
+    fs::create_dir_all(&result).map_err(|e| format!("没能创建整理文件用的数据文件夹：{e}"))?;
     Ok(result)
 }
 
@@ -602,10 +602,10 @@ fn launch_crush(
     pipe_name: &str,
     key: &str,
 ) -> Result<Child, String> {
-    let log = File::create(log).map_err(|e| format!("无法创建办公助手日志：{e}"))?;
+    let log = File::create(log).map_err(|e| format!("没能创建整理文件的日志：{e}"))?;
     let stderr = log
         .try_clone()
-        .map_err(|e| format!("无法创建办公助手日志：{e}"))?;
+        .map_err(|e| format!("没能创建整理文件的日志：{e}"))?;
     Command::new(executable)
         .args(["server", "--host", &format!("npipe:////./pipe/{pipe_name}")])
         .current_dir(dir)
@@ -619,7 +619,7 @@ fn launch_crush(
         .creation_flags(0x08000000)
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("办公助手启动失败：{e}"))
+        .map_err(|e| format!("整理文件功能没能启动：{e}"))
 }
 
 #[cfg(not(windows))]
@@ -631,7 +631,7 @@ fn launch_crush(
     _pipe_name: &str,
     _key: &str,
 ) -> Result<Child, String> {
-    Err("办公窗口目前支持 Windows".into())
+    Err("整理文件目前只支持 Windows".into())
 }
 
 async fn connect_workspace(
@@ -648,7 +648,7 @@ async fn connect_workspace(
             return Ok(lock(&runtime.view).clone());
         }
         if runtime.working() {
-            return Err("请先结束或取消当前办公任务".into());
+            return Err("请等当前任务做完，或者先点「停止任务」".into());
         }
     }
     let executable = binary(app)?;
@@ -714,15 +714,15 @@ async fn connect_workspace(
         {
             let tail = read_log_tail(&log_path, 4);
             return Err(if tail.is_empty() {
-                "办公助手刚启动就退出了，请检查「设置 → 模型」里的 API Key。".into()
+                "整理文件功能刚启动就停了，请检查「设置 → 模型」里的 API Key。".into()
             } else {
-                format!("办公助手刚启动就退出了：{tail}")
+                format!("整理文件功能刚启动就停了：{tail}")
             });
         }
         sleep(Duration::from_millis(100)).await;
     }
     if !ready {
-        return Err("办公助手 20 秒内没启动起来，请稍后再试".into());
+        return Err("整理文件功能 20 秒内没启动起来，请稍后再试".into());
     }
     let version = runtime
         .transport
@@ -731,7 +731,7 @@ async fn connect_workspace(
     let returned_version = version["version"].as_str().unwrap_or_default();
     if returned_version.trim_start_matches('v') != CRUSH_VERSION {
         return Err(format!(
-            "办公助手版本不对（需要 {CRUSH_VERSION}，现在是 {returned_version}），请重新安装小黑"
+            "整理文件的组件版本不对（需要 {CRUSH_VERSION}，现在是 {returned_version}），请重新安装小黑"
         ));
     }
     runtime.attach_workspace().await?;
@@ -785,7 +785,7 @@ async fn consume_stream(
         let Some(frame) = next else {
             break;
         };
-        let frame = frame.map_err(|_| "和办公助手的连接断了，请重新发一次".to_string())?;
+        let frame = frame.map_err(|_| "整理文件那边连接断了，请重新发一次".to_string())?;
         if runtime.closed.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -795,7 +795,7 @@ async fn consume_stream(
             }
         }
     }
-    Err("和办公助手的连接断了，请重新发一次".into())
+    Err("整理文件那边连接断了，请重新发一次".into())
 }
 
 async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: Incoming) {
@@ -944,8 +944,8 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
 /// 连接断了重连不上时给用户的话；办公助手进程自己退出了就附上日志最后几行，方便排查。
 fn crash_message(log_tail: Option<&str>) -> String {
     match log_tail.map(str::trim).filter(|tail| !tail.is_empty()) {
-        Some(tail) => format!("办公助手意外退出了，重新连接可继续之前的会话。最后的日志：{tail}"),
-        None => "办公连接中断。重新连接可继续之前的会话。".into(),
+        Some(tail) => format!("整理文件功能意外停了，点「重新连接」可以接着之前的对话。最后的日志：{tail}"),
+        None => "整理文件那边连接断了，点「重新连接」可以接着之前的对话。".into(),
     }
 }
 
@@ -953,14 +953,14 @@ fn office_only(window: &WebviewWindow) -> Result<(), String> {
     if window.label() == "office" {
         Ok(())
     } else {
-        Err("请在办公窗口操作".into())
+        Err("请在整理文件窗口里操作".into())
     }
 }
 
 #[tauri::command]
 pub async fn office_open(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     if !matches!(window.label(), "main" | "chat" | "office") {
-        return Err("当前窗口无权打开办公窗口".into());
+        return Err("当前窗口无权打开整理文件窗口".into());
     }
     open_office(&app)
 }
@@ -975,7 +975,7 @@ pub fn open_office(app: &AppHandle) -> Result<(), String> {
         "office",
         WebviewUrl::App("index.html?window=office".into()),
     )
-    .title("小黑 · 办公")
+    .title("小黑 · 整理文件")
     .inner_size(1020., 710.)
     .min_inner_size(720., 500.)
     .build()
@@ -1049,7 +1049,7 @@ fn pick_folder(owner: isize) -> Result<Option<String>, String> {
 
 #[cfg(not(windows))]
 fn pick_folder(_owner: isize) -> Result<Option<String>, String> {
-    Err("办公窗口目前支持 Windows".into())
+    Err("整理文件目前只支持 Windows".into())
 }
 
 #[tauri::command]
@@ -1087,7 +1087,7 @@ pub async fn office_test_provider(
         let secret = match key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(k) => k.to_owned(),
             None => load_credential(OFFICE_CREDENTIAL)?
-                .ok_or_else(|| "请先在办公模型设置里填写 API Key".to_string())?,
+                .ok_or_else(|| "还没填 API Key，请先在「设置 → 模型」填好".to_string())?,
         };
         (prof.base_url, secret)
     };
@@ -1096,7 +1096,7 @@ pub async fn office_test_provider(
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| "无法初始化连接测试客户端".to_string())?;
+        .map_err(|_| "没能开始测试连接，请重启小黑再试".to_string())?;
     let url = format!("{}/models", endpoint_base.trim_end_matches('/'));
     let response = client
         .get(url)
@@ -1105,21 +1105,21 @@ pub async fn office_test_provider(
         .await
         .map_err(|e| {
             if e.is_timeout() {
-                "连接办公模型服务超时".to_string()
+                "连接模型超时了，请检查网络后再试".to_string()
             } else {
-                "无法连接办公模型服务".to_string()
+                "连不上模型，请检查网络和接口地址".to_string()
             }
         })?;
     let status = response.status();
     if status.is_success() {
-        Ok("办公模型连接成功".into())
+        Ok("连接成功".into())
     } else {
         let code = status.as_u16();
         Err(match code {
-            401 | 403 => "API Key 无效或缺少权限".into(),
-            402 => "模型账户余额不足".into(),
+            401 | 403 => "API Key 不对，或者用不了这个模型".into(),
+            402 => "模型账户的余额不够了".into(),
             429 => "请求过于频繁，请稍后再试".into(),
-            _ => format!("办公模型接口返回错误（HTTP {code}）"),
+            _ => format!("模型那边返回了错误（错误码 {code}）"),
         })
     }
 }
@@ -1156,7 +1156,7 @@ pub async fn office_save_provider(
     office_only(&window)?;
     let _command = state.command.lock().await;
     if state.current().is_ok_and(|runtime| runtime.working()) {
-        return Err("任务结束后再更换办公模型".into());
+        return Err("等这个任务做完，再换模型".into());
     }
     let profile = ProviderProfile::cleaned(shared, &base_url, &model);
     validate_provider(&profile)?;
@@ -1165,7 +1165,7 @@ pub async fn office_save_provider(
             if raw_key.is_empty() {
                 delete_credential(OFFICE_CREDENTIAL)?;
             } else if raw_key.len() > 2048 {
-                return Err("API Key 太长".into());
+                return Err("API Key 太长了，请检查是不是多粘贴了内容".into());
             } else {
                 save_credential(OFFICE_CREDENTIAL, raw_key)?;
             }
@@ -1201,7 +1201,7 @@ pub async fn office_create_session(
     let _command = state.command.lock().await;
     let runtime = state.current()?;
     if runtime.working() {
-        return Err("请先处理或取消当前任务".into());
+        return Err("请先处理完当前任务，或者点「停止任务」".into());
     }
     let response = runtime
         .transport
@@ -1215,7 +1215,7 @@ pub async fn office_create_session(
         .await?;
     let selected = response["id"]
         .as_str()
-        .ok_or("办公助手没有返回对话信息")?
+        .ok_or("整理文件那边没有回应，请再试一次")?
         .to_owned();
     let sessions = runtime.read_sessions().await?;
     lock(&runtime.view).sessions = sessions;
@@ -1236,14 +1236,14 @@ pub async fn office_view_session(
     let _command = state.command.lock().await;
     let runtime = state.current()?;
     if runtime.working() {
-        return Err("请先处理或取消当前任务".into());
+        return Err("请先处理完当前任务，或者点「停止任务」".into());
     }
     if !lock(&runtime.view)
         .sessions
         .iter()
         .any(|session| session.id == id)
     {
-        return Err("找不到该会话".into());
+        return Err("找不到这段对话".into());
     }
     runtime.show_session(Some(id)).await?;
     refresh_tray(window.app_handle());
@@ -1254,7 +1254,7 @@ pub async fn office_view_session(
 
 async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<(), String> {
     if text.trim().is_empty() || text.len() > 80_000 {
-        return Err("请填写任务内容，单条消息上限为 80 KB".into());
+        return Err("请写下要做的事，一次最多 80 KB（大约 2.6 万个汉字）".into());
     }
     let maybe_session = {
         let view = lock(&runtime.view);
@@ -1263,7 +1263,7 @@ async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<()
             || !view.permissions.is_empty()
             || !view.questions.is_empty()
         {
-            return Err("办公助手正忙，或者正在重新连接，请稍等".into());
+            return Err("整理文件那边正忙，或者正在重新连接，请稍等".into());
         }
         view.session.clone()
     };
@@ -1281,7 +1281,7 @@ async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<()
                 .await?;
             let id = created["id"]
                 .as_str()
-                .ok_or("办公助手没有返回对话信息")?
+                .ok_or("整理文件那边没有回应，请再试一次")?
                 .to_owned();
             if let Ok(sessions) = runtime.read_sessions().await {
                 lock(&runtime.view).sessions = sessions;
@@ -1359,7 +1359,7 @@ pub async fn delegate_direct_file_task(
     {
         let view = lock(&runtime.view);
         if !view.ambient_allowed || view.path.as_deref() != Some(workspace) {
-            return Err("工作区或授权已更改，请重新发送任务".into());
+            return Err("文件夹或权限换过了，请重新发送任务".into());
         }
     }
     send(app, &runtime, text).await
@@ -1390,7 +1390,7 @@ pub async fn office_set_trust(
     let _command = state.command.lock().await;
     let runtime = state.current()?;
     if runtime.working() {
-        return Err("请在任务之间更改信任档位".into());
+        return Err("等这个任务做完，再改「小黑动手前要不要问你」".into());
     }
     let old_trust = lock(&runtime.view).trust;
     let mode = if trust == Trust::Full {
@@ -1458,7 +1458,7 @@ pub async fn office_approve(
 ) -> Result<(), String> {
     office_only(&window)?;
     if !matches!(action.as_str(), "allow" | "allow_session" | "deny") {
-        return Err("无效的审批选择".into());
+        return Err("这个选择无效，请重新点一次".into());
     }
     let _command = state.command.lock().await;
     let runtime = state.current()?;
@@ -1467,7 +1467,7 @@ pub async fn office_approve(
         .iter()
         .find(|p| p["id"].as_str() == Some(&id))
         .cloned()
-        .ok_or("该审批已经结束")?;
+        .ok_or("这一步已经确认过了")?;
     if action == "allow_session" && transport::dangerous_permission(&permission) {
         return Err("这一步有风险，每次都要你单独确认".into());
     }
@@ -1502,7 +1502,7 @@ pub async fn office_answer(
         .iter()
         .any(|question| question["id"].as_str() == Some(&id))
     {
-        return Err("该问题已经结束".into());
+        return Err("这个问题已经回答过了".into());
     }
     let (route, body) = match responses {
         Some(responses) => (
@@ -1533,7 +1533,7 @@ pub async fn office_cancel(
     let selected = lock(&runtime.view)
         .session
         .clone()
-        .ok_or("没有选中的会话")?;
+        .ok_or("还没选中对话")?;
     let id = identifier(&selected)?;
     runtime
         .transport
@@ -1586,10 +1586,10 @@ mod tray_tests {
 
     #[test]
     fn crash_message_carries_the_log_tail_only_when_there_is_one() {
-        assert!(crash_message(None).starts_with("办公连接中断"));
-        assert!(crash_message(Some("  ")).starts_with("办公连接中断"));
+        assert!(crash_message(None).starts_with("整理文件那边连接断了"));
+        assert!(crash_message(Some("  ")).starts_with("整理文件那边连接断了"));
         let message = crash_message(Some("panic: provider not found"));
-        assert!(message.starts_with("办公助手意外退出了"));
+        assert!(message.starts_with("整理文件功能意外停了"));
         assert!(message.ends_with("panic: provider not found"));
     }
 

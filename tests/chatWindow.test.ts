@@ -762,7 +762,7 @@ describe('React ChatWindow', () => {
       openCloudSettings: true,
     });
     expect(diagnoseChatError('402 insufficient_quota: 余额不足')).toMatchObject({
-      title: '账户额度不足或无权限访问',
+      title: '账户余额不够，或者这个 API Key 用不了',
       openCloudSettings: true,
     });
     expect(diagnoseChatError('404 model_not_found: bad-model')).toMatchObject({
@@ -770,11 +770,11 @@ describe('React ChatWindow', () => {
       openCloudSettings: true,
     });
     expect(diagnoseChatError('429 Too Many Requests: rate limit')).toMatchObject({
-      title: '请求过于频繁（触发限流）',
+      title: '发得太快了，模型那边暂时不接',
       openCloudSettings: true,
     });
     expect(diagnoseChatError('request timed out after 15s')).toMatchObject({
-      title: '连接云端模型超时或网络受阻',
+      title: '连不上模型，可能是网络不通',
       openCloudSettings: true,
     });
     expect(diagnoseChatError('云端返回的动作数据不完整')).toMatchObject({
@@ -792,9 +792,9 @@ describe('React ChatWindow', () => {
       });
     }
     expect(diagnoseChatError('模型账户余额不足').openCloudSettings).toBe(true);
-    expect(diagnoseChatError('模型调用频率过高，请稍后再试').title).toBe('请求过于频繁（触发限流）');
-    expect(diagnoseChatError('无法连接云端模型').title).toBe('连接云端模型超时或网络受阻');
-    expect(diagnoseChatError('云端模型响应超时').title).toBe('连接云端模型超时或网络受阻');
+    expect(diagnoseChatError('模型调用频率过高，请稍后再试').title).toBe('发得太快了，模型那边暂时不接');
+    expect(diagnoseChatError('连不上模型，请检查网络').title).toBe('连不上模型，可能是网络不通');
+    expect(diagnoseChatError('模型回复超时了，请重试').title).toBe('连不上模型，可能是网络不通');
   });
 
   it('opens cloud settings sheet when clicking error-open-cloud on a 401 failure', async () => {
@@ -859,10 +859,10 @@ describe('React ChatWindow', () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    expect(notice.textContent).toContain('还没连接 DeepSeek');
+    expect(notice.textContent).toContain('还没填 API Key');
     const send = root.querySelector<HTMLButtonElement>('.xchat-send')!;
     expect(send.disabled).toBe(true);
-    expect(send.title).toContain('连接 DeepSeek');
+    expect(send.title).toContain('填好 API Key');
 
     notice.querySelector<HTMLButtonElement>('[data-action="connect-cloud"]')!.click();
     await vi.waitFor(() => {

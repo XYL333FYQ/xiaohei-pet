@@ -85,7 +85,7 @@ pub fn open_capture(app: &AppHandle) -> Result<(), String> {
     let monitor = app
         .monitor_from_point(cursor.x, cursor.y)
         .map_err(|e| e.to_string())?
-        .ok_or("当前找不到截图显示器")?;
+        .ok_or("找不到要截图的显示器，请重试")?;
     let window = WebviewWindowBuilder::new(
         app,
         "capture",
@@ -170,7 +170,7 @@ pub async fn cmd_finish_capture(
         if !data.image.starts_with("data:image/jpeg;base64,")
             || data.image.len() > crate::cloud::MAX_IMAGE_BYTES
         {
-            return Err("截图格式或大小无效".into());
+            return Err("截图格式不对或太大了，请重新框选".into());
         }
         push_chat_input(
             &app,

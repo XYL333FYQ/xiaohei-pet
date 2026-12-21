@@ -4,10 +4,10 @@ import type { RoamFrequency, RoamRange } from '../../types/protocol';
 export const REMEMBER_PREFS_KEY = 'xiaohei.remember-preferences';
 
 export const SIGNAL_FIELDS: ReadonlyArray<{ key: CompanionSignal; label: string }> = [
-  { key: 'focus', label: '前台应用与标题' },
+  { key: 'focus', label: '你在用的软件' },
   { key: 'music', label: '音乐' },
-  { key: 'power', label: '电源' },
-  { key: 'idle', label: '空闲时长' },
+  { key: 'power', label: '电量和充电' },
+  { key: 'idle', label: '你离开了一会儿' },
 ];
 
 export type BehaviorPresetId = 'quiet_buddy' | 'daily' | 'lively';
@@ -52,7 +52,7 @@ export const SHORTCUT_NAMES: Readonly<Record<string, string>> = {
   capture: '框选截图',
   watch: '暂停陪看',
   chat: '聊天',
-  office: '办公',
+  office: '整理文件',
   focus: '专注',
 };
 
@@ -99,8 +99,8 @@ export function guideSteps(shortcuts: Record<string, string | null | undefined> 
       icon: 'chat',
       title: '和她聊天',
       text: chatKey
-        ? `双击小黑，或者按 ${chatKey}，就能聊天。第一次聊之前，要在设置的「模型」里填好 DeepSeek 的 Key。`
-        : '双击小黑就能聊天。第一次聊之前，要在设置的「模型」里填好 DeepSeek 的 Key。',
+        ? `双击小黑，或者按 ${chatKey}，就能聊天。第一次聊之前，要在「设置 → 模型」里填好 DeepSeek 的 API Key。`
+        : '双击小黑就能聊天。第一次聊之前，要在「设置 → 模型」里填好 DeepSeek 的 API Key。',
     },
     {
       icon: 'menu',

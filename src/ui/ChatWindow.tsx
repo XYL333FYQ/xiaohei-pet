@@ -122,7 +122,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
     msg.includes('额度')
   ) {
     return {
-      title: '账户额度不足或无权限访问',
+      title: '账户余额不够，或者这个 API Key 用不了',
       hint: '账户余额可能用完了，或者这个 API Key 用不了当前模型。可以到「设置 → 模型」看看。',
       openCloudSettings: true,
     };
@@ -151,7 +151,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
     msg.includes('限流')
   ) {
     return {
-      title: '请求过于频繁（触发限流）',
+      title: '发得太快了，模型那边暂时不接',
       hint: '请稍等几秒再点「重新发送」，或者到「设置 → 模型 → 高级」换一个模型。',
       openCloudSettings: true,
     };
@@ -171,7 +171,7 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
     msg.includes('网络')
   ) {
     return {
-      title: '连接云端模型超时或网络受阻',
+      title: '连不上模型，可能是网络不通',
       hint: '请检查网络或代理是否正常，也可以先点「重新发送」再试一次。',
       openCloudSettings: true,
     };
@@ -395,7 +395,7 @@ const ChatWindowApp: React.FC<{
       setAttachmentState(value);
       expiryTimerRef.current = window.setTimeout(() => {
         clearImage();
-        say('截图草稿已过期。');
+        say('这张截图已经失效了，请重新截一次。');
       }, remaining);
     },
     [clearImage, say]
@@ -932,7 +932,7 @@ const ChatWindowApp: React.FC<{
   const handleImageFile = useCallback(
     (file: File) => {
       if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-        say('目前仅支持 JPEG、PNG 或 WebP 图片。');
+        say('只能用 JPG、PNG 或 WebP 格式的图片。');
         return;
       }
       // 文件转成文字发送时会变大约三分之一，所以原图上限是 3 MB（转完约 4 MB）
@@ -947,7 +947,7 @@ const ChatWindowApp: React.FC<{
           say('');
         }
       };
-      reader.onerror = () => say('读取图片文件失败。');
+      reader.onerror = () => say('这张图片读不出来，换一张试试。');
       reader.readAsDataURL(file);
     },
     [say, setImage]
@@ -1501,7 +1501,7 @@ const ChatWindowApp: React.FC<{
                 color: 'var(--text-primary)',
               }}
             >
-              <span className="min-w-0">还没连接 DeepSeek，小黑现在回不了消息。</span>
+              <span className="min-w-0">还没填 API Key，小黑现在回不了消息。</span>
               <button
                 type="button"
                 data-action="connect-cloud"
@@ -1509,7 +1509,7 @@ const ChatWindowApp: React.FC<{
                 className="shrink-0 rounded-[8px] px-2 py-0.5 text-[12px] font-medium"
                 style={{ color: 'var(--accent)' }}
               >
-                去连接
+                去填写
               </button>
             </div>
           )}
@@ -1804,7 +1804,7 @@ const ChatWindowApp: React.FC<{
                   <button
                     type="submit"
                     disabled={sendDisabled}
-                    title={!cloud.chat_configured && ready ? '先连接 DeepSeek 才能发送' : undefined}
+                    title={!cloud.chat_configured && ready ? '先在「设置 → 模型」填好 API Key 才能发送' : undefined}
                     className="apple-btn-primary xchat-send inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[13px] font-medium"
                   >
                     <ArrowUp className="h-3.5 w-3.5" />

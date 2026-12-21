@@ -90,7 +90,7 @@ describe('休息提醒和番茄钟设置（体验找茬 大14、大15、中17）
     expect(isLateNight(2 * 60, 23 * 60 + 30)).toBe(true);
   });
 
-  it('提醒的上限和默认标题只有一套：最长 12 小时，默认“该休息一下啦”', () => {
+  it('提醒的上限和默认标题只有一套：最长 12 小时，默认“该休息一下了”', () => {
     const timer = new CompanionTimer({ onEvent: () => undefined });
     timer.addReminder('  ', 24 * 60);
     const [item] = timer.listReminders();

@@ -29,19 +29,19 @@ import './styles/apple-ui.css';
 export const OFFICE_QUICK_TEMPLATES = [
   {
     label: '整理杂乱文件',
-    prompt: '请先列出当前工作目录的文件结构，并给出合理的分类整理方案；在我确认后再执行移动或重命名。',
+    prompt: '请先列出这个文件夹里有哪些文件，给出一个分类整理的方案；等我确认后再移动或重命名。',
   },
   {
     label: '总结文档要点',
-    prompt: '请扫描当前目录里的主要文档和笔记文件，提炼核心要点并整理成一份清晰摘要。',
+    prompt: '请看看这个文件夹里主要的文档和笔记，把要点整理成一份清楚的摘要。',
   },
   {
     label: '起草一篇文档',
-    prompt: '请帮我在当前目录起草一份结构清晰的 Markdown 文档，主题是：',
+    prompt: '请帮我在这个文件夹里起草一份条理清楚的文档（Markdown 格式），主题是：',
   },
   {
     label: '找出大文件',
-    prompt: '请统计当前目录内体积最大的前 15 个文件或子目录，并标注可能可以清理的临时文件或缓存。',
+    prompt: '请找出这个文件夹里最大的 15 个文件或子文件夹，并标出哪些可能是能清理的临时文件或缓存。',
   },
 ] as const;
 
@@ -303,7 +303,7 @@ const ApprovalCard: React.FC<{
             小黑想做这一步，要你点头
           </div>
           <strong className="mt-0.5 block break-words [overflow-wrap:anywhere] text-[13px] font-semibold leading-snug">
-            {request.description || request.tool_name || '工具请求'}
+            {request.description || request.tool_name || '小黑想做的一步'}
           </strong>
         </div>
       </div>
@@ -850,7 +850,7 @@ const OfficeWindowApp: React.FC<{
           >
             <Briefcase className="h-4 w-4" />
           </div>
-          <h1 className="text-[14px] font-semibold tracking-[-0.01em]">小黑办公</h1>
+          <h1 className="text-[14px] font-semibold tracking-[-0.01em]">整理文件</h1>
           <span
             role="status"
             className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] font-medium"
@@ -928,7 +928,7 @@ const OfficeWindowApp: React.FC<{
                   className="apple-btn-primary inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  <span>重连</span>
+                  <span>重新连接</span>
                 </button>
               )}
             </div>
@@ -1138,7 +1138,7 @@ const OfficeWindowApp: React.FC<{
             >
               <span className="inline-flex items-center gap-1.5">
                 <Cpu className="h-3.5 w-3.5" style={{ color: 'var(--text-secondary)' }} />
-                <span>办公模型</span>
+                <span>整理文件用的模型</span>
               </span>
               {modelOpen ? (
                 <ChevronDown className="h-4 w-4" style={{ color: 'var(--text-secondary)' }} />
@@ -1204,7 +1204,7 @@ const OfficeWindowApp: React.FC<{
                           setKeyInput(e.target.value);
                           setProviderNotice('');
                         }}
-                        placeholder="留空沿用已保存密钥"
+                        placeholder="不填就用已保存的 API Key"
                         className="apple-input px-2.5 py-1.5 text-[12px]"
                       />
                     </label>
@@ -1370,7 +1370,7 @@ const OfficeWindowApp: React.FC<{
                   );
                 }
                 const isUser = msg.role === 'user';
-                const roleLabel = isUser ? '你' : '小黑 · 办公';
+                const roleLabel = isUser ? '你' : '小黑 · 整理文件';
                 return (
                   <article
                     key={msg.id}
@@ -1499,7 +1499,7 @@ const OfficeWindowApp: React.FC<{
             >
               <textarea
                 ref={promptInputRef}
-                aria-label="办公任务"
+                aria-label="要小黑做的事"
                 placeholder={
                   promptDisabled
                     ? '先在左边选一个文件夹…'
@@ -1601,7 +1601,7 @@ export function mountOfficeWindow(container: HTMLElement): () => void {
 export function officeEmptyHint(connected: boolean, hasFolder: boolean): string {
   if (connected) return '把要做的事写在下面，按 Enter 发给小黑；也可以点一个常用任务先填进去。';
   if (hasFolder) {
-    return '文件夹选好了。左边的「离线小工具」现在就能用；想让小黑动手改文件，先在「设置 → 模型」填好 API Key，再点「重连」。';
+    return '文件夹选好了。左边的「离线小工具」现在就能用；想让小黑动手改文件，先在「设置 → 模型」填好 API Key，再点「重新连接」。';
   }
   return '小黑可以帮你整理、总结、改写一个文件夹里的文件。先选一个文件夹，她只会动这个文件夹里的东西。';
 }

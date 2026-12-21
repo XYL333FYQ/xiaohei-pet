@@ -222,7 +222,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
             className="flex items-center gap-2 rounded-[12px] px-3 py-2 text-[13px]"
             style={{ background: 'var(--warning-soft)', color: 'var(--text-primary)' }}
           >
-            <span className="min-w-0 flex-1">陪看要用云端模型看画面，先连接 DeepSeek 才能开始。</span>
+            <span className="min-w-0 flex-1">陪看要用模型看画面，先在「设置 → 模型」填好 API Key 才能开始。</span>
             {onOpenCloudSettings && (
               <button
                 type="button"
@@ -230,7 +230,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
                 onClick={onOpenCloudSettings}
                 className="apple-btn-secondary shrink-0 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
               >
-                去连接
+                去填写
               </button>
             )}
           </div>

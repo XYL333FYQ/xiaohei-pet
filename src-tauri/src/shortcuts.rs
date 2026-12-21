@@ -38,7 +38,7 @@ fn action_label(action: &str) -> &str {
         "capture" => "框选截图",
         "watch" => "暂停陪看",
         "chat" => "聊天",
-        "office" => "办公",
+        "office" => "整理文件",
         "focus" => "专注",
         other => other,
     }

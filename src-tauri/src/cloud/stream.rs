@@ -243,9 +243,9 @@ fn error_detail(value: &Value) -> Option<String> {
         .map(|s| sanitize_prompt_field(s, 120))
         .unwrap_or_default();
     Some(if detail.is_empty() {
-        "云端生成中断，请重试".into()
+        "回复生成到一半断了，请重试".into()
     } else {
-        format!("云端模型报错：{detail}")
+        format!("模型那边出错了：{detail}")
     })
 }
 
@@ -273,7 +273,7 @@ impl Sse {
     fn push(&mut self, bytes: &[u8], emit: &mut impl FnMut(DeltaKind, &str)) -> Result<(), String> {
         self.wire_bytes += bytes.len();
         if self.wire_bytes > 2 * 1024 * 1024 {
-            return Err("云端回复太大".into());
+            return Err("模型的回复太长了，请重试".into());
         }
         for &b in bytes {
             if b != b'\n' {
@@ -288,7 +288,7 @@ impl Sse {
     fn take_line(&mut self, emit: &mut impl FnMut(DeltaKind, &str)) -> Result<(), String> {
         let bytes = std::mem::take(&mut self.line);
         let line = std::str::from_utf8(&bytes)
-            .map_err(|_| "云端回复编码无效")?
+            .map_err(|_| "模型的回复有乱码，请重试")?
             .trim_end_matches('\r');
         if line.is_empty() {
             if !self.event.is_empty() {
@@ -333,7 +333,7 @@ impl Sse {
         let choice = &value["choices"][0];
         if let Some(content) = choice["message"]["content"].as_str() {
             if content.len() > MAX_REPLY_BYTES {
-                return Err("云端回复太大".into());
+                return Err("模型的回复太长了，请重试".into());
             }
             self.raw = content.to_owned();
             let speech = self.speech.update(&self.raw);
@@ -355,7 +355,7 @@ impl Sse {
             self.done = true;
             return Ok(());
         }
-        let value: Value = serde_json::from_str(data).map_err(|_| "云端流式回复格式无效")?;
+        let value: Value = serde_json::from_str(data).map_err(|_| "模型的回复看不懂，请重试")?;
         if let Some(err) = error_detail(&value) {
             return Err(err);
         }
@@ -369,7 +369,7 @@ impl Sse {
         }
         if let Some(s) = delta["content"].as_str() {
             if self.raw.len() + s.len() > MAX_REPLY_BYTES {
-                return Err("云端回复太大".into());
+                return Err("模型的回复太长了，请重试".into());
             }
             self.raw.push_str(s);
             let speech = self.speech.update(&self.raw);
@@ -383,7 +383,7 @@ impl Sse {
                 self.salvaged_on_length = true;
                 self.stopped = true;
             } else if reason != "stop" {
-                return Err("云端回复未完整生成，请重试".into());
+                return Err("回复没生成完，请重试".into());
             } else {
                 self.stopped = true;
             }
@@ -401,9 +401,9 @@ pub(super) async fn receive(
     while !sse.done {
         let Some(chunk) = response.chunk().await.map_err(|e| {
             if e.is_timeout() {
-                "云端模型响应超时"
+                "模型回复超时了，请重试"
             } else {
-                "读取云端回复中断"
+                "回复传到一半断了，请重试"
             }
         })?
         else {
@@ -414,7 +414,7 @@ pub(super) async fn receive(
     sse.end(&mut emit)?;
     // 收到 finish_reason 就算生成完整；有的兼容服务不发 [DONE] 直接断开
     if !sse.stopped {
-        return Err("云端回复中断，请重试".into());
+        return Err("回复传到一半断了，请重试".into());
     }
     match parse_reply(&sse.raw, context) {
         Ok(reply) => Ok(reply),

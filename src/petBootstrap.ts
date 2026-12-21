@@ -493,7 +493,7 @@ export async function bootstrapPetWindow(): Promise<void> {
 
     const animSelect = createAppleDropdown(
       '基础动作',
-      BASE_ANIMS.map((anim) => ({ value: anim, label: `动作: ${anim}` })),
+      BASE_ANIMS.map((anim) => ({ value: anim, label: `动作：${anim}` })),
       'idle',
       (val) => {
         petFSM.notifyActivity();
@@ -504,8 +504,8 @@ export async function bootstrapPetWindow(): Promise<void> {
     const clipSelect = createAppleDropdown(
       'VRMA 动捕片段',
       [
-        { value: '', label: '动捕: 默认' },
-        ...listVrmaClips().map((clip) => ({ value: clip.id, label: `动捕: ${clip.label}` })),
+        { value: '', label: '动捕：默认' },
+        ...listVrmaClips().map((clip) => ({ value: clip.id, label: `动捕：${clip.label}` })),
       ],
       '',
       (clipId) => {
@@ -519,7 +519,7 @@ export async function bootstrapPetWindow(): Promise<void> {
 
     const eyeSelect = createAppleDropdown(
       '眼部表情',
-      EYE_STYLES.map((eye) => ({ value: eye, label: `表情: ${eye}` })),
+      EYE_STYLES.map((eye) => ({ value: eye, label: `表情：${eye}` })),
       'normal',
       (val) => {
         petFSM.notifyActivity();
@@ -528,23 +528,23 @@ export async function bootstrapPetWindow(): Promise<void> {
       }
     );
 
-    speechBtn = makeBtn('说话口型: 关', () => {
+    speechBtn = makeBtn('说话口型：关', () => {
       petFSM.notifyActivity();
       currentSpeech = !currentSpeech;
       formCoordinator.getAdapter()?.setSpeechActive(currentSpeech);
       if (speechBtn) {
-        speechBtn.textContent = currentSpeech ? '说话口型: 开' : '说话口型: 关';
+        speechBtn.textContent = currentSpeech ? '说话口型：开' : '说话口型：关';
         speechBtn.style.background = currentSpeech ? '#2e7d5b' : '#262b36';
       }
     });
 
-    heixiuBtn = makeBtn('黑咻: 0', () => {
+    heixiuBtn = makeBtn('黑咻：0', () => {
       petFSM.notifyActivity();
       const nextCount = (heixiu.getCount() + 1) % 4;
       heixiu.setCount(nextCount);
       heixiu.setSignText(nextCount > 0 ? '在这里！' : undefined);
       if (heixiuBtn) {
-        heixiuBtn.textContent = `黑咻: ${nextCount}`;
+        heixiuBtn.textContent = `黑咻：${nextCount}`;
       }
     });
 
@@ -553,17 +553,17 @@ export async function bootstrapPetWindow(): Promise<void> {
       void heixiu.playPortalTransition(() => undefined);
     });
 
-    interactionBtn = makeBtn('左键: 360°视角', () => {
+    interactionBtn = makeBtn('左键：360°视角', () => {
       stage0OrbitMode = !stage0OrbitMode;
       if (interactionBtn) {
         interactionBtn.textContent = stage0OrbitMode
-          ? '左键: 360°视角'
-          : '左键: 摸头/互动';
+          ? '左键：360°视角'
+          : '左键：摸头/互动';
         interactionBtn.style.background = stage0OrbitMode ? '#262b36' : '#6c4fd6';
       }
     });
 
-    backdropBtn = makeBtn('背景: 深灰', () => {
+    backdropBtn = makeBtn('背景：深灰', () => {
       stage0GridBackdrop = !stage0GridBackdrop;
       if (stage0GridBackdrop) {
         document.body.style.background =
@@ -572,7 +572,7 @@ export async function bootstrapPetWindow(): Promise<void> {
         document.body.style.background = '#2c303a';
       }
       if (backdropBtn) {
-        backdropBtn.textContent = stage0GridBackdrop ? '背景: 网格' : '背景: 深灰';
+        backdropBtn.textContent = stage0GridBackdrop ? '背景：网格' : '背景：深灰';
       }
     });
 
@@ -753,7 +753,7 @@ export async function bootstrapPetWindow(): Promise<void> {
   dropChatBtn.style.cssText = 'border:none;border-radius:8px;padding:4px 9px;background:var(--xh-bubble-accent);color:#fff;font:inherit;cursor:pointer;';
   const dropOfficeBtn = document.createElement('button');
   dropOfficeBtn.type = 'button';
-  dropOfficeBtn.textContent = '交给办公处理';
+  dropOfficeBtn.textContent = '交给小黑整理';
   dropOfficeBtn.style.cssText = 'border:1px solid var(--xh-bubble-border);border-radius:8px;padding:4px 9px;background:var(--xh-bubble-raised);color:var(--xh-bubble-text);font:inherit;cursor:pointer;';
   const dropDismissBtn = document.createElement('button');
   dropDismissBtn.type = 'button';

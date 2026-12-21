@@ -191,7 +191,7 @@ describe('第 3 轮：办公任务长度按字节算，和后端 80 KB 上限一
     const root = document.body.appendChild(document.createElement('div'));
     const unmount = mountOfficeWindow(root);
     const textarea = await waitFor(() => {
-      const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]');
+      const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]');
       expect(el?.disabled).toBe(false);
       return el!;
     });
