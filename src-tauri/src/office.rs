@@ -38,6 +38,7 @@ use uuid::Uuid;
 const CRUSH_VERSION: &str = "0.102.0";
 const OFFICE_CREDENTIAL: &str = "office-provider";
 const HISTORY_LIMIT: usize = 240;
+const MESSAGE_THROTTLE: Duration = Duration::from_millis(60);
 
 pub struct OfficeState {
     dir: PathBuf,
@@ -311,6 +312,8 @@ struct OfficeRuntime {
     run: Mutex<Option<String>>,
     view: Mutex<OfficeView>,
     last_message_broadcast: Mutex<Option<Instant>>,
+    /// 有一条消息更新因为节流还没推给办公窗口。
+    message_pending: AtomicBool,
 }
 
 impl OfficeRuntime {
@@ -509,6 +512,7 @@ fn refresh_tray(app: &AppHandle) {
 }
 
 fn broadcast(app: &AppHandle, runtime: &OfficeRuntime) {
+    runtime.message_pending.store(false, Ordering::Release);
     let snapshot = {
         let mut view = lock(&runtime.view);
         view.revision = view.revision.wrapping_add(1);
@@ -666,6 +670,7 @@ async fn connect_workspace(
             ..Default::default()
         }),
         last_message_broadcast: Mutex::new(None),
+        message_pending: AtomicBool::new(false),
     });
     let mut ready = false;
     for _ in 0..200 {
@@ -737,8 +742,26 @@ async fn consume_stream(
     mut stream: Incoming,
 ) -> Result<(), String> {
     let mut frames = SseFrames::default();
-    while let Some(frame) = stream.frame().await {
-        let frame = frame.map_err(|e| e.to_string())?;
+    loop {
+        // 消息按 60ms 节流推送；节流掉的最后一段要补推，不然工具跑起来之前那几个字会一直不显示。
+        let next = if runtime.message_pending.load(Ordering::Acquire) {
+            match tokio::time::timeout(MESSAGE_THROTTLE, stream.frame()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    if runtime.closed.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    broadcast(app, runtime);
+                    continue;
+                }
+            }
+        } else {
+            stream.frame().await
+        };
+        let Some(frame) = next else {
+            break;
+        };
+        let frame = frame.map_err(|_| "和办公助手的连接断了，请重新发一次".to_string())?;
         if runtime.closed.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -877,7 +900,8 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
     if let Some(status) = status {
         if event_type == Some("message") {
             let mut last = lock(&runtime.last_message_broadcast);
-            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(60)) {
+            if last.is_some_and(|t| t.elapsed() < MESSAGE_THROTTLE) {
+                runtime.message_pending.store(true, Ordering::Release);
                 return;
             }
             *last = Some(Instant::now());
