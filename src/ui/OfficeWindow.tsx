@@ -142,6 +142,18 @@ const TRUST_DESCRIPTIONS: Record<Trust, string> = {
   full: '小黑会直接改文件、运行一部分命令，不再先问你。只在你放心的文件夹里打开。',
 };
 
+/**
+ * 把从聊天带进来的任务放进输入框：输入框空着就直接放；已经写了字就接在后面，
+ * 不冲掉用户写的东西；同一段已经在里面了就不重复接。
+ */
+export function mergeOfficePrompt(existing: string, incoming: string): string {
+  const add = incoming.trim();
+  if (!add) return existing;
+  if (!existing.trim()) return incoming;
+  if (existing.includes(add)) return existing;
+  return `${existing.trimEnd()}\n\n${incoming}`;
+}
+
 function draftKey(path: string | null, session: string | null): string {
   return 'xiaohei.office.draft.' + JSON.stringify([path, session]);
 }
@@ -557,6 +569,8 @@ const OfficeWindowApp: React.FC<{
   const pendingRef = useRef(false);
   const viewRef = useRef<OfficeView>(INITIAL_VIEW);
   const promptRef = useRef('');
+  /** 从聊天带进来、还没记进某个对话草稿的任务 */
+  const pendingPrefillRef = useRef('');
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const lastSessionRef = useRef<string | null>(null);
   const historyRef = useRef<HTMLDivElement>(null);
@@ -579,7 +593,16 @@ const OfficeWindowApp: React.FC<{
       }
       if (cur.path !== next.path || cur.session !== next.session) {
         storeDraftFor(cur.path, cur.session, promptRef.current);
-        const restored = next.path && next.session ? readLocal(draftKey(next.path, next.session)) || '' : '';
+        let restored = next.path && next.session ? readLocal(draftKey(next.path, next.session)) || '' : '';
+        // 窗口刚打开时从聊天带进来的任务还没落到哪个对话里：以前这里读出空草稿把它冲掉了
+        const prefill = pendingPrefillRef.current;
+        if (prefill) {
+          restored = mergeOfficePrompt(restored, prefill);
+          if (next.path && next.session) {
+            storeDraftFor(next.path, next.session, restored);
+            pendingPrefillRef.current = '';
+          }
+        }
         promptRef.current = restored;
         setPrompt(restored);
       }
@@ -638,6 +661,7 @@ const OfficeWindowApp: React.FC<{
     const initialPrefill = readLocal('xiaohei.office.prefill');
     if (initialPrefill?.trim()) {
       writeLocal('xiaohei.office.prefill', null);
+      pendingPrefillRef.current = initialPrefill;
       promptRef.current = initialPrefill;
       setPrompt(initialPrefill);
     }
@@ -665,9 +689,13 @@ const OfficeWindowApp: React.FC<{
         }),
         listen<{ prompt?: string }>('evt_office_prefill', ({ payload }) => {
           if (active && !closedRef.current && payload?.prompt?.trim()) {
-            const text = payload.prompt;
+            // 窗口开着时又带进来一条：接在已写的字后面，并记进当前对话的草稿
+            const text = mergeOfficePrompt(promptRef.current, payload.prompt);
             promptRef.current = text;
             setPrompt(text);
+            const cur = viewRef.current;
+            if (cur.path && cur.session) storeDraftFor(cur.path, cur.session, text);
+            else pendingPrefillRef.current = mergeOfficePrompt(pendingPrefillRef.current, payload.prompt);
           }
         }),
       ]);
