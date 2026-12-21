@@ -55,4 +55,24 @@ describe('第 2 轮：离线小工具换文件夹', () => {
     expect(host.querySelector('[data-action="local-organize-apply"]')).toBeNull();
     expect(host.textContent).not.toContain('old.txt');
   });
+
+  it('出错用红字提醒，普通说明（没找到）还是灰字', async () => {
+    tauri.invoke.mockRejectedValueOnce(new Error('这个文件夹打不开了'));
+    const host = document.body.appendChild(document.createElement('div'));
+    root = createRoot(host);
+    render('D:/A');
+    click(host, '[data-action="toggle-quick-tools"]');
+    click(host, '[data-action="local-overview"]');
+    const msg = () => host.querySelector<HTMLElement>('[data-field="quick-tools-msg"]');
+    await vi.waitFor(() => expect(msg()?.textContent).toBe('这个文件夹打不开了'));
+    expect(msg()!.getAttribute('role')).toBe('alert');
+    expect(msg()!.style.color).toBe('var(--danger)');
+
+    tauri.invoke.mockResolvedValueOnce([]);
+    click(host, '[data-tool-tab="organize"]');
+    click(host, '[data-action="local-organize-preview"]');
+    await vi.waitFor(() => expect(msg()?.textContent).toContain('已经很整齐'));
+    expect(msg()!.getAttribute('role')).toBe('status');
+    expect(msg()!.style.color).toBe('var(--text-secondary)');
+  });
 });

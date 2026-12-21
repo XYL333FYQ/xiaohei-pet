@@ -71,6 +71,12 @@ export const QuickToolsPanel: React.FC<{
   const [tab, setTab] = useState<'overview' | 'search' | 'organize'>('overview');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  /** 出错时用红字，和“没找到”“已归类”这类普通说明区分开 */
+  const [msgIsError, setMsgIsError] = useState(false);
+  const showError = (err: unknown) => {
+    setMsgIsError(true);
+    setMsg(err instanceof Error ? err.message : String(err));
+  };
 
   const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -94,10 +100,11 @@ export const QuickToolsPanel: React.FC<{
     const isCurrent = () => pathRef.current === requestPath;
     setBusy(true);
     setMsg('');
+    setMsgIsError(false);
     try {
       await fn(isCurrent);
     } catch (err) {
-      if (isCurrent()) setMsg(err instanceof Error ? err.message : String(err));
+      if (isCurrent()) showError(err);
     } finally {
       setBusy(false);
     }
@@ -107,7 +114,7 @@ export const QuickToolsPanel: React.FC<{
     void invoke('office_open_workspace_item', {
       workspacePath,
       relPath,
-    }).catch((err) => setMsg(err instanceof Error ? err.message : String(err)));
+    }).catch(showError);
   };
 
   return (
@@ -388,7 +395,12 @@ export const QuickToolsPanel: React.FC<{
           )}
 
           {msg && (
-            <p role="status" className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+            <p
+              role={msgIsError ? 'alert' : 'status'}
+              data-field="quick-tools-msg"
+              className="break-words text-[12px] [overflow-wrap:anywhere]"
+              style={{ color: msgIsError ? 'var(--danger)' : 'var(--text-secondary)' }}
+            >
               {msg}
             </p>
           )}
