@@ -133,7 +133,10 @@ mod platform {
         Win32::{
             Foundation::{CloseHandle, HGLOBAL, HWND},
             System::{
-                DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+                DataExchange::{
+                    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+                    RegisterClipboardFormatW,
+                },
                 Memory::{GlobalLock, GlobalSize, GlobalUnlock},
                 Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
                 SystemInformation::GetTickCount64,
@@ -361,6 +364,36 @@ mod platform {
             });
     }
 
+    /// 密码管理器（1Password、KeePass、Bitwarden 等）复制密码时会给剪贴板打上
+    /// 「别被剪贴板监视/历史记录读走」的标记，小黑也照这个约定不读。调用前要先打开剪贴板。
+    fn clipboard_marked_private() -> bool {
+        use windows::core::w;
+        // 微软文档里约定的两个格式；「Clipboard Viewer Ignore」剪贴板工具自己也会打，不算。
+        let exclude =
+            unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+        if exclude != 0 && unsafe { IsClipboardFormatAvailable(exclude) }.is_ok() {
+            return true;
+        }
+        let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
+        if history == 0 || unsafe { IsClipboardFormatAvailable(history) }.is_err() {
+            return false;
+        }
+        let Ok(handle) = (unsafe { GetClipboardData(history) }) else {
+            return false;
+        };
+        let handle = HGLOBAL(handle.0);
+        if unsafe { GlobalSize(handle) } < std::mem::size_of::<u32>() {
+            return false;
+        }
+        let ptr = unsafe { GlobalLock(handle) }.cast::<u32>();
+        if ptr.is_null() {
+            return false;
+        }
+        let allowed = unsafe { ptr.read_unaligned() };
+        let _ = unsafe { GlobalUnlock(handle) };
+        allowed == 0
+    }
+
     pub fn clipboard_text() -> Result<String, String> {
         struct Clipboard;
         impl Drop for Clipboard {
@@ -373,6 +406,9 @@ mod platform {
         const MAX_CLIPBOARD_BYTES: usize = 16_000;
         unsafe { OpenClipboard(None) }.map_err(|_| "剪贴板忙，请重试".to_string())?;
         let _clipboard = Clipboard;
+        if clipboard_marked_private() {
+            return Err(super::PRIVATE_CLIPBOARD.into());
+        }
         let handle = match unsafe { GetClipboardData(CF_UNICODETEXT) } {
             Ok(handle) => HGLOBAL(handle.0),
             Err(_) => return Ok(String::new()),
@@ -396,6 +432,9 @@ mod platform {
         Ok(text[..end].to_owned())
     }
 }
+
+#[cfg(windows)]
+const PRIVATE_CLIPBOARD: &str = "剪贴板里是密码管理器复制的内容，小黑不读；需要的话请手动粘贴";
 
 pub(crate) fn clipboard_text_internal() -> Result<String, String> {
     #[cfg(windows)]
