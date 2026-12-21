@@ -43,6 +43,9 @@ const PANEL_INPUT: Record<string, PendingChatInput[]> = {
   onboarding: [{ kind: 'onboarding' }],
 };
 
+let previewOfficeTrust: 'plan' | 'ask' | 'full' = 'ask';
+let previewOfficeRevision = 1;
+
 const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
   cmd_cloud_status: () => ({ chat_configured: true, model: 'deepseek-flash', base_url: 'https://api.deepseek.com' }),
   cmd_chat_conversations: () => [
@@ -91,12 +94,19 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
     ],
     permissions: [],
     questions: [],
-    trust: 'ask',
+    trust: previewOfficeTrust,
     ambientAllowed: false,
     busy: false,
     problem: null,
-    revision: 1,
+    revision: previewOfficeRevision,
   }),
+  // 预览里也能点信任档位（含「不用问我」的确认），不至于点了报错
+  office_set_trust: (args) => {
+    const next = args?.trust;
+    if (next === 'plan' || next === 'ask' || next === 'full') previewOfficeTrust = next;
+    previewOfficeRevision += 1;
+    return handlers.office_status();
+  },
   office_get_provider: () => ({ shared: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', hasKey: true }),
   office_check_binary_status: () => ({ ok: true }),
 };
