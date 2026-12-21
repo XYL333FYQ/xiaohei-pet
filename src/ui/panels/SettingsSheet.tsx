@@ -213,8 +213,20 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   useEffect(() => {
     if (!open) return;
     setStatusMsg('');
+    // 上次改了没点保存就关掉的内容不留着：不然再打开看着像已经保存了，
+    // 没保存的 API Key 也一直躺在输入框里
+    setBaseUrlInput(cloud.base_url || DEFAULT_DEEPSEEK_BASE_URL);
+    setModelInput(cloud.model || 'deepseek-flash');
+    setKeyInput('');
+    setEditingMemoryId(undefined);
+    setMemoryDraft('');
     void loadGeneralData();
   }, [open]);
+
+  // 换页签时清掉上一页的提示（比如模型页的“连接成功”不该挂在通用页底部）
+  useEffect(() => {
+    setStatusMsg('');
+  }, [activeTab]);
 
   useEffect(() => {
     let cancelled = false;
