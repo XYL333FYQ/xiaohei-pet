@@ -1,0 +1,148 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mountOfficeWindow, type OfficeView } from '../src/ui/OfficeWindow';
+
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: tauri.listen }));
+
+function setControlValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function makeView(overrides: Partial<OfficeView> = {}): OfficeView {
+  return {
+    path: 'D:/demo',
+    connected: true,
+    sessions: [],
+    session: 'sess-1',
+    messages: [],
+    permissions: [],
+    questions: [],
+    trust: 'ask',
+    ambientAllowed: false,
+    busy: false,
+    problem: null,
+    revision: 1,
+    ...overrides,
+  };
+}
+
+function mockBackend(view: OfficeView, extra: (cmd: string) => unknown = () => undefined) {
+  tauri.invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === 'office_get_provider') {
+      return { shared: false, baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', hasKey: true };
+    }
+    if (cmd === 'office_check_binary_status') return { ready: true, version: '1', pathHint: '', guide: '' };
+    const res = extra(cmd);
+    if (res !== undefined) return res;
+    return view;
+  });
+}
+
+beforeEach(() => {
+  const store = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  document.body.innerHTML = '';
+});
+
+describe('第 2 轮：整理文件窗口找茬', () => {
+  it('点常用任务不会冲掉已经写好的字，而是接在后面', async () => {
+    mockBackend(makeView());
+    const root = document.body.appendChild(document.createElement('div'));
+    const unmount = mountOfficeWindow(root);
+    const textarea = await vi.waitFor(() => {
+      const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]');
+      expect(el?.disabled).toBe(false);
+      expect(root.querySelector('[data-office-template]')).not.toBeNull();
+      return el!;
+    });
+    setControlValue(textarea, '只看 D 盘的照片文件夹');
+    await vi.waitFor(() => expect(textarea.value).toBe('只看 D 盘的照片文件夹'));
+
+    root.querySelector<HTMLButtonElement>('[data-office-template="找出大文件"]')!.click();
+    await vi.waitFor(() => {
+      expect(textarea.value).toContain('只看 D 盘的照片文件夹');
+      expect(textarea.value).toContain('体积最大的前 15 个');
+    });
+    unmount();
+  });
+
+  it('审批卡片用大白话；风险说明和真正锁住的操作一致；空对话列表措辞统一', async () => {
+    mockBackend(
+      makeView({
+        permissions: [
+          { id: 'p1', tool_name: 'bash', description: '运行 npm test', action: 'exec' },
+        ],
+      })
+    );
+    const root = document.body.appendChild(document.createElement('div'));
+    const unmount = mountOfficeWindow(root);
+    await vi.waitFor(() => expect(root.textContent).toContain('运行 npm test'));
+    const text = root.textContent ?? '';
+    expect(text).not.toContain('需要工具权限确认');
+    expect(text).toContain('小黑想做这一步，要你点头');
+    // 改文件（edit/write）其实可以“这次对话里都允许”，说明里不能说它也被锁住
+    expect(text).not.toContain('文件修改');
+    expect(text).toContain('删除文件或运行命令这类操作，每次都要你单独点“允许”');
+    expect(text).toContain('还没有对话');
+    expect(text).not.toContain('暂无会话');
+    unmount();
+  });
+
+  it('测试连接的结果在改了设置或保存后就清掉，不再挂着说旧设置', async () => {
+    mockBackend(makeView(), (cmd) => {
+      if (cmd === 'office_test_provider') return '连接成功，可以用了';
+      if (cmd === 'office_save_provider') {
+        return { shared: false, baseUrl: 'https://example.com/v1', model: 'deepseek-flash', hasKey: true };
+      }
+      return undefined;
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const unmount = mountOfficeWindow(root);
+
+    // 已经填了 Key，模型面板默认收起，先展开
+    const toggle = await vi.waitFor(() => {
+      const btn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('办公模型'));
+      expect(btn).toBeDefined();
+      return btn!;
+    });
+    toggle.click();
+    const testBtn = await vi.waitFor(() => {
+      const btn = root.querySelector<HTMLButtonElement>('[data-action="office-test-provider"]');
+      expect(btn?.disabled).toBe(false);
+      return btn!;
+    });
+    testBtn.click();
+    await vi.waitFor(() => expect(root.textContent).toContain('连接成功，可以用了'));
+
+    const endpoint = root.querySelector<HTMLInputElement>('input[type="url"]')!;
+    setControlValue(endpoint, 'https://example.com/v1');
+    await vi.waitFor(() => expect(root.textContent).not.toContain('连接成功，可以用了'));
+
+    testBtn.click();
+    await vi.waitFor(() => expect(root.textContent).toContain('连接成功，可以用了'));
+    const save = Array.from(root.querySelectorAll<HTMLButtonElement>('button[type="submit"]')).find((b) =>
+      b.textContent?.includes('保存模型')
+    )!;
+    save.click();
+    await vi.waitFor(() => {
+      expect(tauri.invoke).toHaveBeenCalledWith('office_save_provider', expect.anything());
+      expect(root.textContent).not.toContain('连接成功，可以用了');
+    });
+    unmount();
+  });
+});

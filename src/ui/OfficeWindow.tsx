@@ -298,8 +298,8 @@ const ApprovalCard: React.FC<{
           <ShieldAlert className="h-4 w-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: hasDanger ? 'var(--danger)' : 'var(--warning)' }}>
-            需要工具权限确认
+          <div className="text-[12px] font-semibold" style={{ color: hasDanger ? 'var(--danger)' : 'var(--warning)' }}>
+            小黑想做这一步，要你点头
           </div>
           <strong className="mt-0.5 block break-words [overflow-wrap:anywhere] text-[13px] font-semibold leading-snug">
             {request.description || request.tool_name || '工具请求'}
@@ -378,7 +378,7 @@ const ApprovalCard: React.FC<{
       </div>
       {isDangerous && (
         <p className="text-[11px]" style={{ color: 'var(--danger)' }}>
-          涉及文件修改、删除或命令行执行的操作已锁定为仅允许单次审批。
+          删除文件或运行命令这类操作，每次都要你单独点“允许”。
         </p>
       )}
     </article>
@@ -770,6 +770,8 @@ const OfficeWindowApp: React.FC<{
 
   const handleSaveProvider = (e: React.FormEvent) => {
     e.preventDefault();
+    // 上一次“测试连接”的结果说的是旧设置，保存时先清掉
+    setProviderNotice('');
     void runOperation(async () => {
       const nextProfile = await invoke<ProviderView>('office_save_provider', {
         shared: sourceShared,
@@ -998,7 +1000,7 @@ const OfficeWindowApp: React.FC<{
             <nav aria-label="整理文件的对话" className="flex max-h-40 flex-col gap-1 overflow-y-auto apple-scroll">
               {view.sessions.length === 0 ? (
                 <p className="py-2 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                  暂无会话
+                  还没有对话
                 </p>
               ) : (
                 view.sessions.map((s) => {
@@ -1059,7 +1061,10 @@ const OfficeWindowApp: React.FC<{
                 <SegmentedControl
                   ariaLabel="用哪套模型设置"
                   value={sourceShared ? 'shared' : 'separate'}
-                  onChange={(v) => setSourceShared(v === 'shared')}
+                  onChange={(v) => {
+                    setSourceShared(v === 'shared');
+                    setProviderNotice('');
+                  }}
                   options={[
                     { value: 'shared', label: '沿用聊天' },
                     { value: 'separate', label: '单独设置' },
@@ -1073,7 +1078,10 @@ const OfficeWindowApp: React.FC<{
                       <input
                         type="url"
                         value={endpointInput}
-                        onChange={(e) => setEndpointInput(e.target.value)}
+                        onChange={(e) => {
+                          setEndpointInput(e.target.value);
+                          setProviderNotice('');
+                        }}
                         placeholder="https://api.deepseek.com/v1"
                         className="apple-input px-2.5 py-1.5 text-[12px] font-mono"
                       />
@@ -1083,7 +1091,10 @@ const OfficeWindowApp: React.FC<{
                       <input
                         type="text"
                         value={modelInput}
-                        onChange={(e) => setModelInput(e.target.value)}
+                        onChange={(e) => {
+                          setModelInput(e.target.value);
+                          setProviderNotice('');
+                        }}
                         placeholder="deepseek-flash"
                         className="apple-input px-2.5 py-1.5 text-[12px] font-mono"
                       />
@@ -1094,7 +1105,10 @@ const OfficeWindowApp: React.FC<{
                         type="password"
                         autoComplete="off"
                         value={keyInput}
-                        onChange={(e) => setKeyInput(e.target.value)}
+                        onChange={(e) => {
+                          setKeyInput(e.target.value);
+                          setProviderNotice('');
+                        }}
                         placeholder="留空沿用已保存密钥"
                         className="apple-input px-2.5 py-1.5 text-[12px]"
                       />
@@ -1205,9 +1219,11 @@ const OfficeWindowApp: React.FC<{
                         disabled={blocked}
                         data-office-template={tpl.label}
                         onClick={() => {
-                          promptRef.current = tpl.prompt;
-                          setPrompt(tpl.prompt);
-                          storeDraftFor(viewRef.current.path, viewRef.current.session, tpl.prompt);
+                          // 已经写了字就把模板接在后面，不冲掉用户自己写的内容
+                          const text = mergeOfficePrompt(promptRef.current, tpl.prompt);
+                          promptRef.current = text;
+                          setPrompt(text);
+                          storeDraftFor(viewRef.current.path, viewRef.current.session, text);
                           promptInputRef.current?.focus();
                         }}
                         className="rounded-full border px-3 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors disabled:opacity-50"
