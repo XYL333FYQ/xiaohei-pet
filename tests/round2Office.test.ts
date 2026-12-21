@@ -145,4 +145,23 @@ describe('第 2 轮：整理文件窗口找茬', () => {
     });
     unmount();
   });
+
+  it('过程卡片和问题卡片不用“工具输出”“取消问题”这类说法', async () => {
+    mockBackend(
+      makeView({
+        messages: [{ id: 't1', role: 'tool', text: 'ok', tools: ['ls', 'grep'] }],
+        questions: [{ id: 'q1', questions: [{ id: 'i1', type: 'text', question: '新文件夹叫什么？' }] }],
+      })
+    );
+    const root = document.body.appendChild(document.createElement('div'));
+    const unmount = mountOfficeWindow(root);
+    await vi.waitFor(() => expect(root.textContent).toContain('新文件夹叫什么？'));
+    const text = root.textContent ?? '';
+    expect(text).toContain('运行结果 · ls · grep');
+    expect(text).not.toContain('工具输出');
+    expect(text).not.toContain('取消问题');
+    expect(text).toContain('先不回答');
+    expect(root.querySelector('[aria-label="对话记录"]')).not.toBeNull();
+    unmount();
+  });
 });

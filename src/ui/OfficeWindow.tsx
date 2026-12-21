@@ -182,8 +182,8 @@ const CollapsibleToolOutput: React.FC<{ msg: OfficeMessage }> = ({ msg }) => {
     (msg.tools.length ? msg.tools.join(' · ') : '处理过程');
   const titleLabel =
     msg.role === 'tool'
-      ? `工具输出${msg.tools.length ? ` · ${msg.tools.join(', ')}` : ''}`
-      : '过程参考与文件读取内容';
+      ? `运行结果${msg.tools.length ? ` · ${msg.tools.join(' · ')}` : ''}`
+      : '小黑读到的文件内容';
 
   return (
     <div
@@ -526,7 +526,7 @@ const QuestionCard: React.FC<{
           onClick={() => onSubmit(question.id, null)}
           className="apple-btn-secondary rounded-[12px] px-3 py-1.5 text-[13px] font-medium"
         >
-          取消问题
+          先不回答
         </button>
         <button
           type="submit"
@@ -1199,7 +1199,7 @@ const OfficeWindowApp: React.FC<{
         <main className="xoffice-main flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div
             ref={historyRef}
-            aria-label="消息和工具输出"
+            aria-label="对话记录"
             className="apple-scroll xoffice-history flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4"
           >
             {view.messages.length === 0 ? (
