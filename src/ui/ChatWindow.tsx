@@ -854,6 +854,12 @@ const ChatWindowApp: React.FC<{
       const latestReasoning = activeTurnRef.current?.reasoningText || undefined;
       conversationIdRef.current = reply.conversation_id;
       setConversationId(reply.conversation_id);
+      if (previousConvId !== reply.conversation_id) {
+        // 新对话第一条回来才有编号：回答中提前写的下一条（含快捷键放进来的剪贴板文字）
+        // 原来记在“新对话”名下，搬到这个对话里，不然下次点“新对话”还会冒出这段旧草稿
+        putDraft(previousConvId, '');
+        putDraft(reply.conversation_id, draftTextRef.current);
+      }
       setMessages((prev) => [
         ...prev,
         reply.user,

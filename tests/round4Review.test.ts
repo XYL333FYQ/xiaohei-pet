@@ -153,3 +153,38 @@ describe('第 4 轮复查：停止 / 切换时截图不挂到后写的那条上'
     close();
   });
 });
+
+describe('第 4 轮复查：新对话的第一条回答中提前写的下一条', () => {
+  it('回答回来后草稿跟着搬到这个对话，点“新对话”不会冒出这段旧字', async () => {
+    let resolveSend: (v: unknown) => void = () => undefined;
+    tauri.invoke.mockImplementation(async (cmd: string, args?: { conversationId?: number }) => {
+      if (cmd === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
+      if (cmd === 'cmd_chat_history') return { conversation_id: args?.conversationId ?? null, messages: [] };
+      if (cmd === 'cmd_chat_conversations') return [];
+      if (cmd === 'cmd_chat_send') return new Promise((r) => { resolveSend = r; });
+      return [];
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await waitFor(() => expect(tauri.handlers.has('evt_cloud_clipboard')).toBe(true));
+    const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
+    setControlValue(input, '你好');
+    root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
+    tauri.handlers.get('evt_cloud_clipboard')!({ payload: { text: '回答中贴进来的' } });
+    await waitFor(() => expect(input.value).toBe('回答中贴进来的'));
+    expect(localStorage.getItem('xiaohei.chat.draft.new')).toBe('回答中贴进来的');
+
+    resolveSend({
+      conversation_id: 9,
+      user: { id: 1, role: 'user', text: '你好' },
+      assistant: { id: 2, role: 'assistant', text: '你好呀' },
+    });
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).toBeNull());
+    expect(localStorage.getItem('xiaohei.chat.draft.new')).toBeNull();
+    expect(localStorage.getItem('xiaohei.chat.draft.9')).toBe('回答中贴进来的');
+    expect(input.value).toBe('回答中贴进来的');
+    close();
+  });
+});
