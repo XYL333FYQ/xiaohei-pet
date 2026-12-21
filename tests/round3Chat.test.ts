@@ -137,4 +137,63 @@ describe('第 3 轮：聊天窗口找茬', () => {
 
     close();
   });
+  it('发送失败后切到别的对话再切回来：没发出去的那句话放回输入栏，不会就这么没了', async () => {
+    tauri.invoke.mockImplementation(async (cmd: string, args?: { conversationId?: number }) => {
+      if (cmd === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
+      if (cmd === 'cmd_chat_history') return { conversation_id: args?.conversationId ?? 1, messages: [] };
+      if (cmd === 'cmd_chat_conversations') return [{ id: 1, title: '甲' }, { id: 2, title: '乙' }];
+      if (cmd === 'cmd_chat_send') throw new Error('网络断了');
+      return [];
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
+    setControlValue(input, '帮我写一封请假条');
+    root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-ui="turn-error"]')).not.toBeNull());
+    expect(input.value).toBe('');
+
+    for (const title of ['乙', '甲']) {
+      root.querySelector<HTMLButtonElement>('[data-ui="history"]')!.click();
+      const btn = await vi.waitFor(() => {
+        const b = conversationButton(title);
+        expect(b).toBeDefined();
+        return b!;
+      });
+      btn.click();
+      await vi.waitFor(() => expect(document.querySelector('[data-panel="history"]')).toBeNull());
+    }
+    await vi.waitFor(() => expect(input.value).toBe('帮我写一封请假条'));
+    close();
+  });
+
+  it('回答中的气泡也会折行长网址，复制按钮用键盘选中时看得见', async () => {
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
+      if (cmd === 'cmd_chat_history')
+        return { conversation_id: 1, messages: [{ id: 7, role: 'assistant', text: '你好' }] };
+      if (cmd === 'cmd_chat_send') return new Promise(() => undefined);
+      return [];
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    const copy = await vi.waitFor(() => {
+      const btn = root.querySelector<HTMLButtonElement>('[data-action="copy-msg-7"]');
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    expect(copy.className).toContain('focus-visible:!opacity-100');
+
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    setControlValue(root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!, '发个长链接');
+    root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
+    const bubbles = [...root.querySelectorAll('article[data-role="assistant"] > div')];
+    const streaming = bubbles[bubbles.length - 1] as HTMLElement;
+    expect(streaming.textContent).toContain('思考中');
+    expect(streaming.className).toContain('[overflow-wrap:anywhere]');
+    expect(streaming.className).toContain('min-w-0');
+    close();
+  });
 });

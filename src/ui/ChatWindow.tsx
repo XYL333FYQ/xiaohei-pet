@@ -336,6 +336,7 @@ const ChatWindowApp: React.FC<{
   const readyRef = useRef(false);
   const draftTextRef = useRef('');
   const activeTurnRef = useRef<ActiveTurnState | undefined>(undefined);
+  const turnErrorRef = useRef<TurnErrorState | null>(null);
   const attachmentRef = useRef<Attachment | undefined>(undefined);
   const attachedAtRef = useRef(0);
   const expiryTimerRef = useRef<number | undefined>(undefined);
@@ -355,6 +356,7 @@ const ChatWindowApp: React.FC<{
   readyRef.current = ready;
   draftTextRef.current = draftText;
   activeTurnRef.current = activeTurn;
+  turnErrorRef.current = turnError;
   cloudRef.current = cloud;
   presenceRef.current = presence;
 
@@ -497,6 +499,22 @@ const ChatWindowApp: React.FC<{
   );
 
   /**
+   * 发送失败的那条还挂在对话里时切走：把原话和截图收回这个对话的草稿，
+   * 不然切回来那条话就没了，只能重打。输入栏里已经有字或图时不覆盖。
+   */
+  const parkFailedTurn = useCallback(() => {
+    const failed = turnErrorRef.current;
+    if (!failed) return;
+    if (failed.rawInput.trim() && !draftTextRef.current.trim()) {
+      draftTextRef.current = failed.rawInput;
+      putDraft(conversationIdRef.current, failed.rawInput);
+    }
+    if (failed.attachment && !attachmentRef.current) {
+      setImage(failed.attachment, failed.attachedAt);
+    }
+  }, [setImage]);
+
+  /**
    * 历史列表只认最后一次请求的结果：打字搜索时先发的请求可能后回来，不能把新结果盖掉。
    * 刷新列表（比如发完一条消息）时也按搜索框里现在的字来查，免得框里写着“猫”，列表却是全部。
    */
@@ -523,6 +541,7 @@ const ChatWindowApp: React.FC<{
       const interrupted = !initial && Boolean(activeTurnRef.current);
       if (!initial) {
         cancelActiveTurn();
+        parkFailedTurn();
         saveDraft();
       }
       const rev = ++historyVersionRef.current;
@@ -551,12 +570,13 @@ const ChatWindowApp: React.FC<{
         }
       }
     },
-    [cancelActiveTurn, restoreDraft, saveDraft, say]
+    [cancelActiveTurn, parkFailedTurn, restoreDraft, saveDraft, say]
   );
 
   const handleNewConversation = useCallback(() => {
     const interrupted = Boolean(activeTurnRef.current);
     cancelActiveTurn();
+    parkFailedTurn();
     saveDraft();
     historyVersionRef.current += 1;
     loadingRef.current = false;
@@ -571,7 +591,7 @@ const ChatWindowApp: React.FC<{
     say(interrupted ? INTERRUPTED_BY_SWITCH : '');
     setOpenPanel(null);
     window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, [cancelActiveTurn, restoreDraft, saveDraft, say]);
+  }, [cancelActiveTurn, parkFailedTurn, restoreDraft, saveDraft, say]);
 
   const showPanel = useCallback((panel: PanelKind, tab?: SettingsTab) => {
     if (tab) setSettingsTab(tab);
@@ -1141,7 +1161,7 @@ const ChatWindowApp: React.FC<{
                       aria-label="复制这条消息"
                       title="复制这条消息"
                       onClick={() => handleCopyMessage(msg.id, msg.text)}
-                      className="inline-flex h-5 items-center gap-0.5 rounded-[8px] px-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100"
+                      className="inline-flex h-5 items-center gap-0.5 rounded-[8px] px-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100 focus-visible:!opacity-100"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       {copiedMsgId === msg.id ? (
@@ -1231,9 +1251,10 @@ const ChatWindowApp: React.FC<{
                   小黑
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[16px] px-3.5 py-2.5"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: 'var(--assistant-bubble)',
+                    color: 'var(--text-primary)',
                   }}
                 >
                   {activeTurn.reasoningText && (
@@ -1272,9 +1293,10 @@ const ChatWindowApp: React.FC<{
                   小黑 · 未完成，不会保存到历史
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[16px] px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5 opacity-85"
                   style={{
                     background: 'var(--assistant-bubble)',
+                    color: 'var(--text-primary)',
                   }}
                 >
                   {stoppedTurn.reasoningText && <ThinkingCard text={stoppedTurn.reasoningText} />}
