@@ -569,8 +569,8 @@ const OfficeWindowApp: React.FC<{
   /** 用户点了“关掉”的那条后台问题；后台换了一条新问题会重新显示 */
   const [dismissedViewProblem, setDismissedViewProblem] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
-  /** 选「不用问我」前先让用户看清楚、再点一次确认 */
-  const [confirmFullTrust, setConfirmFullTrust] = useState(false);
+  /** 选「不用问我」前先让用户看清楚、再点一次确认；记下是哪个文件夹，换了文件夹就不算数 */
+  const [confirmFullTrustFor, setConfirmFullTrustFor] = useState<string | null>(null);
 
   // 模型配置面板状态
   const [provider, setProvider] = useState<ProviderView>({
@@ -817,11 +817,6 @@ const OfficeWindowApp: React.FC<{
     });
   };
 
-  // 换了文件夹或断开时，收起还没点的「不用问我」确认
-  useEffect(() => {
-    setConfirmFullTrust(false);
-  }, [view.path, view.connected]);
-
   const handleSubmitPrompt = (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = prompt;
@@ -949,15 +944,15 @@ const OfficeWindowApp: React.FC<{
               value={view.trust}
               onChange={(nextTrust) => {
                 if (nextTrust === view.trust) {
-                  setConfirmFullTrust(false);
+                  setConfirmFullTrustFor(null);
                   return;
                 }
                 // 「不用问我」会让小黑直接改文件，先确认一次；取消就保持原来的档位
                 if (nextTrust === 'full') {
-                  setConfirmFullTrust(true);
+                  setConfirmFullTrustFor(view.path);
                   return;
                 }
-                setConfirmFullTrust(false);
+                setConfirmFullTrustFor(null);
                 void runOperation(async () => {
                   applyView(await invoke<OfficeView>('office_set_trust', { trust: nextTrust }));
                 });
@@ -968,7 +963,7 @@ const OfficeWindowApp: React.FC<{
                 { value: 'full', label: '不用问我' },
               ]}
             />
-            {confirmFullTrust && view.trust !== 'full' && view.connected ? (
+            {confirmFullTrustFor !== null && confirmFullTrustFor === view.path && view.trust !== 'full' && view.connected ? (
               <div
                 role="alertdialog"
                 aria-label="确认改成不用问我"
@@ -978,7 +973,7 @@ const OfficeWindowApp: React.FC<{
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') {
                     e.stopPropagation();
-                    setConfirmFullTrust(false);
+                    setConfirmFullTrustFor(null);
                   }
                 }}
               >
@@ -993,7 +988,7 @@ const OfficeWindowApp: React.FC<{
                     type="button"
                     data-action="cancel-full-trust"
                     autoFocus
-                    onClick={() => setConfirmFullTrust(false)}
+                    onClick={() => setConfirmFullTrustFor(null)}
                     className="apple-btn-secondary rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
                   >
                     算了，不改
@@ -1003,7 +998,7 @@ const OfficeWindowApp: React.FC<{
                     data-action="confirm-full-trust"
                     disabled={blocked}
                     onClick={() => {
-                      setConfirmFullTrust(false);
+                      setConfirmFullTrustFor(null);
                       void runOperation(async () => {
                         applyView(await invoke<OfficeView>('office_set_trust', { trust: 'full' }));
                       });

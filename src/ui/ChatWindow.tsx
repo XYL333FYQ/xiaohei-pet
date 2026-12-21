@@ -346,6 +346,8 @@ const ChatWindowApp: React.FC<{
   const cloudRef = useRef(cloud);
   const presenceRef = useRef(presence);
   const feedRef = useRef<HTMLDivElement>(null);
+  /** 用户是不是停在聊天记录底部；往上翻着看时，回复结束不再把他拽回底部 */
+  const followFeedRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toolsPopoverRef = useRef<HTMLDivElement>(null);
@@ -539,6 +541,7 @@ const ChatWindowApp: React.FC<{
   const chooseConversation = useCallback(
     async (target?: number, initial = false) => {
       const interrupted = !initial && Boolean(activeTurnRef.current);
+      followFeedRef.current = true;
       if (!initial) {
         cancelActiveTurn();
         parkFailedTurn();
@@ -575,6 +578,7 @@ const ChatWindowApp: React.FC<{
 
   const handleNewConversation = useCallback(() => {
     const interrupted = Boolean(activeTurnRef.current);
+    followFeedRef.current = true;
     cancelActiveTurn();
     parkFailedTurn();
     saveDraft();
@@ -608,6 +612,7 @@ const ChatWindowApp: React.FC<{
 
   const scrollFeedToBottom = useCallback(() => {
     const feed = feedRef.current;
+    followFeedRef.current = true;
     if (feed) {
       feed.scrollTop = feed.scrollHeight;
     }
@@ -736,10 +741,10 @@ const ChatWindowApp: React.FC<{
     showPanel,
   ]);
 
-  // 消息更新时自动滚动到底部
+  // 消息更新时滚到底部；但用户正往上翻着看时不打扰（换对话、自己发消息时照常回到底部）
   useEffect(() => {
-    scrollFeedToBottom();
-  }, [messages.length, scrollFeedToBottom]);
+    if (followFeedRef.current) scrollFeedToBottom();
+  }, [messages, scrollFeedToBottom]);
 
   const sendDisabled = !cloud.chat_configured || !ready || loading || Boolean(activeTurn);
   // 输入时就提醒超长，不用等点了发送才知道
@@ -1115,6 +1120,10 @@ const ChatWindowApp: React.FC<{
       <main className="xchat-main flex min-h-0 min-w-0 flex-1 flex-col" style={{ background: 'var(--chat-bg)' }}>
         <div
           ref={feedRef}
+          onScroll={(e) => {
+            const feed = e.currentTarget;
+            followFeedRef.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 70;
+          }}
           data-ui="messages"
           role="log"
           aria-label="聊天记录"

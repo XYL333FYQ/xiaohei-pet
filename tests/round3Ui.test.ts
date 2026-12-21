@@ -17,6 +17,9 @@ const tauri = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: tauri.listen }));
 
+/** 整套测试并行跑时机器较忙，挂载窗口可能超过默认的 1 秒 */
+const waitFor = <T,>(fn: () => T | Promise<T>) => vi.waitFor(fn, { timeout: 5000 });
+
 const fs = (globalThis as unknown as {
   process: { getBuiltinModule: (id: string) => { readFileSync: (p: string, enc: string) => string } };
 }).process.getBuiltinModule('node:fs');
@@ -82,7 +85,7 @@ describe('第 3 轮：「不用问我」要先确认', () => {
     mockBackend(makeView());
     const root = document.body.appendChild(document.createElement('div'));
     const unmount = mountOfficeWindow(root);
-    const fullBtn = await vi.waitFor(() => {
+    const fullBtn = await waitFor(() => {
       const btn = root.querySelector<HTMLButtonElement>('[data-trust="full"]');
       expect(btn?.disabled).toBe(false);
       return btn!;
@@ -93,7 +96,7 @@ describe('第 3 轮：「不用问我」要先确认', () => {
   it('点「不用问我」只弹出确认，不会马上切换；点“算了”保持原来的档位', async () => {
     const { root, unmount, fullBtn } = await mountReady();
     fullBtn.click();
-    const dialog = await vi.waitFor(() => {
+    const dialog = await waitFor(() => {
       const el = root.querySelector('[data-ui="full-trust-confirm"]');
       expect(el).not.toBeNull();
       return el!;
@@ -103,7 +106,7 @@ describe('第 3 轮：「不用问我」要先确认', () => {
     expect(trustCalls()).toHaveLength(0);
 
     root.querySelector<HTMLButtonElement>('[data-action="cancel-full-trust"]')!.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="full-trust-confirm"]')).toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="full-trust-confirm"]')).toBeNull());
     expect(trustCalls()).toHaveLength(0);
     expect(root.querySelector('[data-trust="ask"]')?.getAttribute('aria-selected')).toBe('true');
     expect(root.querySelector('[data-trust="full"]')?.getAttribute('aria-selected')).toBe('false');
@@ -114,13 +117,13 @@ describe('第 3 轮：「不用问我」要先确认', () => {
   it('确认以后才真的切到「不用问我」，并显示风险提示', async () => {
     const { root, unmount, fullBtn } = await mountReady();
     fullBtn.click();
-    const ok = await vi.waitFor(() => {
+    const ok = await waitFor(() => {
       const btn = root.querySelector<HTMLButtonElement>('[data-action="confirm-full-trust"]');
       expect(btn).not.toBeNull();
       return btn!;
     });
     ok.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="full-trust-warning"]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="full-trust-warning"]')).not.toBeNull());
     expect(trustCalls()).toEqual([['office_set_trust', { trust: 'full' }]]);
     expect(root.querySelector('[data-ui="full-trust-confirm"]')).toBeNull();
     unmount();
@@ -129,9 +132,9 @@ describe('第 3 轮：「不用问我」要先确认', () => {
   it('切到别的档位不用确认，并收起没点的确认框', async () => {
     const { root, unmount, fullBtn } = await mountReady();
     fullBtn.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="full-trust-confirm"]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="full-trust-confirm"]')).not.toBeNull());
     root.querySelector<HTMLButtonElement>('[data-trust="plan"]')!.click();
-    await vi.waitFor(() => expect(trustCalls()).toEqual([['office_set_trust', { trust: 'plan' }]]));
+    await waitFor(() => expect(trustCalls()).toEqual([['office_set_trust', { trust: 'plan' }]]));
     expect(root.querySelector('[data-ui="full-trust-confirm"]')).toBeNull();
     unmount();
   });
@@ -159,7 +162,7 @@ describe('第 3 轮：办公任务长度按字节算，和后端 80 KB 上限一
     mockBackend(makeView());
     const root = document.body.appendChild(document.createElement('div'));
     const unmount = mountOfficeWindow(root);
-    const textarea = await vi.waitFor(() => {
+    const textarea = await waitFor(() => {
       const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]');
       expect(el?.disabled).toBe(false);
       return el!;
@@ -168,7 +171,7 @@ describe('第 3 轮：办公任务长度按字节算，和后端 80 KB 上限一
     expect(textarea.hasAttribute('maxlength')).toBe(false);
 
     setControlValue(textarea, '整理'.repeat(14_000));
-    const hint = await vi.waitFor(() => {
+    const hint = await waitFor(() => {
       const el = root.querySelector('[data-ui="office-prompt-too-long"]');
       expect(el).not.toBeNull();
       return el!;
@@ -181,7 +184,7 @@ describe('第 3 轮：办公任务长度按字节算，和后端 80 KB 上限一
     expect(tauri.invoke.mock.calls.some(([cmd]) => cmd === 'office_send')).toBe(false);
 
     setControlValue(textarea, '整理一下下载文件夹');
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="office-prompt-too-long"]')).toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="office-prompt-too-long"]')).toBeNull());
     expect(send.disabled).toBe(false);
     unmount();
   });

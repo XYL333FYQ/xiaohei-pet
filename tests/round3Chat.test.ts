@@ -12,6 +12,9 @@ const tauri = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ emit: tauri.emit, listen: tauri.listen }));
 
+/** 整套测试并行跑时机器较忙，挂载窗口可能超过默认的 1 秒 */
+const waitFor = <T,>(fn: () => T | Promise<T>) => vi.waitFor(fn, { timeout: 5000 });
+
 const PNG = 'data:image/png;base64,iVBORw0KGgo=';
 
 function setControlValue(el: HTMLTextAreaElement, value: string): void {
@@ -60,17 +63,17 @@ describe('第 3 轮：聊天窗口找茬', () => {
     mockChat();
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
     const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
 
     setControlValue(input, '讲个故事');
     root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
     setControlValue(input, '下一条：再讲个笑话');
-    await vi.waitFor(() => expect(input.value).toBe('下一条：再讲个笑话'));
+    await waitFor(() => expect(input.value).toBe('下一条：再讲个笑话'));
 
     root.querySelector<HTMLButtonElement>('[data-ui="stop"]')!.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="stop"]')).toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).toBeNull());
     expect(root.querySelector('[data-ui="retry"]')).toBeNull();
     expect(input.value).toBe('下一条：再讲个笑话');
     expect(root.querySelector('[data-ui="status"]')?.textContent).toContain('原来那条没有放回去');
@@ -83,13 +86,13 @@ describe('第 3 轮：聊天窗口找茬', () => {
     mockChat();
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
     const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
     setControlValue(input, '讲个故事');
     root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
     root.querySelector<HTMLButtonElement>('[data-ui="stop"]')!.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="retry"]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="retry"]')).not.toBeNull());
     expect(input.value).toBe('讲个故事');
     close();
   });
@@ -98,25 +101,25 @@ describe('第 3 轮：聊天窗口找茬', () => {
     mockChat();
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
-    await vi.waitFor(() => expect(tauri.handlers.has('evt_cloud_attachment')).toBe(true));
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await waitFor(() => expect(tauri.handlers.has('evt_cloud_attachment')).toBe(true));
     const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
 
     tauri.handlers.get('evt_cloud_attachment')!({ payload: { image: PNG } });
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="attachment"]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="attachment"]')).not.toBeNull());
     setControlValue(input, '看看这张图');
     root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
     expect(root.querySelector('[data-ui="attachment"]')).toBeNull();
 
     root.querySelector<HTMLButtonElement>('[data-ui="history"]')!.click();
-    const other = await vi.waitFor(() => {
+    const other = await waitFor(() => {
       const btn = conversationButton('乙');
       expect(btn).toBeDefined();
       return btn!;
     });
     other.click();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(root.querySelector('[data-ui="status"]')?.textContent).toContain('切换对话时已经停下了'),
     );
     expect(tauri.invoke).toHaveBeenCalledWith('cmd_chat_cancel', expect.anything());
@@ -124,14 +127,14 @@ describe('第 3 轮：聊天窗口找茬', () => {
     expect(root.querySelector('[data-ui="attachment"]')).toBeNull();
 
     root.querySelector<HTMLButtonElement>('[data-ui="history"]')!.click();
-    const back = await vi.waitFor(() => {
+    const back = await waitFor(() => {
       const btn = conversationButton('甲');
       expect(btn).toBeDefined();
       return btn!;
     });
     back.click();
-    await vi.waitFor(() => expect(input.value).toBe('看看这张图'));
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="attachment"]')).not.toBeNull());
+    await waitFor(() => expect(input.value).toBe('看看这张图'));
+    await waitFor(() => expect(root.querySelector('[data-ui="attachment"]')).not.toBeNull());
     // 普通切换不再挂着那句“已经停下”
     expect(root.querySelector('[data-ui="status"]')?.textContent).toBe('');
 
@@ -147,24 +150,24 @@ describe('第 3 轮：聊天窗口找茬', () => {
     });
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
     const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
     setControlValue(input, '帮我写一封请假条');
     root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="turn-error"]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="turn-error"]')).not.toBeNull());
     expect(input.value).toBe('');
 
     for (const title of ['乙', '甲']) {
       root.querySelector<HTMLButtonElement>('[data-ui="history"]')!.click();
-      const btn = await vi.waitFor(() => {
+      const btn = await waitFor(() => {
         const b = conversationButton(title);
         expect(b).toBeDefined();
         return b!;
       });
       btn.click();
-      await vi.waitFor(() => expect(document.querySelector('[data-panel="history"]')).toBeNull());
+      await waitFor(() => expect(document.querySelector('[data-panel="history"]')).toBeNull());
     }
-    await vi.waitFor(() => expect(input.value).toBe('帮我写一封请假条'));
+    await waitFor(() => expect(input.value).toBe('帮我写一封请假条'));
     close();
   });
 
@@ -178,17 +181,17 @@ describe('第 3 轮：聊天窗口找茬', () => {
     });
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
-    const copy = await vi.waitFor(() => {
+    const copy = await waitFor(() => {
       const btn = root.querySelector<HTMLButtonElement>('[data-action="copy-msg-7"]');
       expect(btn).not.toBeNull();
       return btn!;
     });
     expect(copy.className).toContain('focus-visible:!opacity-100');
 
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
     setControlValue(root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!, '发个长链接');
     root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
     const bubbles = [...root.querySelectorAll('article[data-role="assistant"] > div')];
     const streaming = bubbles[bubbles.length - 1] as HTMLElement;
     expect(streaming.textContent).toContain('思考中');
@@ -200,17 +203,17 @@ describe('第 3 轮：聊天窗口找茬', () => {
     mockChat();
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
-    await vi.waitFor(() => expect(tauri.handlers.has('evt_chat_stream')).toBe(true));
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await waitFor(() => expect(tauri.handlers.has('evt_chat_stream')).toBe(true));
     const deep = root.querySelector<HTMLButtonElement>('[data-ui="deep"]')!;
     expect(deep.title).toContain('只管这一条');
     deep.click();
-    await vi.waitFor(() => expect(deep.getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(deep.getAttribute('aria-pressed')).toBe('true'));
     expect(deep.title).toContain('自动关掉');
 
     setControlValue(root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!, '1+1 为什么等于 2');
     root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
-    const send = await vi.waitFor(() => {
+    const send = await waitFor(() => {
       const call = tauri.invoke.mock.calls.find(([cmd]) => cmd === 'cmd_chat_send');
       expect(call).toBeDefined();
       return call![1] as { request: { turn_id: string; deep_think: boolean } };
@@ -219,7 +222,7 @@ describe('第 3 轮：聊天窗口找茬', () => {
     tauri.handlers.get('evt_chat_stream')!({
       payload: { turn_id: send.request.turn_id, kind: 'reasoning', text: '先想想加法的定义' },
     });
-    const bubble = await vi.waitFor(() => {
+    const bubble = await waitFor(() => {
       const bubbles = [...root.querySelectorAll('article[data-role="assistant"] > div')];
       const last = bubbles[bubbles.length - 1] as HTMLElement;
       expect(last.querySelector('.xchat-thinking')).not.toBeNull();
@@ -236,11 +239,11 @@ describe('第 3 轮：聊天窗口找茬', () => {
     });
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
-    await vi.waitFor(() => expect(root.textContent).toContain('连接 DeepSeek'));
+    await waitFor(() => expect(root.textContent).toContain('连接 DeepSeek'));
     const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
     setControlValue(input, '你好');
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(root.querySelector('[data-ui="status"]')?.textContent).toContain('设置 → 模型'),
     );
     expect(tauri.invoke.mock.calls.some(([cmd]) => cmd === 'cmd_chat_send')).toBe(false);
@@ -255,12 +258,53 @@ describe('第 3 轮：聊天窗口找茬', () => {
     });
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
     root.querySelector<HTMLButtonElement>('[data-ui="history"]')!.click();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.querySelector('[data-ui="conversations"]')?.textContent).toContain('还没有对话'),
     );
     expect(document.body.textContent).not.toContain('暂无');
+    close();
+  });
+  it('回复流式输出时往上翻着看，回复结束不会把你拽回底部；自己发消息时照常回到底部', async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
+      if (cmd === 'cmd_chat_history') return { conversation_id: 1, messages: [] };
+      if (cmd === 'cmd_chat_send') return new Promise((resolve) => (finish = resolve));
+      return [];
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    const feed = root.querySelector<HTMLDivElement>('[data-ui="messages"]')!;
+    let top = 0;
+    Object.defineProperty(feed, 'scrollHeight', { configurable: true, get: () => 2000 });
+    Object.defineProperty(feed, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(feed, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => {
+        top = Math.min(v, 1600);
+      },
+    });
+
+    setControlValue(root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!, '讲个长故事');
+    root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
+    await waitFor(() => expect(top).toBe(1600));
+
+    await waitFor(() => expect(tauri.invoke.mock.calls.some(([cmd]) => cmd === 'cmd_chat_send')).toBe(true));
+    // 用户往上翻
+    top = 200;
+    feed.dispatchEvent(new Event('scroll'));
+    finish({
+      conversation_id: 1,
+      user: { id: 1, role: 'user', text: '讲个长故事' },
+      assistant: { id: 2, role: 'assistant', text: '从前有座山' },
+    });
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).toBeNull());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(top).toBe(200);
     close();
   });
 });
