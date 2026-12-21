@@ -65,6 +65,22 @@ export function computeTargetFps(
   return 60;
 }
 
+/** 定时器提前多少毫秒醒来、再交给 rAF 对齐下一次垂直同步（留出 Windows 定时器的误差） */
+export const RAF_WAKE_LEAD_MS = 12;
+
+/**
+ * 渲染完一帧后，离下一帧还有多久才需要 rAF。
+ * 24 FPS 待机时一帧要等约 42ms：一直挂着 rAF 的话，60Hz 屏每渲染一帧要空醒 2~3 次、
+ * 144Hz 屏要空醒 5~6 次（每次都让合成器跑一轮），整天待机就是白白耗电。
+ * 还早就先用定时器睡到“下一帧前 RAF_WAKE_LEAD_MS”，再交给 rAF；快到点（60 FPS）直接 rAF。
+ * 返回 0 表示直接请求 rAF。
+ */
+export function computeFrameWakeDelayMs(nowMs: number, nextFrameMs: number): number {
+  const wait = nextFrameMs - nowMs;
+  if (!Number.isFinite(wait) || wait <= RAF_WAKE_LEAD_MS + 8) return 0;
+  return Math.floor(wait - RAF_WAKE_LEAD_MS);
+}
+
 /**
  * 将 Object3D 的世界空间包围盒投影为逻辑 CSS 像素矩形。
  */

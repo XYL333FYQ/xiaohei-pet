@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { loadVrmRig } from '../src/scene/vrmRig';
+import { computeFrameWakeDelayMs, RAF_WAKE_LEAD_MS } from '../src/scene/petFSM';
 
 // 红线 1（性能）：桌宠整天开着，每帧骨骼矩阵的重复计算直接变成耗电。
 // 这里用真模型数一数 rig.update 里一共算了多少次节点世界矩阵，并确认省掉重复刷新后
@@ -107,5 +108,67 @@ describe('vrmRig per-frame matrix work', () => {
     const perNode = visits / frames / nodes;
     expect(perNode).toBeLessThan(3.5);
     expect(perNode).toBeGreaterThan(1);
+  });
+});
+
+// 按 petBootstrap.renderTick 的节拍规则模拟一秒：显示器每 refreshMs 一次垂直同步，
+// 渲染循环按 targetFps 出帧；数一数 rAF 回调（每次都会唤醒合成器）一共被叫了几次。
+function simulatePacing(refreshHz: number, targetFps: number, useWakeTimer: boolean, timerLateMs = 0) {
+  const refreshMs = 1000 / refreshHz;
+  const interval = 1000 / targetFps;
+  let lastRenderMs: number | null = null;
+  let nextFrameMs = 0;
+  let rafCallbacks = 0;
+  let rendered = 0;
+  let wakeAt: number | null = null; // 定时器到点时间
+  let rafPending = true;
+  const renderTimes: number[] = [];
+  for (let vsync = 0; vsync < 1000; vsync += refreshMs) {
+    if (wakeAt !== null && wakeAt <= vsync) {
+      wakeAt = null;
+      rafPending = true;
+    }
+    if (!rafPending) continue;
+    rafPending = false;
+    rafCallbacks++;
+    const nowMs = vsync;
+    const schedule = (): void => {
+      const delay = useWakeTimer && lastRenderMs !== null ? computeFrameWakeDelayMs(nowMs, nextFrameMs) : 0;
+      if (delay > 0) wakeAt = nowMs + delay + timerLateMs;
+      else rafPending = true;
+    };
+    if (lastRenderMs !== null && nowMs + 0.75 < nextFrameMs) {
+      schedule();
+      continue;
+    }
+    nextFrameMs = lastRenderMs === null || nowMs - nextFrameMs > interval ? nowMs + interval : nextFrameMs + interval;
+    lastRenderMs = nowMs;
+    rendered++;
+    renderTimes.push(nowMs);
+    schedule();
+  }
+  return { rafCallbacks, rendered, renderTimes };
+}
+
+describe('idle frame pacing', () => {
+  it('sleeps on a timer between 24 FPS idle frames instead of waking on every vsync', () => {
+    expect(computeFrameWakeDelayMs(0, 1000 / 60)).toBe(0); // 60 FPS：直接 rAF
+    expect(computeFrameWakeDelayMs(0, 1000 / 24)).toBe(Math.floor(1000 / 24 - RAF_WAKE_LEAD_MS));
+    expect(computeFrameWakeDelayMs(0, Number.NaN)).toBe(0);
+    expect(computeFrameWakeDelayMs(50, 40)).toBe(0);
+
+    for (const hz of [60, 144]) {
+      const before = simulatePacing(hz, 24, false);
+      const after = simulatePacing(hz, 24, true);
+      // 出帧时刻完全一样（还是对齐同一批垂直同步），只是中间不再空醒
+      expect(after.renderTimes).toEqual(before.renderTimes);
+      expect(after.rendered).toBeGreaterThanOrEqual(23);
+      expect(before.rafCallbacks).toBeGreaterThanOrEqual(hz - 1);
+      expect(after.rafCallbacks).toBeLessThanOrEqual(after.rendered * 2 + 1);
+      // Windows 定时器晚到 8ms 也不掉帧
+      expect(simulatePacing(hz, 24, true, 8).renderTimes).toEqual(before.renderTimes);
+      // 活跃 60 FPS 不受影响
+      expect(simulatePacing(hz, 60, true).renderTimes).toEqual(simulatePacing(hz, 60, false).renderTimes);
+    }
   });
 });
