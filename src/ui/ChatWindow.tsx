@@ -488,12 +488,27 @@ const ChatWindowApp: React.FC<{
     [pasteText, say]
   );
 
-  const refreshConversations = useCallback(async () => {
-    const list = await invoke<Conversation[]>('cmd_chat_conversations');
-    if (!disposedRef.current && Array.isArray(list)) {
+  /**
+   * 历史列表只认最后一次请求的结果：打字搜索时先发的请求可能后回来，不能把新结果盖掉。
+   * 刷新列表（比如发完一条消息）时也按搜索框里现在的字来查，免得框里写着“猫”，列表却是全部。
+   */
+  const conversationQueryRef = useRef('');
+  const conversationListVersionRef = useRef(0);
+  const loadConversationList = useCallback(async (query: string) => {
+    const rev = ++conversationListVersionRef.current;
+    const list = await invoke<Conversation[]>(
+      query ? 'cmd_search_chat_conversations' : 'cmd_chat_conversations',
+      query ? { query } : undefined
+    );
+    if (rev === conversationListVersionRef.current && !disposedRef.current && Array.isArray(list)) {
       setConversations(list);
     }
   }, []);
+
+  const refreshConversations = useCallback(
+    () => loadConversationList(conversationQueryRef.current),
+    [loadConversationList]
+  );
 
   const chooseConversation = useCallback(
     async (target?: number, initial = false) => {
@@ -913,16 +928,10 @@ const ChatWindowApp: React.FC<{
 
   const searchConversations = useCallback(
     async (query: string) => {
-      const trimmed = query.trim();
-      const list = await invoke<Conversation[]>(
-        trimmed ? 'cmd_search_chat_conversations' : 'cmd_chat_conversations',
-        trimmed ? { query: trimmed } : undefined
-      );
-      if (!disposedRef.current && Array.isArray(list)) {
-        setConversations(list);
-      }
+      conversationQueryRef.current = query.trim();
+      await loadConversationList(conversationQueryRef.current);
     },
-    []
+    [loadConversationList]
   );
 
   const renameConversationById = useCallback(
@@ -1724,6 +1733,8 @@ const ChatWindowApp: React.FC<{
         onNew={handleNewConversation}
         onSelect={(targetId) => {
           setOpenPanel(null);
+          // 点的就是正在看的这个对话：只收起抽屉。以前会重新加载，顺手把小黑正在说的回答停掉
+          if (targetId === conversationIdRef.current && !loadingRef.current) return;
           void chooseConversation(targetId);
         }}
         onSearch={searchConversations}
