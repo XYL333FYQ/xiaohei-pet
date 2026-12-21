@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -555,6 +555,8 @@ export function utf8ByteLength(text: string): number {
 
 /** 任务写太长时，发送前就用大白话告诉用户；没超就返回 null。 */
 export function officePromptTooLongHint(text: string): string | null {
+  // 每个字最多 3 个字节（emoji 这类 4 字节的算两个字），字数乘 3 都没超就不用细算
+  if (text.length * 3 <= OFFICE_PROMPT_MAX_BYTES) return null;
   const bytes = utf8ByteLength(text);
   if (bytes <= OFFICE_PROMPT_MAX_BYTES) return null;
   const over = Math.max(1, Math.ceil((bytes - OFFICE_PROMPT_MAX_BYTES) / 1000));
@@ -771,7 +773,7 @@ const OfficeWindowApp: React.FC<{
   const blocked = pending || view.busy || reviewCount > 0;
   // 只要已连接目录，即使暂未显式切换会话也可直接输入（发送时后端会自动补建默认会话）
   const promptDisabled = !view.connected;
-  const promptTooLong = officePromptTooLongHint(prompt);
+  const promptTooLong = useMemo(() => officePromptTooLongHint(prompt), [prompt]);
   const sendDisabled = blocked || promptDisabled || !prompt.trim() || promptTooLong !== null;
 
   const statusText =
