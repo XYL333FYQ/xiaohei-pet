@@ -263,13 +263,13 @@ const ApprovalCard: React.FC<{
   disabled: boolean;
   onApprove: (id: string, action: ApprovalAction) => void;
 }> = ({ request, disabled, onApprove }) => {
-  const isDangerous =
-    Boolean(request.danger?.trim()) ||
-    /\b(bash|shell|exec|cmd|powershell|delete|remove|rm|unlink|rmdir)\b/i.test(
-      `${request.tool_name || ''} ${request.action || ''}`
-    );
-  const [showParams, setShowParams] = useState(isDangerous);
-  const hasDanger = Boolean(request.danger?.trim()) || isDangerous;
+  /** 删文件、跑命令这类工具 */
+  const isRiskyTool = /\b(bash|shell|exec|cmd|powershell|delete|remove|rm|unlink|rmdir)\b/i.test(
+    `${request.tool_name || ''} ${request.action || ''}`
+  );
+  /** 工具本身危险，或后端给了风险提示：都要展开详情、每次单独确认 */
+  const hasDanger = Boolean(request.danger?.trim()) || isRiskyTool;
+  const [showParams, setShowParams] = useState(hasDanger);
   const details = [
     request.tool_name ? `工具：${request.tool_name}` : '',
     request.action ? `操作：${request.action}` : '',
@@ -361,8 +361,9 @@ const ApprovalCard: React.FC<{
         </button>
         <button
           type="button"
-          disabled={disabled || isDangerous}
-          title={isDangerous ? '这一步有风险，每次都要你单独确认' : undefined}
+          // 后端标了风险提示的也算高危：和删文件、跑命令一样，不能一次放行整个对话
+          disabled={disabled || hasDanger}
+          title={hasDanger ? '这一步有风险，每次都要你单独确认' : undefined}
           onClick={() => onApprove(request.id, 'allow_session')}
           className="apple-btn-secondary rounded-[12px] px-3 py-1.5 text-[13px] font-medium disabled:opacity-40"
         >
@@ -378,9 +379,11 @@ const ApprovalCard: React.FC<{
           拒绝
         </button>
       </div>
-      {isDangerous && (
-        <p className="text-[11px]" style={{ color: 'var(--danger)' }}>
-          删除文件或运行命令这类操作，每次都要你单独点“允许”。
+      {hasDanger && (
+        <p data-ui="danger-note" className="text-[11px]" style={{ color: 'var(--danger)' }}>
+          {isRiskyTool
+            ? '删除文件或运行命令这类操作，每次都要你单独点“允许”。'
+            : '这一步有风险，每次都要你单独点“允许”。'}
         </p>
       )}
     </article>

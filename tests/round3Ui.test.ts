@@ -140,6 +140,34 @@ describe('第 3 轮：「不用问我」要先确认', () => {
   });
 });
 
+describe('第 3 轮：高危审批卡的说明和这一步对得上', () => {
+  it('后端标了风险提示的改文件请求：不能整个对话放行，说明写“这一步有风险”而不是“删除文件或运行命令”', async () => {
+    mockBackend(
+      makeView({
+        permissions: [
+          { id: 'p1', tool_name: 'edit', description: '改写 notes.md', action: 'write', danger: '会覆盖已有内容' },
+          { id: 'p2', tool_name: 'edit', description: '新建 todo.md', action: 'write' },
+        ],
+      })
+    );
+    const root = document.body.appendChild(document.createElement('div'));
+    const unmount = mountOfficeWindow(root);
+    await waitFor(() => expect(root.textContent).toContain('改写 notes.md'));
+    const cards = [...root.querySelectorAll('.xoffice-review-card')];
+    const sessionBtn = (card: Element) =>
+      [...card.querySelectorAll('button')].find((b) => b.textContent?.includes('这次对话里都允许'))!;
+    const risky = cards.find((c) => c.textContent?.includes('改写 notes.md'))!;
+    const plain = cards.find((c) => c.textContent?.includes('新建 todo.md'))!;
+    expect(sessionBtn(risky).disabled).toBe(true);
+    // 说明要和这一步对得上：这是改文件，不能说成“删除文件或运行命令”
+    expect(risky.querySelector('[data-ui="danger-note"]')?.textContent).toContain('这一步有风险');
+    expect(risky.querySelector('[data-ui="danger-note"]')?.textContent).not.toContain('运行命令');
+    expect(sessionBtn(plain).disabled).toBe(false);
+    expect(plain.querySelector('[data-ui="danger-note"]')).toBeNull();
+    unmount();
+  });
+});
+
 describe('第 3 轮：办公任务长度按字节算，和后端 80 KB 上限一致', () => {
   it('后端上限确实是 80 000 字节，前端用的是同一个数', () => {
     const rust = fs.readFileSync('src-tauri/src/office.rs', 'utf8');
