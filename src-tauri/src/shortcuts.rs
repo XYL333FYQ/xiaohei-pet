@@ -157,16 +157,18 @@ pub async fn cmd_set_shortcut(
     let state = app.state::<Shortcuts>();
     let mut live = state.live.lock().unwrap_or_else(|e| e.into_inner());
     let old = live.get(&action).cloned().flatten();
-    if !key.is_empty() {
-        // 先校验格式，免得把看不懂的文字当成“没改”或存进文件
-        keys::parse(key)?;
-    }
+    // 和现在用着的是同一个键就算没改（旧版存下的 F9 这类键原样再存一次，不报格式错）。
+    // live 里的键都注册成功过、一定能解析，所以这里按键比较不会把看不懂的文字当成“没改”。
     let unchanged = match old.as_deref() {
         Some(old) => !key.is_empty() && keys::same(old, key),
         None => key.is_empty(),
     };
     if unchanged {
         return Ok(live.clone());
+    }
+    if !key.is_empty() {
+        // 新填的键要按严格规则校验，看不懂的文字不存进文件
+        keys::parse(key)?;
     }
     let mut bound = None;
     if !key.is_empty() {
