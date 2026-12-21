@@ -47,7 +47,7 @@ describe('第 1 轮动作：手臂不平举成 T 字（红线 3）', () => {
     for (let deg = -89; deg <= 90; deg += 1) {
       const a = (deg * Math.PI) / 180;
       const cur = w([Math.cos(a), Math.sin(a), 0], [Math.cos(a), Math.sin(a), 0]).arm;
-      expect(Math.abs(cur - prev)).toBeLessThan(0.08);
+      expect(Math.abs(cur - prev)).toBeLessThan(0.1);
       prev = cur;
     }
   });

@@ -89,7 +89,7 @@ export function tPoseWeight(
   const level = uy >= 0 ? 1 - smoothstep(0.05, 0.4, uy) : 1 - smoothstep(0.35, 0.7, -uy);
   // 正面看上臂横着伸出去多长（往前伸 60° 时正面看仍有一半长，手心朝下照样像 T 字）
   const sideways = smoothstep(0.25, 0.6, Math.abs(ux));
-  const notRaised = 1 - smoothstep(0.4, 0.75, fy);
+  const notRaised = 1 - smoothstep(0.2, 0.5, fy);
   const straight = smoothstep(0.55, 0.9, ux * fx + uy * fy + uz * fz);
   const arm = level * sideways * notRaised;
   return { arm, elbow: arm * straight };
