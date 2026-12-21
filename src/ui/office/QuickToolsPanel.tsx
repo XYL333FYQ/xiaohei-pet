@@ -126,6 +126,7 @@ export const QuickToolsPanel: React.FC<{
       <button
         type="button"
         data-action="toggle-quick-tools"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center justify-between px-3 py-2.5 text-[13px] font-semibold"
       >
@@ -171,6 +172,7 @@ export const QuickToolsPanel: React.FC<{
                 key={key}
                 type="button"
                 data-tool-tab={key}
+                aria-pressed={tab === key}
                 onClick={() => setTab(key)}
                 className="flex-1 rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors"
                 style={{

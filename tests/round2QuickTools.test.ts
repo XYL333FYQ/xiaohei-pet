@@ -75,4 +75,18 @@ describe('第 2 轮：离线小工具换文件夹', () => {
     expect(msg()!.getAttribute('role')).toBe('status');
     expect(msg()!.style.color).toBe('var(--text-secondary)');
   });
+
+  it('折叠按钮和分页按钮告诉读屏现在是开还是关、选的是哪页', () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    root = createRoot(host);
+    render('D:/A');
+    const toggle = host.querySelector('[data-action="toggle-quick-tools"]')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    click(host, '[data-action="toggle-quick-tools"]');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[data-tool-tab="overview"]')!.getAttribute('aria-pressed')).toBe('true');
+    click(host, '[data-tool-tab="search"]');
+    expect(host.querySelector('[data-tool-tab="overview"]')!.getAttribute('aria-pressed')).toBe('false');
+    expect(host.querySelector('[data-tool-tab="search"]')!.getAttribute('aria-pressed')).toBe('true');
+  });
 });

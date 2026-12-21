@@ -326,6 +326,7 @@ const ApprovalCard: React.FC<{
         <div className="min-w-0 max-w-full overflow-hidden rounded-[12px] border" style={{ borderColor: 'var(--border-subtle)' }}>
           <button
             type="button"
+            aria-expanded={showParams}
             onClick={() => setShowParams((v) => !v)}
             className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium"
             style={{ color: 'var(--text-secondary)' }}
@@ -1042,6 +1043,8 @@ const OfficeWindowApp: React.FC<{
           >
             <button
               type="button"
+              data-action="toggle-office-model"
+              aria-expanded={modelOpen}
               onClick={() => setModelOpen((v) => !v)}
               className="flex w-full items-center justify-between px-3 py-2.5 text-[13px] font-semibold"
             >
