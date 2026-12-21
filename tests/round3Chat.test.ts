@@ -247,4 +247,20 @@ describe('第 3 轮：聊天窗口找茬', () => {
     expect(input.value).toBe('你好');
     close();
   });
+  it('历史为空时用大白话说明，不用“暂无”这类公文腔', async () => {
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
+      if (cmd === 'cmd_chat_history') return { conversation_id: null, messages: [] };
+      return [];
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    root.querySelector<HTMLButtonElement>('[data-ui="history"]')!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-ui="conversations"]')?.textContent).toContain('还没有对话'),
+    );
+    expect(document.body.textContent).not.toContain('暂无');
+    close();
+  });
 });

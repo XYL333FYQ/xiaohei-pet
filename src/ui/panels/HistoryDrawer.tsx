@@ -155,7 +155,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
         <nav data-ui="conversations" aria-label="对话历史" className="flex flex-col gap-1">
           {conversations.length === 0 ? (
             <p className="py-6 text-center text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
-              {searchQuery ? '没有匹配的对话记录' : '暂无历史对话'}
+              {searchQuery ? '没找到相关的对话，换个词试试' : '还没有对话，聊几句就会出现在这里'}
             </p>
           ) : (
             conversations.map((c) => {
