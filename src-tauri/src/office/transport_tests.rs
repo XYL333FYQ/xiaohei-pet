@@ -71,3 +71,15 @@ fn pipe_errors_are_plain_chinese_without_os_codes() {
         assert!(message.contains("办公助手"), "{message}");
     }
 }
+
+#[test]
+fn dangerous_permissions_match_the_approval_card() {
+    assert!(dangerous_permission(&json!({"tool_name": "bash", "action": "execute"})));
+    assert!(dangerous_permission(&json!({"tool_name": "Edit", "action": "Delete file"})));
+    assert!(dangerous_permission(&json!({"tool_name": "write", "danger": "会覆盖文件"})));
+    assert!(dangerous_permission(&json!({"tool_name": "PowerShell"})));
+    assert!(!dangerous_permission(&json!({"tool_name": "view", "action": "read", "danger": "  "})));
+    // 跟 \b 一样按词判断：rm_file、confirm 不算
+    assert!(!dangerous_permission(&json!({"tool_name": "rm_file"})));
+    assert!(!dangerous_permission(&json!({"tool_name": "confirm"})));
+}

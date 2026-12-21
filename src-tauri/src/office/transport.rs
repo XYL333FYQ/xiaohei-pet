@@ -234,6 +234,22 @@ pub(super) fn message(raw: &Value) -> Option<DisplayMessage> {
     })
 }
 
+/// 跟办公窗口审批卡同一套判断：带 danger 说明，或工具名/动作里有 bash、rm、delete 之类的词，
+/// 就是高危步骤，只能「这次允许」，不能「这次对话里都允许」。
+pub(super) fn dangerous_permission(raw: &Value) -> bool {
+    const WORDS: &[&str] = &[
+        "bash", "shell", "exec", "cmd", "powershell", "delete", "remove", "rm", "unlink", "rmdir",
+    ];
+    if raw["danger"].as_str().is_some_and(|d| !d.trim().is_empty()) {
+        return true;
+    }
+    [raw["tool_name"].as_str(), raw["action"].as_str()]
+        .into_iter()
+        .flatten()
+        .flat_map(|text| text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
+        .any(|word| WORDS.iter().any(|w| word.eq_ignore_ascii_case(w)))
+}
+
 fn truncate(text: &str, chars: usize) -> String {
     match text.char_indices().nth(chars) {
         Some((offset, _)) => format!("{}…", &text[..offset]),

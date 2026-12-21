@@ -1468,6 +1468,9 @@ pub async fn office_approve(
         .find(|p| p["id"].as_str() == Some(&id))
         .cloned()
         .ok_or("该审批已经结束")?;
+    if action == "allow_session" && transport::dangerous_permission(&permission) {
+        return Err("这一步有风险，每次都要你单独确认".into());
+    }
     runtime
         .transport
         .json(
