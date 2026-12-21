@@ -69,21 +69,33 @@ pub struct SettingsPatch {
     pub window_interaction: Option<bool>,
 }
 
+/// 设置读写失败给用户看的话；技术细节只打到日志里。
+fn settings_error(e: rusqlite::Error) -> String {
+    eprintln!("[settings] {e}");
+    if matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    ) {
+        "设置文件正忙，请稍后再试".into()
+    } else {
+        "设置没能保存或读取，请稍后再试".into()
+    }
+}
+
 pub struct SettingsStore {
     conn: Mutex<Connection>,
 }
 
 impl SettingsStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
-        let conn =
-            Connection::open(path).map_err(|e| format!("failed to open settings db: {e}"))?;
+        let conn = Connection::open(path).map_err(|e| format!("打不开小黑的设置文件：{e}"))?;
         conn.execute_batch(
             "PRAGMA busy_timeout = 3000;
              PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              DELETE FROM settings WHERE key IN ('form_mode', 'auto_return_delay_sec');",
         )
-        .map_err(|e| format!("failed to initialize settings: {e}"))?;
+        .map_err(|e| format!("小黑的设置文件初始化失败：{e}"))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -125,18 +137,19 @@ impl SettingsStore {
     }
 
     pub fn load_settings(&self) -> Result<AppSettings, String> {
-        let conn = self.conn.lock().map_err(|_| "settings lock poisoned")?;
-        Self::load(&conn).map_err(|e| e.to_string())
+        // 别的线程写设置时崩了也不要让设置从此再也读不出来：锁中毒时照样拿到连接
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Self::load(&conn).map_err(settings_error)
     }
 
     pub fn update(&self, patch: &SettingsPatch) -> Result<AppSettings, String> {
-        let mut conn = self.conn.lock().map_err(|_| "settings lock poisoned")?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction().map_err(settings_error)?;
         let write = |key: &str, value: &str| {
             tx.execute(
                 "INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 params![key, value],
-            ).map_err(|e| format!("failed to save {key}: {e}"))
+            ).map_err(settings_error)
         };
         if let Some(variant) = patch.humanoid_variant {
             write(
@@ -159,7 +172,7 @@ impl SettingsStore {
         }
         if let Some(scale) = patch.pet_scale {
             if !scale.is_finite() {
-                return Err("pet_scale must be finite".to_string());
+                return Err("角色大小的数值无效".to_string());
             }
             write(
                 "pet_scale",
@@ -189,8 +202,8 @@ impl SettingsStore {
         if let Some(interact) = patch.window_interaction {
             write("window_interaction", if interact { "true" } else { "false" })?;
         }
-        let settings = Self::load(&tx).map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+        let settings = Self::load(&tx).map_err(settings_error)?;
+        tx.commit().map_err(settings_error)?;
         Ok(settings)
     }
 }
@@ -314,6 +327,35 @@ mod tests {
         assert_eq!(saved.roam_frequency, RoamFrequency::Medium);
         assert!(saved.window_interaction);
         assert_eq!(store.load_settings().unwrap(), saved);
+    }
+
+    #[test]
+    fn settings_keep_working_after_a_panic_while_saving_and_errors_are_chinese() {
+        let store = SettingsStore::open(":memory:").unwrap();
+        let poisoned = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _guard = store.conn.lock().unwrap();
+                    panic!("模拟写设置时崩溃");
+                })
+                .join()
+        });
+        assert!(poisoned.is_err() && store.conn.is_poisoned());
+        assert_eq!(store.load_settings().unwrap(), AppSettings::default());
+        let saved = store
+            .update(&SettingsPatch {
+                humanoid_variant: Some(HumanoidVariant::White),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(saved.humanoid_variant, HumanoidVariant::White);
+        let err = store
+            .update(&SettingsPatch {
+                pet_scale: Some(f32::INFINITY),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(!err.is_ascii(), "{err}");
     }
 
     #[test]
