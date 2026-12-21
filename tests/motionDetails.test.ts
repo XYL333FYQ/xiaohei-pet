@@ -62,9 +62,9 @@ describe('小毛病里的动作细节（体验找茬 小17–小19）', () => {
 
   it('开心小跳：裙摆范围跟着胯一起升降，跳起来时不会把手越推越开', () => {
     const fn = rigSource.slice(rigSource.indexOf('const skirtOutAngle'), rigSource.indexOf('const rotateUpperArmOut'));
-    expect(fn).toContain('const lift = hips.y - skirtHipsRef;');
-    expect(fn).toContain('SKIRT_BOTTOM + lift');
-    expect(fn).toContain('SKIRT_TOP + lift');
+    // 裙摆的高度一律按“指尖比胯高多少”量，胯跳起来裙摆跟着一起升
+    expect(fn).toContain('const dy = (tip.y - hips.y) / SKIRT_SCALE;');
+    expect(fn).toContain('skirtRadiusAt(dy, front)');
   });
 
   it('坐着时手放在腿上，不再被护裙摆往外撑开', () => {
