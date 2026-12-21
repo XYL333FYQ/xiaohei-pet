@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ChevronDown,
@@ -78,13 +78,26 @@ export const QuickToolsPanel: React.FC<{
   const [matches, setMatches] = useState<SearchMatch[]>([]);
   const [organizePlan, setOrganizePlan] = useState<OrganizeMove[] | null>(null);
 
-  const runLocal = async (fn: () => Promise<void>) => {
+  // 换了文件夹：上一个文件夹的结果（尤其是归类方案）全部作废，免得把 A 文件夹的方案用到 B 文件夹上
+  const pathRef = useRef(workspacePath);
+  pathRef.current = workspacePath;
+  useEffect(() => {
+    setOverview(null);
+    setMatches([]);
+    setOrganizePlan(null);
+    setMsg('');
+  }, [workspacePath]);
+
+  /** fn 收到 isCurrent：请求回来时文件夹已经换了，就丢掉结果 */
+  const runLocal = async (fn: (isCurrent: () => boolean) => Promise<void>) => {
+    const requestPath = workspacePath;
+    const isCurrent = () => pathRef.current === requestPath;
     setBusy(true);
     setMsg('');
     try {
-      await fn();
+      await fn(isCurrent);
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : String(err));
+      if (isCurrent()) setMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -176,10 +189,11 @@ export const QuickToolsPanel: React.FC<{
                 data-action="local-overview"
                 disabled={busy || !workspacePath}
                 onClick={() =>
-                  void runLocal(async () => {
+                  void runLocal(async (isCurrent) => {
                     const data = await invoke<WorkspaceOverview>('office_local_overview', {
                       workspacePath,
                     });
+                    if (!isCurrent()) return;
                     setOverview(data);
                   })
                 }
@@ -233,12 +247,13 @@ export const QuickToolsPanel: React.FC<{
               className="flex flex-col gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                void runLocal(async () => {
+                void runLocal(async (isCurrent) => {
                   const res = await invoke<SearchMatch[]>('office_local_search', {
                     workspacePath,
                     query: searchQuery,
                     extFilter: extFilter.trim() || null,
                   });
+                  if (!isCurrent()) return;
                   setMatches(res);
                   if (!res.length) setMsg('没找到包含这段文字的文件。');
                 });
@@ -299,10 +314,11 @@ export const QuickToolsPanel: React.FC<{
                 data-action="local-organize-preview"
                 disabled={busy || !workspacePath}
                 onClick={() =>
-                  void runLocal(async () => {
+                  void runLocal(async (isCurrent) => {
                     const plan = await invoke<OrganizeMove[]>('office_local_organize_preview', {
                       workspacePath,
                     });
+                    if (!isCurrent()) return;
                     setOrganizePlan(plan);
                     if (!plan.length) {
                       setMsg('文件夹第一层已经很整齐，没有需要归类的文件。');
@@ -330,11 +346,12 @@ export const QuickToolsPanel: React.FC<{
                       data-action="local-organize-apply"
                       disabled={busy}
                       onClick={() =>
-                        void runLocal(async () => {
+                        void runLocal(async (isCurrent) => {
                           const res = await invoke<OrganizeApplyResult>('office_local_organize_apply', {
                             workspacePath,
                             moves: organizePlan,
                           });
+                          if (!isCurrent()) return;
                           setOrganizePlan(null);
                           setMsg(
                             `已归类 ${res.moved} 个文件${res.skipped.length ? `，有 ${res.skipped.length} 个没动` : ''}。`
