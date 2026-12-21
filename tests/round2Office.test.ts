@@ -190,6 +190,22 @@ describe('第 2 轮：整理文件窗口找茬', () => {
     mockBackend(makeView({ problem: '连不上办公助手了', revision: 2 }));
     window.dispatchEvent(new Event('focus'));
     await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('连不上办公助手了'));
+
+    // 问题消失后又出现同一条：要重新提示，不能因为上次关过就一直藏着
+    root.querySelector<HTMLButtonElement>('[data-action="dismiss-problem"]')!.click();
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeNull());
+    let cleared = false;
+    mockBackend(makeView({ problem: null, revision: 3 }), (cmd) => {
+      if (cmd === 'office_status') cleared = true;
+      return undefined;
+    });
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(cleared).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    mockBackend(makeView({ problem: '连不上办公助手了', revision: 4 }));
+    tauri.invoke.mockClear();
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('连不上办公助手了'));
     unmount();
   });
 

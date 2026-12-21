@@ -772,6 +772,10 @@ const OfficeWindowApp: React.FC<{
           : 'neutral';
   const displayedProblem =
     problem ?? (view.problem && view.problem !== dismissedViewProblem ? view.problem : null);
+  // 后台问题消失过一次，下次同样的问题再出现时要重新提示
+  useEffect(() => {
+    if (!view.problem) setDismissedViewProblem(null);
+  }, [view.problem]);
 
   const handleSaveProvider = (e: React.FormEvent) => {
     e.preventDefault();
