@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Eye, MessageSquare, Pause, Play, Square } from 'lucide-react';
 import type { PresenceState, WatchTarget } from '../chatTypes';
+import MENU_LABELS from '../../menuLabels.json';
 import {
   AppleSelect,
   ModalSheet,
@@ -56,6 +57,8 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
   useEffect(() => {
     if (!open || scope === 'foreground') return;
     const rev = ++targetVersionRef.current;
+    // 换了范围先清空旧列表：不然新列表到之前，“这个软件”下面还挂着上一档的窗口（同一软件重复好几行）
+    setTargets([]);
     void invoke<WatchTarget[]>('cmd_watch_targets')
       .then((list) => {
         if (rev !== targetVersionRef.current || !Array.isArray(list)) return;
@@ -191,7 +194,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               value={targetId}
               onChange={setTargetId}
               options={[
-                { value: '', label: '最近使用的窗口' },
+                { value: '', label: scope === 'app' ? '最近使用的软件' : '最近使用的窗口' },
                 ...targets.map((item) => ({
                   value: item.id,
                   label: scope === 'app' ? item.app || item.title : item.title || item.app,
@@ -241,7 +244,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] px-3.5 py-2 text-[13px] font-medium"
             >
               <Play className="h-3.5 w-3.5" />
-              <span>开始陪看</span>
+              <span>{MENU_LABELS.watch_start}</span>
             </button>
           )}
           {watchState === 'active' && (
@@ -253,7 +256,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               className="apple-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] px-3.5 py-2 text-[13px] font-medium"
             >
               <Pause className="h-3.5 w-3.5" />
-              <span>暂停</span>
+              <span>{MENU_LABELS.watch_pause}</span>
             </button>
           )}
           {watchState === 'paused' && (
@@ -265,7 +268,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               className="apple-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] px-3.5 py-2 text-[13px] font-medium"
             >
               <Play className="h-3.5 w-3.5" />
-              <span>恢复</span>
+              <span>{MENU_LABELS.watch_resume}</span>
             </button>
           )}
           {watchState !== 'off' && (
@@ -278,7 +281,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
             >
               <Square className="h-3.5 w-3.5" />
-              <span>结束陪看</span>
+              <span>{MENU_LABELS.watch_stop}</span>
             </button>
           )}
         </div>
