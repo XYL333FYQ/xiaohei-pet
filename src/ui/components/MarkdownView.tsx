@@ -37,7 +37,8 @@ function sanitizeUrl(href: string | null | undefined): string | null {
   }
 }
 
-async function copyTextSafe(text: string): Promise<boolean> {
+/** 先用系统剪贴板，权限不够时退回选中复制；返回到底复制上没有。 */
+export async function copyTextSafe(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);

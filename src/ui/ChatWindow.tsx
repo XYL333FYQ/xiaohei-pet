@@ -53,7 +53,7 @@ import {
   type StreamChunk,
 } from './chatTypes';
 import { StatusDot } from './components/ApplePrimitives';
-import { MarkdownView } from './components/MarkdownView';
+import { copyTextSafe, MarkdownView } from './components/MarkdownView';
 import { readLocal, writeLocal } from './localPreferences';
 import './styles/apple-ui.css';
 
@@ -345,6 +345,7 @@ const ChatWindowApp: React.FC<{
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toolsPopoverRef = useRef<HTMLDivElement>(null);
+  const toolsTriggerRef = useRef<HTMLButtonElement>(null);
 
   conversationIdRef.current = conversationId;
   loadingRef.current = loading;
@@ -488,12 +489,27 @@ const ChatWindowApp: React.FC<{
     [pasteText, say]
   );
 
-  const refreshConversations = useCallback(async () => {
-    const list = await invoke<Conversation[]>('cmd_chat_conversations');
-    if (!disposedRef.current && Array.isArray(list)) {
+  /**
+   * 历史列表只认最后一次请求的结果：打字搜索时先发的请求可能后回来，不能把新结果盖掉。
+   * 刷新列表（比如发完一条消息）时也按搜索框里现在的字来查，免得框里写着“猫”，列表却是全部。
+   */
+  const conversationQueryRef = useRef('');
+  const conversationListVersionRef = useRef(0);
+  const loadConversationList = useCallback(async (query: string) => {
+    const rev = ++conversationListVersionRef.current;
+    const list = await invoke<Conversation[]>(
+      query ? 'cmd_search_chat_conversations' : 'cmd_chat_conversations',
+      query ? { query } : undefined
+    );
+    if (rev === conversationListVersionRef.current && !disposedRef.current && Array.isArray(list)) {
       setConversations(list);
     }
   }, []);
+
+  const refreshConversations = useCallback(
+    () => loadConversationList(conversationQueryRef.current),
+    [loadConversationList]
+  );
 
   const chooseConversation = useCallback(
     async (target?: number, initial = false) => {
@@ -874,8 +890,9 @@ const ChatWindowApp: React.FC<{
         say('目前仅支持 JPEG、PNG 或 WebP 图片。');
         return;
       }
+      // 文件转成文字发送时会变大约三分之一，所以原图上限是 3 MB（转完约 4 MB）
       if (file.size > 3 * 1024 * 1024) {
-        say('图片最大 4 MB，这张太大了，换一张小一点的吧。');
+        say('图片最大 3 MB，这张太大了，换一张小一点的吧。');
         return;
       }
       const reader = new FileReader();
@@ -891,15 +908,26 @@ const ChatWindowApp: React.FC<{
     [say, setImage]
   );
 
-  const handleCopyMessage = useCallback((id: number, text: string) => {
-    void navigator.clipboard?.writeText(text).catch(() => undefined);
-    setCopiedMsgId(id);
-    window.setTimeout(() => {
-      if (!disposedRef.current) {
-        setCopiedMsgId((prev) => (prev === id ? null : prev));
-      }
-    }, 1500);
-  }, []);
+  const handleCopyMessage = useCallback(
+    (id: number, text: string) => {
+      // 以前不管复制成没成功都显示“已复制”，没复制上用户也不知道
+      void copyTextSafe(text).then((ok) => {
+        if (disposedRef.current) return;
+        if (!ok) {
+          setCopiedMsgId((prev) => (prev === id ? null : prev));
+          say('没复制上，可以用鼠标选中文字后按 Ctrl+C 复制。');
+          return;
+        }
+        setCopiedMsgId(id);
+        window.setTimeout(() => {
+          if (!disposedRef.current) {
+            setCopiedMsgId((prev) => (prev === id ? null : prev));
+          }
+        }, 1500);
+      });
+    },
+    [say]
+  );
 
   const openOfficeSuggestion = useCallback(
     (suggestion: OfficeSuggestion) => {
@@ -913,16 +941,10 @@ const ChatWindowApp: React.FC<{
 
   const searchConversations = useCallback(
     async (query: string) => {
-      const trimmed = query.trim();
-      const list = await invoke<Conversation[]>(
-        trimmed ? 'cmd_search_chat_conversations' : 'cmd_chat_conversations',
-        trimmed ? { query: trimmed } : undefined
-      );
-      if (!disposedRef.current && Array.isArray(list)) {
-        setConversations(list);
-      }
+      conversationQueryRef.current = query.trim();
+      await loadConversationList(conversationQueryRef.current);
     },
-    []
+    [loadConversationList]
   );
 
   const renameConversationById = useCallback(
@@ -1514,7 +1536,11 @@ const ChatWindowApp: React.FC<{
                 draftTextRef.current = next;
                 setDraftText(next);
                 putDraft(conversationIdRef.current, next);
-                setCanRetry(false);
+                if (canRetry) {
+                  // “重试”按钮随改字消失，那句“可以编辑后重试”的提示也一起收掉
+                  setCanRetry(false);
+                  say('');
+                }
                 if (turnError) setTurnError(null);
               }}
               onKeyDown={(e) => {
@@ -1561,8 +1587,21 @@ const ChatWindowApp: React.FC<{
                   <span>深度思考</span>
                 </button>
 
-                <div ref={toolsPopoverRef} className="xchat-tools relative">
+                <div
+                  ref={toolsPopoverRef}
+                  className="xchat-tools relative"
+                  onKeyDown={(e) => {
+                    // 键盘用户按 Esc 收起菜单，焦点回到“添加内容”按钮，不会掉到页面开头
+                    if (e.key === 'Escape' && toolsOpen) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setToolsOpen(false);
+                      toolsTriggerRef.current?.focus();
+                    }
+                  }}
+                >
                   <button
+                    ref={toolsTriggerRef}
                     type="button"
                     aria-expanded={toolsOpen}
                     onClick={() => setToolsOpen((v) => !v)}
@@ -1724,6 +1763,8 @@ const ChatWindowApp: React.FC<{
         onNew={handleNewConversation}
         onSelect={(targetId) => {
           setOpenPanel(null);
+          // 点的就是正在看的这个对话：只收起抽屉。以前会重新加载，顺手把小黑正在说的回答停掉
+          if (targetId === conversationIdRef.current && !loadingRef.current) return;
           void chooseConversation(targetId);
         }}
         onSearch={searchConversations}

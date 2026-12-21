@@ -39,12 +39,26 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
       setEditingId(null);
       setConfirmDeleteId(null);
       setErrMsg('');
+      // 关掉抽屉就把搜索清掉，下次打开看到的是全部对话，不会留着上次搜的字和半截列表
+      // （这里读到的是关掉那一刻的搜索词；onSearch 每次渲染都是新函数，只在开关变化时清一次）
+      if (searchQuery) {
+        setSearchQuery('');
+        void Promise.resolve(onSearch?.('')).catch(() => undefined);
+      }
     }
   }, [open]);
 
   const handleSearchChange = (value: string) => {
     setSearchQuery(value);
     void Promise.resolve(onSearch?.(value)).catch(() => undefined);
+  };
+
+  /** 取消改名后把焦点放回这一行的“重命名”按钮，键盘用户不会被甩回面板开头 */
+  const cancelRename = (id: number) => {
+    setEditingId(null);
+    window.requestAnimationFrame(() => {
+      document.querySelector<HTMLButtonElement>(`[data-action="rename-conv-${id}"]`)?.focus();
+    });
   };
 
   const commitRename = async (id: number) => {
@@ -86,7 +100,12 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
       variant="drawer"
       panelName="history"
       title="对话历史"
-      subtitle={`共 ${conversations.length} 条聊天记录`}
+      // 搜索时列表只剩搜到的，这里也跟着说“找到几条”，别让人以为总共就这么几条
+      subtitle={
+        searchQuery.trim()
+          ? `找到 ${conversations.length} 条相关对话`
+          : `共 ${conversations.length} 条聊天记录`
+      }
     >
       <div className="flex flex-col gap-3">
         <button
@@ -165,6 +184,14 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                         maxLength={64}
                         aria-label="新对话标题"
                         onChange={(e) => setEditTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          // 改名时按 Esc 只取消改名；不拦住的话会连整个历史抽屉一起关掉
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cancelRename(c.id);
+                          }
+                        }}
                         className="apple-input min-w-0 flex-1 px-2 py-1 text-[13px]"
                       />
                       <button
@@ -178,7 +205,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                       <button
                         type="button"
                         aria-label="取消重命名"
-                        onClick={() => setEditingId(null)}
+                        onClick={() => cancelRename(c.id)}
                         className="apple-btn-secondary inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
                       >
                         <X className="h-3.5 w-3.5" />
