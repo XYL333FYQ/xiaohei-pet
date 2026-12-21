@@ -98,3 +98,18 @@ describe('第 2 轮：提醒面板', () => {
     }
   });
 });
+
+describe('第 2 轮：入门引导', () => {
+  it('换页内容在读屏播报区里，装饰小圆点不念', async () => {
+    const { OnboardingSheet } = await import('../src/ui/ChatPanels');
+    const host = mount(
+      React.createElement(OnboardingSheet, { open: true, onClose: vi.fn(), onOpenCloudSettings: vi.fn() })
+    );
+    const body = host.querySelector('[data-field="guide-body"]')!;
+    expect(body.getAttribute('aria-live')).toBe('polite');
+    expect(body.querySelector('[data-field="guide-title"]')?.textContent).toBe('打个招呼');
+    React.act(() => host.querySelector<HTMLButtonElement>('[data-field="next"]')!.click());
+    expect(body.querySelector('[data-field="guide-title"]')?.textContent).toBe('换个地方');
+    expect(host.querySelector('[data-field="step"]')?.nextElementSibling?.getAttribute('aria-hidden')).toBe('true');
+  });
+});
