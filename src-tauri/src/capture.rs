@@ -98,6 +98,9 @@ async fn bounded_capture(target: CaptureTarget) -> Result<Screenshot, String> {
         .map_err(|_| "截取画面失败".to_string())?
 }
 
+#[cfg(windows)]
+const PRIVATE_WINDOW: &str = "这个窗口可能有密码或隐私内容，小黑不截它；真要截的话请用框选截图";
+
 #[cfg(any(windows, test))]
 fn clip_region(request: Rect, desk: Rect) -> Result<Rect, String> {
     fn bounds(start: i32, len: u32) -> (i64, i64) {
@@ -342,6 +345,18 @@ mod platform {
         from_screen(screen, clip_region(region, desktop())?)
     }
 
+    fn ensure_not_private(hwnd: HWND) -> Result<(), String> {
+        let executable = crate::sensors::external_window(hwnd)
+            .and_then(crate::sensors::executable_path)
+            .unwrap_or_default();
+        let title = crate::sensors::window_title(hwnd).unwrap_or_default();
+        if crate::sensors::is_sensitive_window(&executable, &title) {
+            Err(super::PRIVATE_WINDOW.into())
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn capture(target: CaptureTarget) -> Result<Screenshot, String> {
         let screen = Screen::open()?;
         let watching = matches!(target, CaptureTarget::WatchWindow { .. });
@@ -373,9 +388,14 @@ mod platform {
             }
             CaptureTarget::ActiveWindow => {
                 let hwnd = crate::sensors::capture_window()
-                    .ok_or_else(|| "请先打开要陪看的窗口".to_string())?;
+                    .ok_or_else(|| "请先打开要截取的窗口".to_string())?;
+                // 「截取活动窗口」截的是用户切到聊天前的那个窗口，可能是刚离开的网银或密码管理器：
+                // 截之前、截完之后都按窗口此刻的标题查一次。
+                ensure_not_private(hwnd)?;
                 let rect = window_rect(hwnd)?;
-                (rect, from_window(&screen, hwnd, rect, true)?)
+                let pixels = from_window(&screen, hwnd, rect, true)?;
+                ensure_not_private(hwnd)?;
+                (rect, pixels)
             }
         };
         let mut jpeg = Vec::new();
@@ -413,6 +433,18 @@ mod platform {
 #[cfg(not(windows))]
 mod platform {
     use super::{CaptureTarget, Screenshot};
+
+    fn ensure_not_private(hwnd: HWND) -> Result<(), String> {
+        let executable = crate::sensors::external_window(hwnd)
+            .and_then(crate::sensors::executable_path)
+            .unwrap_or_default();
+        let title = crate::sensors::window_title(hwnd).unwrap_or_default();
+        if crate::sensors::is_sensitive_window(&executable, &title) {
+            Err(super::PRIVATE_WINDOW.into())
+        } else {
+            Ok(())
+        }
+    }
 
     pub fn capture(target: CaptureTarget) -> Result<Screenshot, String> {
         if let CaptureTarget::Region {

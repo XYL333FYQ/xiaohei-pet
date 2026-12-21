@@ -61,53 +61,7 @@ pub fn stop() {
     RUNNING.store(false, Ordering::Release);
 }
 
-pub fn is_sensitive_window(app_or_exe: &str, title: &str) -> bool {
-    let app_lower = app_or_exe.to_ascii_lowercase();
-    let title_lower = title.to_ascii_lowercase();
-    const SENSITIVE_APPS: &[&str] = &[
-        "1password",
-        "bitwarden",
-        "keepass",
-        "keepassxc",
-        "enpass",
-        "lastpass",
-        "dashlane",
-        "authy",
-        "roboform",
-        "nordpass",
-        "protonpass",
-    ];
-    if SENSITIVE_APPS.iter().any(|name| app_lower.contains(name)) {
-        return true;
-    }
-    const SENSITIVE_TITLES: &[&str] = &[
-        "inprivate",
-        "incognito",
-        "无痕",
-        "隐私浏览",
-        "私人浏览",
-        "密码管理器",
-        "凭据管理器",
-        "credential manager",
-        "1password",
-        "bitwarden",
-        "keepass",
-        "网上银行",
-        "网银",
-        "internet banking",
-        "online banking",
-        // 英文版 Firefox 的私密窗口、中文版 Firefox 的私密浏览
-        "private browsing",
-        "私密浏览",
-        "支付宝",
-        "alipay",
-        "微信支付",
-        "paypal",
-    ];
-    SENSITIVE_TITLES
-        .iter()
-        .any(|kw| title_lower.contains(kw))
-}
+pub use crate::privacy::is_sensitive_window;
 
 fn context_changed_significantly(prev: &DesktopContext, next: &DesktopContext) -> bool {
     prev.app_name != next.app_name
@@ -457,29 +411,3 @@ mod platform {
 }
 
 pub(crate) use platform::idle_seconds as input_idle;
-
-#[cfg(test)]
-mod tests {
-    use super::is_sensitive_window;
-
-    #[test]
-    fn redacts_password_managers_private_browsers_and_banking_windows() {
-        assert!(is_sensitive_window("1Password.exe", "Vault"));
-        assert!(is_sensitive_window("Bitwarden", "Unlocked"));
-        assert!(is_sensitive_window("KeePassXC.exe", "Passwords.kdbx"));
-        assert!(is_sensitive_window("msedge.exe", "新建 InPrivate 标签页 - Microsoft Edge"));
-        assert!(is_sensitive_window("chrome.exe", "无痕浏览窗口"));
-        assert!(is_sensitive_window("explorer.exe", "Windows 凭据管理器"));
-        assert!(is_sensitive_window("chrome.exe", "某银行个人网上银行登录"));
-        assert!(is_sensitive_window("firefox.exe", "Mozilla Firefox Private Browsing"));
-        assert!(is_sensitive_window("firefox.exe", "新标签页 — Mozilla Firefox 私密浏览"));
-        assert!(is_sensitive_window("chrome.exe", "支付宝 - 网上支付 安全快速！"));
-        assert!(is_sensitive_window("msedge.exe", "Log in to your PayPal account"));
-    }
-
-    #[test]
-    fn allows_ordinary_workspace_and_coding_windows() {
-        assert!(!is_sensitive_window("Code.exe", "petDirector.ts - xiaohei-pet - Visual Studio Code"));
-        assert!(!is_sensitive_window("explorer.exe", "工作区文件管理器"));
-    }
-}

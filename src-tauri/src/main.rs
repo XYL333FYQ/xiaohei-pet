@@ -9,6 +9,7 @@ mod desktop_world;
 mod diagnostics;
 mod office;
 mod presence;
+mod privacy;
 mod sensors;
 mod shell_preferences;
 mod shortcut_keys;
