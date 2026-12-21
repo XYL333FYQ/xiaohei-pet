@@ -983,13 +983,24 @@ const ChatWindowApp: React.FC<{
   const deleteConversationById = useCallback(
     async (id: number) => {
       await invoke('cmd_delete_chat_conversation', { id });
-      writeLocal(localDraftKey(id), null);
       if (conversationIdRef.current === id) {
+        // 删的是正在看的对话：它的草稿、截图、没回完或没发出去的那条都不要再存回这个已删的对话，
+        // 不然新对话碰巧拿到同一个编号时，会冒出已删对话的旧草稿
+        cancelActiveTurn(false);
+        turnErrorRef.current = null;
+        draftTextRef.current = '';
+        clearImage();
         handleNewConversation();
+      }
+      writeLocal(localDraftKey(id), null);
+      const cached = cachedImagesRef.current.get(id);
+      if (cached) {
+        window.clearTimeout(cached.timer);
+        cachedImagesRef.current.delete(id);
       }
       await refreshConversations();
     },
-    [handleNewConversation, refreshConversations]
+    [cancelActiveTurn, clearImage, handleNewConversation, refreshConversations]
   );
 
   const watchLabel = {

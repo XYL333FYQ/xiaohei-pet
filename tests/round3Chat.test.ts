@@ -323,4 +323,42 @@ describe('第 3 轮：聊天窗口找茬', () => {
     expect(root.querySelector('[data-ui="stop"]')).not.toBeNull();
     close();
   });
+  it('回答中删掉正在看的对话：不会把草稿存回这个已删的对话，也不会说“留在那个对话的输入栏里”', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    });
+    mockChat();
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
+    setControlValue(input, '讲个故事');
+    root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
+    setControlValue(input, '下一条草稿');
+
+    root.querySelector<HTMLButtonElement>('[data-ui="history"]')!.click();
+    const del = await waitFor(() => {
+      const b = document.querySelector<HTMLButtonElement>('button[aria-label="删除 甲"]');
+      expect(b).not.toBeNull();
+      return b!;
+    });
+    del.click();
+    const confirm = await waitFor(() => {
+      const b = document.querySelector<HTMLButtonElement>('[data-action="confirm-delete-conv-1"]');
+      expect(b).not.toBeNull();
+      return b!;
+    });
+    confirm.click();
+    await waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith('cmd_delete_chat_conversation', { id: 1 }));
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).toBeNull());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.get('xiaohei.chat.draft.1')).toBeUndefined();
+    expect(root.querySelector('[data-ui="status"]')?.textContent).not.toContain('留在那个对话');
+    expect(input.value).toBe('');
+    close();
+  });
 });
