@@ -130,6 +130,7 @@ describe('历史抽屉：点当前对话、搜索、改名', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(conversationButton(document, '猫咪日记')).toBeUndefined();
     expect(conversationButton(document, '猫粮清单')).toBeDefined();
+    expect(document.querySelector('[data-panel="history"] header p')?.textContent).toBe('找到 1 条相关对话');
 
     document.querySelector<HTMLButtonElement>('[data-panel="history"] [data-close]')!.click();
     await vi.waitFor(() => expect(document.querySelector('[data-panel="history"]')).toBeNull());
@@ -137,6 +138,7 @@ describe('历史抽屉：点当前对话、搜索、改名', () => {
     await vi.waitFor(() => {
       expect(document.querySelector<HTMLInputElement>('[data-ui="history-search"]')?.value).toBe('');
       expect(conversationButton(document, '周末计划')).toBeDefined();
+      expect(document.querySelector('[data-panel="history"] header p')?.textContent).toBe('共 3 条聊天记录');
     });
 
     close();

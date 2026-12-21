@@ -100,7 +100,12 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
       variant="drawer"
       panelName="history"
       title="对话历史"
-      subtitle={`共 ${conversations.length} 条聊天记录`}
+      // 搜索时列表只剩搜到的，这里也跟着说“找到几条”，别让人以为总共就这么几条
+      subtitle={
+        searchQuery.trim()
+          ? `找到 ${conversations.length} 条相关对话`
+          : `共 ${conversations.length} 条聊天记录`
+      }
     >
       <div className="flex flex-col gap-3">
         <button
