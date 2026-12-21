@@ -215,6 +215,9 @@ export class BoneController {
       const value = this.springs[key].step(desired, dt);
       pose[key] = clampFinite(value, POSE_LIMITS[key], desired);
     }
-    adapter.applyPose(pose);
+    // 调用方（petFSM.step）紧接着就 adapter.update(dt)，那里会按新姿态整体摆一遍：
+    // 这里只交姿态，不再先完整同步一遍骨骼、表情和整棵树的矩阵（每帧白算一次）
+    if (adapter.setPose) adapter.setPose(pose);
+    else adapter.applyPose(pose);
   }
 }

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { loadVrmRig } from '../src/scene/vrmRig';
 import { computeFrameWakeDelayMs, RAF_WAKE_LEAD_MS } from '../src/scene/petFSM';
+import { BoneController } from '../src/scene/boneController';
+import type { PetRigAdapter } from '../src/types/protocol';
 
 // 红线 1（性能）：桌宠整天开着，每帧骨骼矩阵的重复计算直接变成耗电。
 // 这里用真模型数一数 rig.update 里一共算了多少次节点世界矩阵，并确认省掉重复刷新后
@@ -170,5 +172,68 @@ describe('idle frame pacing', () => {
       // 活跃 60 FPS 不受影响
       expect(simulatePacing(hz, 60, true).renderTimes).toEqual(simulatePacing(hz, 60, false).renderTimes);
     }
+  });
+});
+
+describe('BoneController hands the pose to the rig without a duplicate full sync', () => {
+  function lcg(seed: number): () => number {
+    let x = seed >>> 0;
+    return () => {
+      x = (x * 1664525 + 1013904223) >>> 0;
+      return x / 4294967296;
+    };
+  }
+
+  it('setPose + update gives bit-identical bones and morphs to applyPose + update', async () => {
+    stubImageLoader();
+    const rngs = [lcg(7), lcg(7)];
+    let active = 0;
+    vi.spyOn(Math, 'random').mockImplementation(() => rngs[active]());
+    const load = async (i: number) => {
+      active = i;
+      return loadVrmRig(readPublic('models/xiaohei-black.vrm'), 'black', {
+        vrmaBuffers: { idle: readPublic('animations/idle.vrma'), greet: readPublic('animations/greet.vrma') },
+      });
+    };
+    const fast = await load(0);
+    const slow = await load(1);
+    expect(typeof fast.setPose).toBe('function');
+    // “慢”的那个去掉 setPose，BoneController 就退回老路：每帧 applyPose 完整同步一遍
+    const slowAdapter: PetRigAdapter = { ...slow, setPose: undefined } as PetRigAdapter;
+    const applySpy = vi.spyOn(fast, 'applyPose');
+    const bonesFast = new BoneController();
+    const bonesSlow = new BoneController();
+    const poses = [
+      { head_yaw: 18, ears: 'twitch', eye: 'happy_squint', nod: 0.4 },
+      { head_pitch: -8, body_lean: 6, eye: 'star', tail_speed: 1, ears: 'droop' },
+      undefined,
+    ] as const;
+    const snap = (rig: PetRigAdapter): number[] => {
+      const out: number[] = [];
+      rig.root.traverse((o) => {
+        out.push(...o.matrixWorld.elements);
+        const m = (o as THREE.Mesh).morphTargetInfluences;
+        if (m) out.push(...m);
+      });
+      return out;
+    };
+    for (let i = 0; i < 120; i++) {
+      if (i % 40 === 5) {
+        bonesFast.setTargetPose(poses[(i / 40) | 0] as never);
+        bonesSlow.setTargetPose(poses[(i / 40) | 0] as never);
+      }
+      if (i === 20) {
+        fast.playClip?.('greet', { fadeSec: 0.2 });
+        slow.playClip?.('greet', { fadeSec: 0.2 });
+      }
+      active = 0;
+      bonesFast.update(1 / 30, fast);
+      fast.update(1 / 30);
+      active = 1;
+      bonesSlow.update(1 / 30, slowAdapter);
+      slow.update(1 / 30);
+      expect(snap(fast)).toEqual(snap(slow));
+    }
+    expect(applySpy).not.toHaveBeenCalled();
   });
 });

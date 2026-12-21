@@ -1511,6 +1511,17 @@ function createVrmRigAdapter(
       }
       currentAnim = anim;
     },
+    setPose(pose: ResolvedPose): void {
+      if (disposed) {
+        return;
+      }
+      currentPose = { ...pose };
+      // 猫耳等弹簧骨在 vrm.update 里以“当下的头和耳朵”为输入，所以头部偏移和耳朵预设要和 applyPose 一样
+      // 先摆进原始骨骼；表情和整棵树的矩阵同步不用做：紧接着的 update(dt) 会重新算一遍
+      applyHumanoidPoseOffsets();
+      syncEyeBones(true);
+      applyExtraBoneOffsets();
+    },
     applyPose(pose: ResolvedPose): void {
       if (disposed) {
         return;
