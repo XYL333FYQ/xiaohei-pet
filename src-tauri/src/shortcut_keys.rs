@@ -8,9 +8,9 @@ use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
 
 const UNREADABLE: &str = "看不懂这个快捷键，请写成 Ctrl+Alt+Shift+字母 这样的格式";
 
-/// 解析一段快捷键文字。必须带 Ctrl、Alt 或 Win：只用 Shift 或不带修饰键的全局快捷键
-/// 会把所有软件里的正常打字都吃掉（比如把单独的 A 设成快捷键后就打不出 A 了）。
-pub fn parse(raw: &str) -> Result<Shortcut, String> {
+/// 只认格式、不管修饰键的宽松解析。旧版本允许 `F9`、`Shift+F5` 这类组合，
+/// 用户以前存下的这种自定义键在启动和改键时仍要能注册、取消，不能悄悄丢掉。
+pub fn parse_saved(raw: &str) -> Result<Shortcut, String> {
     let text = raw.trim().replace('＋', "+");
     if text.is_empty() {
         return Err(UNREADABLE.into());
@@ -27,7 +27,13 @@ pub fn parse(raw: &str) -> Result<Shortcut, String> {
         };
         tokens.push(token);
     }
-    let shortcut = Shortcut::from_str(&tokens.join("+")).map_err(|_| UNREADABLE.to_string())?;
+    Shortcut::from_str(&tokens.join("+")).map_err(|_| UNREADABLE.to_string())
+}
+
+/// 解析用户这次新填的快捷键。必须带 Ctrl、Alt 或 Win：只用 Shift 或不带修饰键的全局快捷键
+/// 会把所有软件里的正常打字都吃掉（比如把单独的 A 设成快捷键后就打不出 A 了）。
+pub fn parse(raw: &str) -> Result<Shortcut, String> {
+    let shortcut = parse_saved(raw)?;
     if !shortcut
         .mods
         .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
@@ -70,7 +76,7 @@ pub fn normalize(raw: &str) -> Result<String, String> {
 /// 两段文字是不是同一个按键组合（顺序、大小写、别名不同也算同一个）。
 /// 解析不了的退回按文字比较。
 pub fn same(a: &str, b: &str) -> bool {
-    match (parse(a), parse(b)) {
+    match (parse_saved(a), parse_saved(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a.trim().eq_ignore_ascii_case(b.trim()),
     }
@@ -128,5 +134,19 @@ mod tests {
                 .unwrap_or_else(|| panic!("{bad:?} 不该通过"));
             assert!(!err.is_empty() && !err.is_ascii(), "{bad:?}: {err}");
         }
+    }
+
+    #[test]
+    fn keys_saved_by_older_versions_still_load_even_without_ctrl_alt_or_win() {
+        // 旧版本能存下这些键；启动时得照样注册，改键时得能取消掉
+        for old in ["F9", "Shift+F5", "shift + a"] {
+            assert!(parse(old).is_err(), "{old:?} 新填时应被拒绝");
+            assert!(parse_saved(old).is_ok(), "{old:?} 旧存档应能读");
+        }
+        assert!(same("F9", "f9"));
+        assert!(same("Shift+F5", "shift+f5"));
+        assert!(!same("F9", "Shift+F9"));
+        assert!(parse_saved("Ctrl+K+Alt").is_err());
+        assert!(parse_saved("").is_err());
     }
 }
