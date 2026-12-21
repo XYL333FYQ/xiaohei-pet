@@ -50,7 +50,8 @@ jobs:
       - name: Upload NSIS installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: xiaohei-pet-windows-x64-${{ github.ref_name }}
+          # 分支名里有斜杠，不能直接当名字；用运行编号区分每一次打包
+          name: xiaohei-pet-windows-x64-${{ github.run_number }}
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 30
