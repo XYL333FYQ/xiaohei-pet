@@ -93,6 +93,9 @@ export class PetStatusCapsule {
   private text: string | undefined;
   private lastX = Number.NaN;
   private lastY = Number.NaN;
+  /** 胶囊宽度只随文字和窗口宽度变；缓存起来，免得每帧 getBoundingClientRect 强制重排 */
+  private measuredWidth = 0;
+  private measuredForVw = 0;
   private disposed = false;
 
   constructor(root: HTMLElement) {
@@ -118,6 +121,7 @@ export class PetStatusCapsule {
     const normalized = text?.trim() || undefined;
     if (this.text === normalized) return;
     this.text = normalized;
+    this.measuredWidth = 0;
     if (!normalized) {
       this.el.style.display = 'none';
       this.labelEl.textContent = '';
@@ -154,7 +158,11 @@ export class PetStatusCapsule {
     }
 
     // 胶囊以 anchorX 为中心；按它实际宽度的一半夹在窗口里，长文字靠边时也不会被窗口切掉一截
-    const measured = this.el.getBoundingClientRect().width;
+    if (this.measuredWidth <= 0 || this.measuredForVw !== vw) {
+      this.measuredWidth = this.el.getBoundingClientRect().width;
+      this.measuredForVw = vw;
+    }
+    const measured = this.measuredWidth;
     const halfW = measured > 0 ? Math.min(measured, vw - 16) / 2 : 76;
     const minX = 8 + halfW;
     const maxX = Math.max(minX, vw - 8 - halfW);

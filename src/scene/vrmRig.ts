@@ -989,14 +989,18 @@ function createVrmRigAdapter(
     // 5. 动捕手臂不挡脸（只作用于 VRMA 驱动的手臂，程序化手势如挥手保持原样）
     {
       const def = activeClipId ? getVrmaClip(activeClipId) : undefined;
+      // 整棵骨骼树（连同上层舞台）在这里同步一次世界矩阵。下面三个修正只转上臂/小臂，
+      // 转完立刻刷新自己那一支（rotateUpperArmAbout / rotateUpperArmDown），
+      // 所以之后整棵树一直是同步的，不用每个修正、以及修正之后再各刷一遍整棵树（以前每帧多刷 3 次，约 700 个节点）。
+      root.updateWorldMatrix(true, true);
+      syncRootInverse();
       keepArmsOutOfTPose(dt, { left: leftOverride, right: rightOverride });
       keepHandsOffFace(dt, vrmaWeight, !!def?.handsNearFace, { left: leftOverride, right: rightOverride });
       // 坐着时裙摆摊在腿上，手本来就放在腿上，不用往外推
       keepHandsOutOfSkirt(dt, { left: leftOverride || seated > 0.5, right: rightOverride || seated > 0.5 });
     }
 
-    // 同步矩阵确保下方脚踝与骨盆世界坐标即刻反映本帧骨骼变化
-    root.updateMatrixWorld(true);
+    // 脚踝与骨盆的世界坐标：上面的修正已保证整棵树同步，这里不用再刷一遍
 
     const from = vrm.scene.position.y;
     const floorHeight = restScenePos.y + targetHeight * proceduralHeight;
@@ -1049,6 +1053,23 @@ function createVrmRigAdapter(
   // 成人在胸前拍手、挥手时，手到小黑这里就正好落在脸前或腮边。
   // 每帧检查指尖：若在脸的范围内且高过下巴，就绕肩把上臂往下压，
   // 压的角度做阻尼平滑，避免一帧一跳。
+  // 手臂修正里的世界坐标查询：调用时整棵树的世界矩阵已经同步（updateBasePose 第 5 步开头刷过一次，
+  // 之后每次转骨骼都立刻刷新那一支），所以直接读 matrixWorld，结果和 getWorldPosition / getWorldQuaternion /
+  // root.worldToLocal 逐位相同，但不用每次查询都把骨骼到场景根的整条父链重新算一遍（每帧约 40 次查询）。
+  const syncedTmpPos = new THREE.Vector3();
+  const syncedTmpScale = new THREE.Vector3();
+  const rootWorldInverse = new THREE.Matrix4();
+  const syncRootInverse = (): void => {
+    rootWorldInverse.copy(root.matrixWorld).invert();
+  };
+  const syncedPos = (node: THREE.Object3D, out: THREE.Vector3): THREE.Vector3 =>
+    out.setFromMatrixPosition(node.matrixWorld);
+  const syncedQuat = (node: THREE.Object3D, out: THREE.Quaternion): THREE.Quaternion => {
+    node.matrixWorld.decompose(syncedTmpPos, out, syncedTmpScale);
+    return out;
+  };
+  const toRootLocal = (node: THREE.Object3D, out: THREE.Vector3): THREE.Vector3 =>
+    syncedPos(node, out).applyMatrix4(rootWorldInverse);
   const faceGuard = { left: 0, right: 0 };
   const faceTmp = {
     tip: new THREE.Vector3(),
@@ -1073,9 +1094,9 @@ function createVrmRigAdapter(
     const tipNode = fingerTips[side];
     if (!upper || !tipNode || !bones.head) return 0;
     const { tip, head, pivot, arm } = faceTmp;
-    root.worldToLocal(tipNode.getWorldPosition(tip));
-    root.worldToLocal(bones.head.getWorldPosition(head));
-    root.worldToLocal(upper.getWorldPosition(pivot));
+    toRootLocal(tipNode, tip);
+    toRootLocal(bones.head, head);
+    toRootLocal(upper, pivot);
     const chinY = head.y - CHIN_MARGIN;
     const overFace = Math.abs(tip.x - head.x) < FACE_HALF_WIDTH && tip.z > head.z - 0.02 * targetHeight;
     if (!overFace || tip.y <= chinY) return 0;
@@ -1089,18 +1110,18 @@ function createVrmRigAdapter(
     const tipNode = fingerTips[side];
     if (!upper || !tipNode || !upper.parent || angle <= 1e-4) return;
     const { tip, pivot, arm, axis, q, parentQ, worldQ } = faceTmp;
-    upper.getWorldPosition(pivot);
-    tipNode.getWorldPosition(tip);
+    syncedPos(upper, pivot);
+    syncedPos(tipNode, tip);
     arm.subVectors(tip, pivot);
     // 转轴 = 手臂方向 × 世界向下，绕它转正角度就是把指尖往下带
-    axis.set(0, -1, 0).applyQuaternion(root.getWorldQuaternion(q));
+    axis.set(0, -1, 0).applyQuaternion(syncedQuat(root, q));
     axis.crossVectors(arm, axis);
     if (axis.lengthSq() < 1e-10) return;
     axis.normalize();
     q.setFromAxisAngle(axis, angle);
-    upper.getWorldQuaternion(worldQ);
+    syncedQuat(upper, worldQ);
     worldQ.premultiply(q);
-    upper.parent.getWorldQuaternion(parentQ);
+    syncedQuat(upper.parent, parentQ);
     upper.quaternion.copy(parentQ.invert().multiply(worldQ));
     upper.updateMatrixWorld(true);
   };
@@ -1123,16 +1144,16 @@ function createVrmRigAdapter(
     const tipNode = fingerTips[side];
     if (!upper || !tipNode || !bones.hips) return 0;
     const { tip, head: hips, pivot, arm, q } = faceTmp;
-    root.worldToLocal(tipNode.getWorldPosition(tip));
-    root.worldToLocal(bones.hips.getWorldPosition(hips));
-    root.worldToLocal(upper.getWorldPosition(pivot));
+    toRootLocal(tipNode, tip);
+    toRootLocal(bones.hips, hips);
+    toRootLocal(upper, pivot);
     // 裙摆跟着胯走：跳起来、扭腰时裙摆的高度和朝向一起变
     const dy = (tip.y - hips.y) / SKIRT_SCALE;
     const dx = tip.x - hips.x;
     const dz = tip.z - hips.z;
     const r = Math.hypot(dx, dz);
-    root.getWorldQuaternion(q).invert();
-    skirtHipsQ.copy(q).multiply(bones.hips.getWorldQuaternion(faceTmp.worldQ));
+    syncedQuat(root, q).invert();
+    skirtHipsQ.copy(q).multiply(syncedQuat(bones.hips, faceTmp.worldQ));
     if (!skirtHipsRestInv) skirtHipsRestInv = skirtHipsQ.clone().invert();
     skirtFwd.set(0, 0, 1).applyQuaternion(skirtHipsQ.multiply(skirtHipsRestInv));
     skirtFwd.y = 0;
@@ -1159,9 +1180,9 @@ function createVrmRigAdapter(
     if (!upper || !upper.parent || Math.abs(angle) <= 1e-4) return;
     const { q, parentQ, worldQ } = faceTmp;
     q.setFromAxisAngle(worldAxis, angle);
-    upper.getWorldQuaternion(worldQ);
+    syncedQuat(upper, worldQ);
     worldQ.premultiply(q);
-    upper.parent.getWorldQuaternion(parentQ);
+    syncedQuat(upper.parent, parentQ);
     upper.quaternion.copy(parentQ.invert().multiply(worldQ));
     upper.updateMatrixWorld(true);
   };
@@ -1170,11 +1191,11 @@ function createVrmRigAdapter(
     const tipNode = fingerTips[side];
     if (!upper || !tipNode || angle <= 1e-4) return;
     const { tip, pivot, arm, axis, q } = faceTmp;
-    upper.getWorldPosition(pivot);
-    tipNode.getWorldPosition(tip);
+    syncedPos(upper, pivot);
+    syncedPos(tipNode, tip);
     arm.subVectors(tip, pivot);
     // 往“胯 → 指尖”的水平方向带指尖：转轴 = 手臂方向 × 推的方向
-    axis.copy(skirtDir[side]).applyQuaternion(root.getWorldQuaternion(q));
+    axis.copy(skirtDir[side]).applyQuaternion(syncedQuat(root, q));
     axis.crossVectors(arm, axis);
     if (axis.lengthSq() < 1e-10) return;
     rotateUpperArmAbout(side, axis.normalize(), angle);
@@ -1199,8 +1220,8 @@ function createVrmRigAdapter(
   const tPosePrevElev = { left: NaN, right: NaN };
   const tPoseElevVel = { left: 0, right: 0 };
   const tPoseSplit = { left: NaN, right: NaN };
+  // 三个修正都要求调用前整棵树的世界矩阵已同步（见 updateBasePose 第 5 步）
   const keepArmsOutOfTPose = (dt: number, skip: { left: boolean; right: boolean }): void => {
-    root.updateMatrixWorld(true);
     const { s: sh, e: el, w: wr, axis } = tPoseTmp;
     for (const side of ['left', 'right'] as const) {
       tPoseRaw[side] = 0;
@@ -1218,9 +1239,9 @@ function createVrmRigAdapter(
       const lower = side === 'left' ? bones.leftLowerArm : bones.rightLowerArm;
       const hand = side === 'left' ? bones.leftHand : bones.rightHand;
       if (!upper || !lower || !hand) continue;
-      root.worldToLocal(upper.getWorldPosition(sh));
-      root.worldToLocal(lower.getWorldPosition(el));
-      root.worldToLocal(hand.getWorldPosition(wr));
+      toRootLocal(upper, sh);
+      toRootLocal(lower, el);
+      toRootLocal(hand, wr);
       wr.sub(el);
       el.sub(sh);
       if (el.lengthSq() < 1e-10 || wr.lengthSq() < 1e-10) continue;
@@ -1284,10 +1305,10 @@ function createVrmRigAdapter(
       const fwd = tPoseForward[side];
       const sign = side === 'left' ? 1 : -1;
       // 绕模型的前后轴转：左手（+x）往上抬是正角度，右手相反；抬成 V 字或压成 A 字
-      axis.set(0, 0, 1).applyQuaternion(root.getWorldQuaternion(faceTmp.q));
+      axis.set(0, 0, 1).applyQuaternion(syncedQuat(root, faceTmp.q));
       rotateUpperArmAbout(side, axis, sign * w * (1 - fwd) * tPoseLiftAngle(tPoseElev[side], tPoseSplit[side]));
       // 再往身前收：朝两侧时收一点（像张开双臂），朝前时收得多
-      axis.set(0, 1, 0).applyQuaternion(root.getWorldQuaternion(faceTmp.q));
+      axis.set(0, 1, 0).applyQuaternion(syncedQuat(root, faceTmp.q));
       const swing = T_POSE_FORWARD_SWING + fwd * (T_POSE_FORWARD_SWING_FRONT - T_POSE_FORWARD_SWING);
       rotateUpperArmAbout(side, axis, -sign * w * swing);
       const lower = side === 'left' ? bones.leftLowerArm : bones.rightLowerArm;
@@ -1296,7 +1317,6 @@ function createVrmRigAdapter(
   };
   const keepHandsOutOfSkirt = (dt: number, skip: { left: boolean; right: boolean }): void => {
     const alpha = dt > 0 ? 1 - Math.exp(-12 * dt) : 1;
-    root.updateMatrixWorld(true);
     for (const side of ['left', 'right'] as const) {
       // 每一帧按这一帧原本的手位算要打开多少：要开得多就马上开，要收就慢慢收。
       // 以前动捕片段里是“只攒不收”：开心小跳时手反复碰到裙摆，角度一路攒到 56°，
@@ -1315,10 +1335,9 @@ function createVrmRigAdapter(
     }
   };
   const keepHandsOffFace = (dt: number, weight: number, allow: boolean, skip: { left: boolean; right: boolean }): void => {
-    // 程序化动作（拖拽、爬窗等）或允许手靠近脸的动作里，且没有残留的下压角度时，整段跳过，省一次整棵骨骼树的矩阵更新
+    // 程序化动作（拖拽、爬窗等）或允许手靠近脸的动作里，且没有残留的下压角度时，整段跳过
     if ((allow || weight <= 0.001) && faceGuard.left < 1e-3 && faceGuard.right < 1e-3) return;
     const alpha = dt > 0 ? 1 - Math.exp(-14 * dt) : 1;
-    root.updateMatrixWorld(true);
     for (const side of ['left', 'right'] as const) {
       const need = allow || skip[side] || weight <= 0.001 ? 0 : faceDropAngle(side) * weight;
       // 往下压要快（别让手先盖住脸），松开回原位慢一点
@@ -1420,6 +1439,12 @@ function createVrmRigAdapter(
     expressions.apply(safeDt, currentAnim, currentPose.eye);
   };
 
+  const eyeNodes = [bones.leftEyeNorm, bones.leftEyeRaw, bones.rightEyeNorm, bones.rightEyeRaw].filter(
+    (node, i, all): node is THREE.Object3D => !!node && all.indexOf(node) === i
+  );
+  /** setGazeTarget 至少真正摆过一次眼睛（初始 gaze 为 0，第一次调用即使是 (0,0) 也照常同步） */
+  let gazeSynced = false;
+
   // 初始化即进入待机姿态，避免首帧出现 T-pose
   updateBasePose(1, 0, true);
   applyExpressions(0);
@@ -1497,6 +1522,17 @@ function createVrmRigAdapter(
       }
       currentAnim = anim;
     },
+    setPose(pose: ResolvedPose): void {
+      if (disposed) {
+        return;
+      }
+      currentPose = { ...pose };
+      // 猫耳等弹簧骨在 vrm.update 里以“当下的头和耳朵”为输入，所以头部偏移和耳朵预设要和 applyPose 一样
+      // 先摆进原始骨骼；表情和整棵树的矩阵同步不用做：紧接着的 update(dt) 会重新算一遍
+      applyHumanoidPoseOffsets();
+      syncEyeBones(true);
+      applyExtraBoneOffsets();
+    },
     applyPose(pose: ResolvedPose): void {
       if (disposed) {
         return;
@@ -1513,10 +1549,16 @@ function createVrmRigAdapter(
       if (disposed) {
         return;
       }
-      gazeX = Number.isFinite(ndcX) ? THREE.MathUtils.clamp(ndcX, -1, 1) : 0;
-      gazeY = Number.isFinite(ndcY) ? THREE.MathUtils.clamp(ndcY, -1, 1) : 0;
+      const nextX = Number.isFinite(ndcX) ? THREE.MathUtils.clamp(ndcX, -1, 1) : 0;
+      const nextY = Number.isFinite(ndcY) ? THREE.MathUtils.clamp(ndcY, -1, 1) : 0;
+      // 鼠标一动就会调（约 30Hz）；鼠标在远处时目标被夹在边上，常常一模一样，没变就不用再摆
+      if (nextX === gazeX && nextY === gazeY && gazeSynced) return;
+      gazeX = nextX;
+      gazeY = nextY;
+      gazeSynced = true;
       syncEyeBones(true);
-      root.updateWorldMatrix(true, true);
+      // 只有眼睛变了：刷新眼睛这几支的世界矩阵就够了，不用整棵树（下一帧 update 本来就会整体同步）
+      for (const eye of eyeNodes) eye.updateWorldMatrix(false, true);
     },
     setSpeechActive(speaking: boolean): void {
       if (disposed) {

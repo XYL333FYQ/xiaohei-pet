@@ -43,6 +43,7 @@ import {
   primeSoundEffects,
 } from './scene/soundEffects';
 import {
+  computeFrameWakeDelayMs,
   HeadRubDetector,
   PetFSM,
   PetPointerController,
@@ -1116,8 +1117,18 @@ export async function bootstrapPetWindow(): Promise<void> {
   let fpsFrameCount = 0;
   let measuredFps = 60;
 
-  const scheduleNextFrame = (): void => {
-    if (disposed || rafId !== null || petFSM.getTargetFps() === 0) {
+  let wakeTimerId: number | null = null;
+  const scheduleNextFrame = (nowMs?: number): void => {
+    if (disposed || rafId !== null || wakeTimerId !== null || petFSM.getTargetFps() === 0) {
+      return;
+    }
+    // 待机 24 FPS 时离下一帧还早：先睡一会儿，别每个刷新周期都空醒一次（见 computeFrameWakeDelayMs）
+    const delay = nowMs === undefined || lastRenderMs === null ? 0 : computeFrameWakeDelayMs(nowMs, nextFrameMs);
+    if (delay > 0) {
+      wakeTimerId = window.setTimeout(() => {
+        wakeTimerId = null;
+        scheduleNextFrame();
+      }, delay);
       return;
     }
     rafId = window.requestAnimationFrame(renderTick);
@@ -1127,6 +1138,10 @@ export async function bootstrapPetWindow(): Promise<void> {
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;
+    }
+    if (wakeTimerId !== null) {
+      window.clearTimeout(wakeTimerId);
+      wakeTimerId = null;
     }
     lastRenderMs = null;
   };
@@ -1145,7 +1160,7 @@ export async function bootstrapPetWindow(): Promise<void> {
 
     const interval = 1000 / targetFps;
     if (lastRenderMs !== null && nowMs + 0.75 < nextFrameMs) {
-      scheduleNextFrame();
+      scheduleNextFrame(performance.now());
       return;
     }
     const elapsed = lastRenderMs === null ? 1000 / 60 : nowMs - lastRenderMs;
@@ -1180,7 +1195,8 @@ export async function bootstrapPetWindow(): Promise<void> {
           window.innerWidth,
           window.innerHeight,
           isIdleLowRate,
-          [heixiu.group]
+          [heixiu.group],
+          true // 上面刚渲染完主画布，世界矩阵都是新的
         );
     if (sampled) {
       petPixels = sampled;
@@ -1202,7 +1218,7 @@ export async function bootstrapPetWindow(): Promise<void> {
       statsEl.textContent = `Tris: ${tris} | FPS: ${measuredFps} (Target ${targetFps}, ${petFSM.getState()})`;
     }
 
-    scheduleNextFrame();
+    scheduleNextFrame(performance.now());
   };
 
   const updateVisibilityState = (hidden: boolean): void => {

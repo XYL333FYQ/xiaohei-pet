@@ -151,6 +151,11 @@ export interface PetRigAdapter {
   setBaseAnim(anim: BaseAnimType): void;
   setDesktopMotion?(frame: RigMotion): void;
   applyPose(pose: ResolvedPose): void;
+  /**
+   * 只记下目标姿态，不立刻摆骨骼：调用方保证同一帧紧接着调 update(dt)，由 update 统一摆好。
+   * 每帧都要给姿态的 BoneController 用它，省掉一整套重复的骨骼/表情/矩阵同步。
+   */
+  setPose?(pose: ResolvedPose): void;
   setGazeTarget(ndcX: number, ndcY: number): void;
   setSpeechActive(speaking: boolean): void;
   setExternalSpeechWeight?(weight?: number): void;
