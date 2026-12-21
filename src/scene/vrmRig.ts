@@ -1009,7 +1009,9 @@ function createVrmRigAdapter(
     right: getHumanoidBone(vrm, VRMHumanBoneName.RightMiddleDistal) ?? bones.rightHand,
   };
   const FACE_HALF_WIDTH = 0.16 * targetHeight;
-  const CHIN_MARGIN = 0.03 * targetHeight;
+  // 指尖要低于“头骨根往下 0.09”（大约锁骨/上胸口）：头骨根在下巴后面，以前只留 0.03，
+  // 拍手、打招呼开头双手就合在下巴底下，正面看像在托下巴
+  const CHIN_MARGIN = 0.09 * targetHeight;
   const faceDropAngle = (side: 'left' | 'right'): number => {
     const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
     const tipNode = fingerTips[side];
