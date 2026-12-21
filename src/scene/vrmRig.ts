@@ -23,7 +23,7 @@ import {
 } from './animationRegistry';
 import { disposeObject3DTree, normalizeAndGroundObject } from './rigAdapter';
 import { clampPoseInput } from './boneController';
-import { easeMotion, sampleHumanoidMotion } from './humanoidMotion';
+import { easeMotion, sampleHumanoidMotion, WALK_CYCLE_PX } from './humanoidMotion';
 import { buildSafeVrmAnimationClip, parseVrmaBuffer, type BuildSafeClipOptions } from './vrmaLoader';
 import { createVrmExpressionDriver, mapEyeStyleToVrmBlink } from './vrmExpressions';
 import { createEarFlickScheduler } from './idleLife';
@@ -43,13 +43,8 @@ const DEFAULT_VRM_TARGET_HEIGHT = 0.99;
 const MAX_FRAME_DT = 0.1;
 const DEFAULT_CROSSFADE_SEC = 0.3;
 const VRMA_BLEND_DURATION_SEC = 0.28;
-/**
- * 桌面上每走多少像素（角色大小 100% 时的逻辑像素）放完一遍 walk.vrma（左右各一步）。
- * 主窗口 360×440、相机在 3.0 处、视角 36°：模型 1 单位 ≈ 225.7 像素。
- * 地面相对身体的速度 = 走路速度 / 225.7 / sin(80°)（走路时侧身约 80°）。实测取 80 时着地那只脚往后挪的中位速度
- * 是地面的 1.36 倍，脚底在打滑（像原地踩着跑步机）；取 110 时着地那段刚好跟地面一起走。
- */
-export const WALK_CYCLE_PX = 110;
+// 步频常量放在 humanoidMotion 里，主走路（walk.vrma）和程序化备用走路共用一个数
+export { WALK_CYCLE_PX } from './humanoidMotion';
 
 const MAX_EYE_YAW_RAD = THREE.MathUtils.degToRad(14);
 const MAX_EYE_PITCH_RAD = THREE.MathUtils.degToRad(10);
@@ -126,11 +121,37 @@ const T_POSE_SPLIT_BLEND = 0.12;
  * 往下斜 20° 以上的往下压成 A 字（欢呼舞 2.2 秒那种小臂朝前、上臂斜向下的姿势，
  * 以前一律往上抬会被抬成一字平举）。垂到 46° 以下的手不动（片段结束放手时缓动残留的权重不会把手托回来）。
  */
-export function tPoseLiftAngle(elev: number): number {
+export function tPoseLiftAngle(elev: number, split = tPoseSplitTarget(elev, 0)): number {
   const up = THREE.MathUtils.clamp(T_POSE_LIFT_TARGET - elev, 0, T_POSE_MAX_LIFT);
   const down = THREE.MathUtils.clamp(T_POSE_DROP_TARGET - elev, -T_POSE_MAX_DROP, 0);
-  const s = smoothstep(T_POSE_SPLIT - T_POSE_SPLIT_BLEND, T_POSE_SPLIT + T_POSE_SPLIT_BLEND, elev);
+  const s = THREE.MathUtils.clamp(split, 0, 1);
   return down + (up - down) * s;
+}
+/** 按多久之后的仰角来选“往上抬”还是“往下压”（秒） */
+export const T_POSE_SPLIT_LOOKAHEAD = 0.2;
+/**
+ * 往上抬（1）还是往下压（0）。elevVel = 上臂仰角每秒变化多少（弧度/秒）。
+ * 第 3 轮：只按当前仰角选时，手臂在交叉过渡里从 V 字往下放（relax 结束），
+ * 一路被托在 V 字，划过 -17° 那一帧才一下子压到 A 字，手一帧从头顶掉到腰边。
+ * 现在胳膊正在往下放就提前选往下压、正在往上抬就提前选往上抬，跟着原动作的方向走。
+ */
+export function tPoseSplitTarget(elev: number, elevVel: number): number {
+  const ahead = elev + THREE.MathUtils.clamp(elevVel * T_POSE_SPLIT_LOOKAHEAD, -0.8, 0.8);
+  return smoothstep(T_POSE_SPLIT - T_POSE_SPLIT_BLEND, T_POSE_SPLIT + T_POSE_SPLIT_BLEND, ahead);
+}
+/**
+ * 胳膊正在快速划过水平线（抬起来或放下去的半路上）的程度，elevVel 单位弧度/秒。
+ * 第 3 轮：伸懒腰、打招呼开头胳膊从两侧往上抬，划过水平线那几帧原来按“朝前”的办法
+ * 往身前收、弯手肘，两只手先往中间一并挡在下巴前，再弹回两侧往上举。
+ * 半路上的胳膊只顺着原来的方向抬上去 / 放下去，不往身前折；停在平举附近时照旧往前收。
+ */
+export function tPoseTransitShare(elevVel: number): number {
+  return smoothstep(1.2, 3.0, Math.abs(elevVel));
+}
+/** “往上抬还是往下压”也随时间缓动（约 0.07 秒），换方向时手臂扫过去而不是一帧翻过去 */
+export function easeTPoseSplit(cur: number, target: number, dt: number): number {
+  if (dt <= 0) return target;
+  return cur + (target - cur) * (1 - Math.exp(-14 * dt));
 }
 /** 单次往上抬的最大角度（弧度，约 57°） */
 export const T_POSE_MAX_LIFT = 1.0;
@@ -1175,6 +1196,9 @@ function createVrmRigAdapter(
   const tPoseEligible = { left: false, right: false };
   const tPoseForward = { left: 0, right: 0 };
   const tPoseStraight = { left: 0, right: 0 };
+  const tPosePrevElev = { left: NaN, right: NaN };
+  const tPoseElevVel = { left: 0, right: 0 };
+  const tPoseSplit = { left: NaN, right: NaN };
   const keepArmsOutOfTPose = (dt: number, skip: { left: boolean; right: boolean }): void => {
     root.updateMatrixWorld(true);
     const { s: sh, e: el, w: wr, axis } = tPoseTmp;
@@ -1183,6 +1207,7 @@ function createVrmRigAdapter(
       tPoseEligible[side] = false;
       tPoseForward[side] = 0;
       tPoseStraight[side] = 0;
+      if (skip[side]) tPosePrevElev[side] = NaN; // 重新开始算速度，别拿很久以前的仰角算
       if (skip[side]) continue;
       const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
       const lower = side === 'left' ? bones.leftLowerArm : bones.rightLowerArm;
@@ -1202,10 +1227,44 @@ function createVrmRigAdapter(
       tPoseForward[side] = tPoseForwardShare(el.z);
       tPoseElev[side] = Math.asin(THREE.MathUtils.clamp(el.y, -1, 1));
       tPoseEligible[side] = tPoseArmEligible(el.x, el.y);
+      // 仰角变化速度（原动作的，不含本函数的修正），平滑一下免得单帧抖动
+      const prev = tPosePrevElev[side];
+      if (dt > 0 && Number.isFinite(prev)) {
+        const v = (tPoseElev[side] - prev) / dt;
+        tPoseElevVel[side] += (v - tPoseElevVel[side]) * (1 - Math.exp(-20 * dt));
+      }
+      tPosePrevElev[side] = tPoseElev[side];
+    }
+    // 往上抬还是往下压：两只手都侧伸时左右一样（取平均），再随时间缓动
+    const splitTarget = {
+      left: tPoseSplitTarget(tPoseElev.left, tPoseElevVel.left),
+      right: tPoseSplitTarget(tPoseElev.right, tPoseElevVel.right),
+    };
+    if (tPoseEligible.left && tPoseEligible.right) {
+      const m = (splitTarget.left + splitTarget.right) / 2;
+      splitTarget.left = m;
+      splitTarget.right = m;
+    }
+    for (const side of ['left', 'right'] as const) {
+      tPoseSplit[side] = Number.isFinite(tPoseSplit[side]) && tPoseLift[side] > 1e-3
+        ? easeTPoseSplit(tPoseSplit[side], splitTarget[side], dt)
+        : splitTarget[side];
     }
     const target = tPoseSharedTargets(tPoseRaw.left, tPoseRaw.right, tPoseEligible.left, tPoseEligible.right);
     // 两只手都侧伸时，“往上抬还是往前收”也左右一样（取朝前少的那只）：
     // relax 里右手比左手多朝前一点，各算各的就一只抬成 V、另一只折在胸前
+    // 正在快速抬起 / 放下的胳膊不往里弯手肘（两只手都侧伸时取快的那只，左右一样）
+    let transitL = tPoseTransitShare(tPoseElevVel.left);
+    let transitR = tPoseTransitShare(tPoseElevVel.right);
+    if (tPoseEligible.left && tPoseEligible.right) transitL = transitR = Math.max(transitL, transitR);
+    tPoseStraight.left *= 1 - transitL;
+    tPoseStraight.right *= 1 - transitR;
+    // 程序化伸懒腰本来就是从两侧举过头：只往上抬成 V 字，不按“朝前”往身前折
+    // （以前划过水平线那两帧两只手先并到下巴前，再弹回两侧往上举）
+    if (currentAnim === 'stretch' && !overrideClipId) {
+      tPoseForward.left = 0;
+      tPoseForward.right = 0;
+    }
     if (tPoseEligible.left && tPoseEligible.right) {
       const f = Math.min(tPoseForward.left, tPoseForward.right);
       tPoseForward.left = f;
@@ -1221,7 +1280,7 @@ function createVrmRigAdapter(
       const sign = side === 'left' ? 1 : -1;
       // 绕模型的前后轴转：左手（+x）往上抬是正角度，右手相反；抬成 V 字或压成 A 字
       axis.set(0, 0, 1).applyQuaternion(root.getWorldQuaternion(faceTmp.q));
-      rotateUpperArmAbout(side, axis, sign * w * (1 - fwd) * tPoseLiftAngle(tPoseElev[side]));
+      rotateUpperArmAbout(side, axis, sign * w * (1 - fwd) * tPoseLiftAngle(tPoseElev[side], tPoseSplit[side]));
       // 再往身前收：朝两侧时收一点（像张开双臂），朝前时收得多
       axis.set(0, 1, 0).applyQuaternion(root.getWorldQuaternion(faceTmp.q));
       const swing = T_POSE_FORWARD_SWING + fwd * (T_POSE_FORWARD_SWING_FRONT - T_POSE_FORWARD_SWING);

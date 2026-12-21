@@ -27,6 +27,15 @@ function sampleCurve(curve: readonly number[], time: number): number {
   return mix(curve[left], curve[Math.min(left + 1, curve.length - 1)], position - left);
 }
 
+/**
+ * 桌面上每走多少像素（角色大小 100% 时的逻辑像素）放完一遍 walk.vrma（左右各一步）。
+ * 主窗口 360×440、相机在 3.0 处、视角 36°：模型 1 单位 ≈ 225.7 像素。
+ * 地面相对身体的速度 = 走路速度 / 225.7 / sin(80°)（走路时侧身约 80°）。实测取 80 时着地那只脚往后挪的中位速度
+ * 是地面的 1.36 倍，脚底在打滑（像原地踩着跑步机）；取 110 时着地那段刚好跟地面一起走。
+ * 第 3 轮：程序化备用走路（walk.vrma 没加载出来时）以前单独写死 80，脚底照样打滑，现在共用这一个数。
+ */
+export const WALK_CYCLE_PX = 110;
+
 /** Sample local rotations relative to the normalized T-pose. Return the hip height
  * adjustment as a fraction of standing height so both appearances use the same clips. */
 export function sampleHumanoidMotion(
@@ -35,7 +44,7 @@ export function sampleHumanoidMotion(
   const breath = Math.sin(time * 1.9);
   const shift = Math.sin(time * 0.92);
   // Native travel distance drives the gait through acceleration and braking.
-  const phase = anim === 'walk' && progress !== undefined ? progress * 2 * Math.PI / 80 : time * 4.8;
+  const phase = anim === 'walk' && progress !== undefined ? progress * 2 * Math.PI / WALK_CYCLE_PX : time * 4.8;
   const stride = Math.sin(phase);
   const walking = anim === 'walk';
   const sitting = seatBlend > 0;
@@ -217,9 +226,11 @@ function sampleArm(
     const sway = Math.sin(time * 3.1 - 0.7 + 0.25 * mirror);
     const lag = Math.sin(time * 3.1 - 1.3 + 0.25 * mirror);
     shoulderLift = -0.10;
-    upperPitch = 0.26 + 0.10 * sway;
+    // 第 3 轮：手离裙摆边留一点空。以前上臂贴着身子垂（1.12），手指正好搭在金色裙摆边上，
+    // 正面看像手插进裙子里；现在上臂往外张一点、往前一点，手在裙摆外侧斜前方晃
+    upperPitch = 0.34 + 0.10 * sway;
     upperYaw = -0.08;
-    upperRoll = 1.12 + 0.07 * sway * mirror;
+    upperRoll = 0.98 + 0.07 * sway * mirror;
     elbowFlex = -0.62 - 0.14 * lag;
     elbowRoll = 0.10;
     wristRoll = 0.30 + 0.10 * lag;
