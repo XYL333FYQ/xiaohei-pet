@@ -17,7 +17,8 @@ export async function parseChairGroup(
 
 export interface ChairAndMaskController {
   readonly seatSurface: number;
-  update(seatBlend: number, motion: RigMotion, leaving: boolean): void;
+  /** lead：坐下前提前把椅子长出来的程度（0~1），先有椅子再坐 */
+  update(seatBlend: number, motion: RigMotion, leaving: boolean, lead?: number): void;
   expandBounds(bounds: THREE.Box3): void;
 }
 
@@ -74,7 +75,7 @@ export function createChairAndMask(
     get seatSurface() {
       return seatSurface;
     },
-    update(seatBlend: number, motion: RigMotion, leaving: boolean): void {
+    update(seatBlend: number, motion: RigMotion, leaving: boolean, lead = 0): void {
       root.rotation.y =
         seatBlend *
         (motion.seatSupport === 'floor' ? -0.3 : -0.17) *
@@ -83,7 +84,8 @@ export function createChairAndMask(
       ledgeMask.rotation.y = -root.rotation.y;
 
       if (chair) {
-        // 坐下：小黑开始弯腿时椅子才从略小、略低处淡入长出来，屁股碰到椅面前刚好到齐；
+        // 坐下：椅子先从略小、略低处淡入长出来（lead，坐下前约 0.3 秒开始），小黑再弯腿坐上去；
+        // 以前等弯腿到一半才开始淡入，睡觉坐下时屁股都快到了椅子才冒出来。
         // 起身：一离开椅面椅子就很快收掉，不再留下半透明的椅腿残影。
         const standingUp = seatBlend < lastSeatBlend - 1e-4;
         lastSeatBlend = seatBlend;
@@ -91,7 +93,7 @@ export function createChairAndMask(
           motion.seatSupport === 'floor' && leaving
             ? standingUp
               ? easeMotion((seatBlend - 0.45) / 0.3)
-              : easeMotion((seatBlend - 0.1) / 0.4)
+              : Math.max(easeMotion(seatBlend / 0.25), easeMotion(lead))
             : 0;
         const opacity = appear;
         chair.visible = opacity > 0.001;

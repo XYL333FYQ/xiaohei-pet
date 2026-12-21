@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CHAIR_LEAD_SEC, chairLeadAt, SLEEP_SIT_AFTER_SEC } from '../src/scene/vrmRig';
 
 const nodeProcess = (
   globalThis as unknown as {
@@ -13,5 +14,21 @@ describe('第 2 轮动作', () => {
     expect(m).not.toBeNull();
     expect(Number(m![1])).toBeGreaterThanOrEqual(0.08);
     expect(Number(m![1])).toBeLessThan(0.14);
+  });
+
+  it('睡觉坐下：椅子比屁股早约 0.3 秒开始长出来，开始坐时已经到齐', () => {
+    expect(CHAIR_LEAD_SEC).toBeGreaterThanOrEqual(0.2);
+    expect(CHAIR_LEAD_SEC).toBeLessThan(SLEEP_SIT_AFTER_SEC);
+    expect(chairLeadAt(1)).toBe(0); // 还早，没有椅子
+    expect(chairLeadAt(CHAIR_LEAD_SEC / 2)).toBeCloseTo(0.5, 5);
+    expect(chairLeadAt(0)).toBe(1); // 开始弯腿那一刻已经长齐
+    expect(chairLeadAt(-2)).toBe(1);
+    expect(chairLeadAt(Infinity)).toBe(0);
+  });
+
+  it('椅子的淡入接上提前量，直接坐下（sit）时也在弯腿头几帧就到齐', () => {
+    const chairSrc = nodeProcess.getBuiltinModule('node:fs').readFileSync(`${nodeProcess.cwd()}/src/scene/vrmChairAndMask.ts`, 'utf8');
+    expect(chairSrc).toContain('Math.max(easeMotion(seatBlend / 0.25), easeMotion(lead))');
+    expect(rigSource).toContain('chairAndMask.update(seatBlend, motion, leaving, chairLead);');
   });
 });

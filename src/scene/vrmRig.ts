@@ -50,6 +50,12 @@ const MAX_EYE_PITCH_RAD = THREE.MathUtils.degToRad(10);
 
 /** 进入睡觉后多久坐下来打盹（之前是一直站着揉眼睛） */
 export const SLEEP_SIT_AFTER_SEC = 2.6;
+/** 椅子比屁股早多久开始长出来（秒） */
+export const CHAIR_LEAD_SEC = 0.3;
+/** 椅子提前长出来的程度：坐下前 CHAIR_LEAD_SEC 秒从 0 涨到 1（untilSit = 离开始坐下还有几秒，负数表示已经在坐） */
+export function chairLeadAt(untilSit: number): number {
+  return THREE.MathUtils.clamp(1 - untilSit / CHAIR_LEAD_SEC, 0, 1);
+}
 export const SIT_DOWN_SEC = 0.8;
 const TAIL_SIDE_CURL = 0.8;
 const LIFT_DEADBAND = 0.012;
@@ -779,7 +785,10 @@ function createVrmRigAdapter(
     if (seatSettleT >= 0 && dt > 0) seatSettleT += dt;
     if (seatSettleT > SEAT_SETTLE_SEC || !sitting) seatSettleT = -1;
     seatSettle = seatSettleT >= 0 ? seatSettleCurve(seatSettleT / SEAT_SETTLE_SEC) : 0;
-    chairAndMask.update(seatBlend, motion, leaving);
+    // 睡觉坐下前 CHAIR_LEAD_SEC 秒椅子先长出来；直接坐下（sit）时按 seatBlend 在弯腿的头几帧就到齐
+    const untilSit = currentAnim === 'sleep' ? SLEEP_SIT_AFTER_SEC - animElapsed : Infinity;
+    const chairLead = supported && currentAnim === 'sleep' ? chairLeadAt(untilSit) : 0;
+    chairAndMask.update(seatBlend, motion, leaving, chairLead);
     tailTuck = seatBlend > 0.01 && motion.seatSupport === 'window'
       ? easeMotion(seatBlend / 0.72)
       : 0;
