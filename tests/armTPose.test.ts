@@ -5,8 +5,11 @@ import {
   tPoseLiftAngle,
   tPoseSharedTargets,
   tPoseWeight,
+  T_POSE_ELBOW_BEND,
   T_POSE_FORWARD_SWING,
+  T_POSE_FORWARD_SWING_FRONT,
   T_POSE_LIFT_TARGET,
+  tPoseForwardShare,
 } from '../src/scene/vrmRig';
 
 const nodeProcess = (
@@ -60,10 +63,11 @@ describe('第 1 轮动作：手臂不平举成 T 字（红线 3）', () => {
     }
   });
 
-  it('收的角度有限：上臂往前最多约 13°，不再弯手肘', () => {
+  it('收的角度有限：侧伸时上臂往前约 13°，朝前时最多约 34°、手肘最多约 40°', () => {
     expect(T_POSE_FORWARD_SWING).toBeGreaterThan(0.1);
     expect(T_POSE_FORWARD_SWING).toBeLessThan(0.35);
-    expect(rigSource).not.toContain('T_POSE_ELBOW_BEND');
+    expect(T_POSE_FORWARD_SWING_FRONT).toBeLessThan(0.8);
+    expect(T_POSE_ELBOW_BEND).toBeLessThan(0.8);
   });
 
   it('护 T 字接在动作合成后面、护脸之前；导演指定的手臂动作不碰', () => {
@@ -79,7 +83,24 @@ describe('第 2 轮动作：伸懒腰 relax 左右对称、逐帧连续', () => 
   it('平举时往上抬成约 26° 的 V 字，已经举高的不再抬', () => {
     expect(tPoseLiftAngle(0)).toBeCloseTo(T_POSE_LIFT_TARGET, 5);
     expect(tPoseLiftAngle(0.6)).toBe(0);
-    expect(tPoseLiftAngle(-0.3)).toBeGreaterThan(0.7);
+    expect(tPoseLiftAngle(-0.15)).toBeGreaterThan(0.5);
+  });
+
+  it('往下斜 20° 以上的平举往下压成 A 字（欢呼舞 2.2 秒实测上臂 -31°，以前被抬成一字平举）', () => {
+    expect(tPoseLiftAngle(-0.55)).toBeLessThan(-0.2);
+    expect(-0.55 + tPoseLiftAngle(-0.55)).toBeLessThan(-0.7);
+  });
+
+  it('朝身前伸的胳膊往前收，朝两侧的往上抬', () => {
+    expect(tPoseForwardShare(0)).toBe(0);
+    expect(tPoseForwardShare(0.13)).toBe(0); // relax 实测
+    expect(tPoseForwardShare(0.7)).toBe(1);
+    expect(T_POSE_FORWARD_SWING_FRONT).toBeGreaterThan(T_POSE_FORWARD_SWING);
+  });
+
+  it('两只手都侧伸时，往上抬还是往前收也左右一样', () => {
+    const body = rigSource.slice(rigSource.indexOf('const keepArmsOutOfTPose'), rigSource.indexOf('const keepHandsOutOfSkirt'));
+    expect(body).toContain('const f = Math.min(tPoseForward.left, tPoseForward.right);');
   });
 
   it('垂下去的手不往上托（放下手时缓动残留的权重不会把手又托成 T 字）', () => {
@@ -116,7 +137,7 @@ describe('第 2 轮动作：伸懒腰 relax 左右对称、逐帧连续', () => 
     let prev = out(-1.4);
     for (let deg = -79; deg <= 60; deg += 1) {
       const cur = out((deg * Math.PI) / 180);
-      expect(Math.abs(cur - prev)).toBeLessThan((8 * Math.PI) / 180);
+      expect(Math.abs(cur - prev)).toBeLessThan((10 * Math.PI) / 180);
       prev = cur;
     }
   });
