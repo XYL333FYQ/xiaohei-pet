@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
@@ -39,6 +39,13 @@ const CRUSH_VERSION: &str = "0.102.0";
 const OFFICE_CREDENTIAL: &str = "office-provider";
 const HISTORY_LIMIT: usize = 240;
 const MESSAGE_THROTTLE: Duration = Duration::from_millis(60);
+
+/// 办公窗口靠 revision 丢掉过期的推送。换一个办公助手进程后 revision 也必须接着涨，
+/// 不然重连同一个目录时，新进程从 0 数起的推送会全被当成旧的丢掉，界面卡在断开前的样子。
+fn next_revision() -> u64 {
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    REVISION.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 pub struct OfficeState {
     dir: PathBuf,
@@ -70,6 +77,7 @@ impl OfficeState {
         self.current().map_or_else(
             |_| OfficeView {
                 path: lock(&self.last_workspace).clone(),
+                revision: next_revision(),
                 ..Default::default()
             },
             |runtime| lock(&runtime.view).clone(),
@@ -515,7 +523,7 @@ fn broadcast(app: &AppHandle, runtime: &OfficeRuntime) {
     runtime.message_pending.store(false, Ordering::Release);
     let snapshot = {
         let mut view = lock(&runtime.view);
-        view.revision = view.revision.wrapping_add(1);
+        view.revision = next_revision();
         view.clone()
     };
     let _ = app.emit_to("office", "office-update", snapshot);
@@ -667,6 +675,7 @@ async fn connect_workspace(
             path: Some(path.clone()),
             ambient_allowed,
             workspace_config_warning: config_warning,
+            revision: next_revision(),
             ..Default::default()
         }),
         last_message_broadcast: Mutex::new(None),
@@ -1413,6 +1422,7 @@ pub async fn office_set_trust(
         {
             runtime.stop();
             lock(&runtime.view).connected = false;
+            broadcast(window.app_handle(), &runtime);
         }
         return Err(error);
     }
@@ -1544,6 +1554,13 @@ mod tray_tests {
             Some("completed")
         );
         assert_eq!(view.tray_status(), OfficeTrayStatus::Completed);
+    }
+
+    #[test]
+    fn revisions_keep_growing_across_runtimes() {
+        let first = next_revision();
+        let second = next_revision();
+        assert!(second > first);
     }
 
     #[test]
