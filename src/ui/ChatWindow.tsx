@@ -208,6 +208,9 @@ export function tooLongMessage(text: string): string | null {
   return `这条消息太长了，大约要删掉 ${over} 个字才能发送（上限约 5000 个汉字）。`;
 }
 
+/** 回答到一半切走时，说一声那条已经停下，不然切回来才发现没有回复 */
+const INTERRUPTED_BY_SWITCH = '刚才那条没回完，切换时已停下，原话留在原对话的输入栏。';
+
 function localDraftKey(id: number | null): string {
   return DRAFT_PREFIX + (id ?? 'new');
 }
@@ -333,15 +336,17 @@ const ChatWindowApp: React.FC<{
   const readyRef = useRef(false);
   const draftTextRef = useRef('');
   const activeTurnRef = useRef<ActiveTurnState | undefined>(undefined);
+  const turnErrorRef = useRef<TurnErrorState | null>(null);
   const attachmentRef = useRef<Attachment | undefined>(undefined);
   const attachedAtRef = useRef(0);
   const expiryTimerRef = useRef<number | undefined>(undefined);
   const imageGenerationRef = useRef(0);
   const cachedImagesRef = useRef(new Map<number | null, { value: Attachment; at: number; timer: number }>());
-  const queuedPasteRef = useRef('');
   const cloudRef = useRef(cloud);
   const presenceRef = useRef(presence);
   const feedRef = useRef<HTMLDivElement>(null);
+  /** 用户是不是停在聊天记录底部；往上翻着看时，回复结束不再把他拽回底部 */
+  const followFeedRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toolsPopoverRef = useRef<HTMLDivElement>(null);
@@ -352,6 +357,7 @@ const ChatWindowApp: React.FC<{
   readyRef.current = ready;
   draftTextRef.current = draftText;
   activeTurnRef.current = activeTurn;
+  turnErrorRef.current = turnError;
   cloudRef.current = cloud;
   presenceRef.current = presence;
 
@@ -395,14 +401,8 @@ const ChatWindowApp: React.FC<{
 
   const pasteText = useCallback((value: string) => {
     if (!value) return;
-    if (activeTurnRef.current) {
-      const queued = queuedPasteRef.current + value;
-      if (queued.length > MAX_INPUT_CHARS) {
-        say(`粘贴的内容太长，只放进了前 ${MAX_INPUT_CHARS.toLocaleString('zh-CN')} 个字。`);
-      }
-      queuedPasteRef.current = queued.slice(0, MAX_INPUT_CHARS);
-      return;
-    }
+    // 小黑回答时输入栏照样能写下一条，剪贴板内容也直接放进去；
+    // 以前会先藏起来等回答完，按了快捷键看不到任何变化，以为没用
     const el = inputRef.current;
     const currentText = draftTextRef.current;
     const start = el?.selectionStart ?? currentText.length;
@@ -479,15 +479,31 @@ const ChatWindowApp: React.FC<{
         draftTextRef.current = turn.rawInput;
         setDraftText(turn.rawInput);
       }
-      putDraft(conversationIdRef.current, draftTextRef.current);
-      if (queuedPasteRef.current) {
-        pasteText(queuedPasteRef.current);
-        queuedPasteRef.current = '';
+      // 这一轮带的截图也放回去（输入栏里已经换了新图就不动），切换对话时会跟着草稿一起记住
+      if (restore && turn.attachment && !attachmentRef.current) {
+        setImage(turn.attachment, turn.attachedAt);
       }
+      putDraft(conversationIdRef.current, draftTextRef.current);
       void invoke('cmd_chat_cancel', { turnId: turn.id }).catch(say);
     },
-    [pasteText, say]
+    [say, setImage]
   );
+
+  /**
+   * 发送失败的那条还挂在对话里时切走：把原话和截图收回这个对话的草稿，
+   * 不然切回来那条话就没了，只能重打。输入栏里已经有字或图时不覆盖。
+   */
+  const parkFailedTurn = useCallback(() => {
+    const failed = turnErrorRef.current;
+    if (!failed) return;
+    if (failed.rawInput.trim() && !draftTextRef.current.trim()) {
+      draftTextRef.current = failed.rawInput;
+      putDraft(conversationIdRef.current, failed.rawInput);
+    }
+    if (failed.attachment && !attachmentRef.current) {
+      setImage(failed.attachment, failed.attachedAt);
+    }
+  }, [setImage]);
 
   /**
    * 历史列表只认最后一次请求的结果：打字搜索时先发的请求可能后回来，不能把新结果盖掉。
@@ -513,8 +529,11 @@ const ChatWindowApp: React.FC<{
 
   const chooseConversation = useCallback(
     async (target?: number, initial = false) => {
+      const interrupted = !initial && Boolean(activeTurnRef.current);
+      followFeedRef.current = true;
       if (!initial) {
         cancelActiveTurn();
+        parkFailedTurn();
         saveDraft();
       }
       const rev = ++historyVersionRef.current;
@@ -533,7 +552,7 @@ const ChatWindowApp: React.FC<{
         setTurnError(null);
         setStoppedTurn(null);
         setRemembered([]);
-        say('');
+        say(interrupted ? INTERRUPTED_BY_SWITCH : '');
       } catch (err) {
         if (rev === historyVersionRef.current) say(err);
       } finally {
@@ -543,11 +562,14 @@ const ChatWindowApp: React.FC<{
         }
       }
     },
-    [cancelActiveTurn, restoreDraft, saveDraft, say]
+    [cancelActiveTurn, parkFailedTurn, restoreDraft, saveDraft, say]
   );
 
   const handleNewConversation = useCallback(() => {
+    const interrupted = Boolean(activeTurnRef.current);
+    followFeedRef.current = true;
     cancelActiveTurn();
+    parkFailedTurn();
     saveDraft();
     historyVersionRef.current += 1;
     loadingRef.current = false;
@@ -559,10 +581,10 @@ const ChatWindowApp: React.FC<{
     setTurnError(null);
     setStoppedTurn(null);
     setRemembered([]);
-    say('');
+    say(interrupted ? INTERRUPTED_BY_SWITCH : '');
     setOpenPanel(null);
     window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, [cancelActiveTurn, restoreDraft, saveDraft, say]);
+  }, [cancelActiveTurn, parkFailedTurn, restoreDraft, saveDraft, say]);
 
   const showPanel = useCallback((panel: PanelKind, tab?: SettingsTab) => {
     if (tab) setSettingsTab(tab);
@@ -579,6 +601,7 @@ const ChatWindowApp: React.FC<{
 
   const scrollFeedToBottom = useCallback(() => {
     const feed = feedRef.current;
+    followFeedRef.current = true;
     if (feed) {
       feed.scrollTop = feed.scrollHeight;
     }
@@ -707,10 +730,10 @@ const ChatWindowApp: React.FC<{
     showPanel,
   ]);
 
-  // 消息更新时自动滚动到底部
+  // 消息更新时滚到底部；但用户正往上翻着看时不打扰（换对话、自己发消息时照常回到底部）
   useEffect(() => {
-    scrollFeedToBottom();
-  }, [messages.length, scrollFeedToBottom]);
+    if (followFeedRef.current) scrollFeedToBottom();
+  }, [messages, scrollFeedToBottom]);
 
   const sendDisabled = !cloud.chat_configured || !ready || loading || Boolean(activeTurn);
   // 输入时就提醒超长，不用等点了发送才知道
@@ -725,7 +748,13 @@ const ChatWindowApp: React.FC<{
     const typed = raw.trim();
     const captured = override ? override.attachment : attachmentRef.current;
     const captureTime = override ? (override.attachedAt ?? Date.now()) : attachedAtRef.current;
-    if (sendDisabled || (!typed && !captured)) return;
+    if (!typed && !captured) return;
+    // 还没连模型时按 Enter 以前没有任何反应，用户以为卡住了
+    if (ready && !cloud.chat_configured && !activeTurn) {
+      say('还没连接模型，先在「设置 → 模型」填好 API Key 再发送。');
+      return;
+    }
+    if (sendDisabled) return;
     const tooLong = tooLongMessage(typed);
     if (tooLong) {
       say(tooLong);
@@ -855,10 +884,6 @@ const ChatWindowApp: React.FC<{
       if (isStillCurrent()) {
         activeTurnRef.current = undefined;
         setActiveTurn(undefined);
-        if (queuedPasteRef.current) {
-          pasteText(queuedPasteRef.current);
-          queuedPasteRef.current = '';
-        }
         window.requestAnimationFrame(() => inputRef.current?.focus());
       }
     }
@@ -958,13 +983,24 @@ const ChatWindowApp: React.FC<{
   const deleteConversationById = useCallback(
     async (id: number) => {
       await invoke('cmd_delete_chat_conversation', { id });
-      writeLocal(localDraftKey(id), null);
       if (conversationIdRef.current === id) {
+        // 删的是正在看的对话：它的草稿、截图、没回完或没发出去的那条都不要再存回这个已删的对话，
+        // 不然新对话碰巧拿到同一个编号时，会冒出已删对话的旧草稿
+        cancelActiveTurn(false);
+        turnErrorRef.current = null;
+        draftTextRef.current = '';
+        clearImage();
         handleNewConversation();
+      }
+      writeLocal(localDraftKey(id), null);
+      const cached = cachedImagesRef.current.get(id);
+      if (cached) {
+        window.clearTimeout(cached.timer);
+        cachedImagesRef.current.delete(id);
       }
       await refreshConversations();
     },
-    [handleNewConversation, refreshConversations]
+    [cancelActiveTurn, clearImage, handleNewConversation, refreshConversations]
   );
 
   const watchLabel = {
@@ -1080,6 +1116,10 @@ const ChatWindowApp: React.FC<{
       <main className="xchat-main flex min-h-0 min-w-0 flex-1 flex-col" style={{ background: 'var(--chat-bg)' }}>
         <div
           ref={feedRef}
+          onScroll={(e) => {
+            const feed = e.currentTarget;
+            followFeedRef.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 70;
+          }}
           data-ui="messages"
           role="log"
           aria-label="聊天记录"
@@ -1132,7 +1172,7 @@ const ChatWindowApp: React.FC<{
                       aria-label="复制这条消息"
                       title="复制这条消息"
                       onClick={() => handleCopyMessage(msg.id, msg.text)}
-                      className="inline-flex h-5 items-center gap-0.5 rounded-[8px] px-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100"
+                      className="inline-flex h-5 items-center gap-0.5 rounded-[8px] px-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100 focus-visible:!opacity-100"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       {copiedMsgId === msg.id ? (
@@ -1222,9 +1262,10 @@ const ChatWindowApp: React.FC<{
                   小黑
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[16px] px-3.5 py-2.5"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: 'var(--assistant-bubble)',
+                    color: 'var(--text-primary)',
                   }}
                 >
                   {activeTurn.reasoningText && (
@@ -1233,9 +1274,12 @@ const ChatWindowApp: React.FC<{
                   {activeTurn.speechText ? (
                     <MarkdownView content={activeTurn.speechText} />
                   ) : (
-                    <span className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
-                      思考中…
-                    </span>
+                    // 思考卡片上已经写着“思考中…”，这里就不再重复一遍
+                    !activeTurn.reasoningText && (
+                      <span className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
+                        思考中…
+                      </span>
+                    )
                   )}
                 </div>
               </article>
@@ -1263,9 +1307,10 @@ const ChatWindowApp: React.FC<{
                   小黑 · 未完成，不会保存到历史
                 </small>
                 <div
-                  className="max-w-[88%] rounded-[16px] px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5 opacity-85"
                   style={{
                     background: 'var(--assistant-bubble)',
+                    color: 'var(--text-primary)',
                   }}
                 >
                   {stoppedTurn.reasoningText && <ThinkingCard text={stoppedTurn.reasoningText} />}
@@ -1575,6 +1620,11 @@ const ChatWindowApp: React.FC<{
                   data-ui="deep"
                   aria-pressed={deepThink}
                   disabled={Boolean(activeTurn)}
+                  title={
+                    deepThink
+                      ? '下一条会先想清楚再回答，会慢一些；回答完会自动关掉'
+                      : '打开后下一条会先想清楚再回答，会慢一些；只管这一条'
+                  }
                   onClick={() => setDeepThink((v) => !v)}
                   className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50"
                   style={{
@@ -1704,6 +1754,9 @@ const ChatWindowApp: React.FC<{
                     data-ui="stop"
                     onClick={() => {
                       const stopped = activeTurnRef.current;
+                      // 回答中已经提前写了下一条时，原来那条不会放回输入栏；
+                      // 这时不能给“重试”，否则点了发出去的是后来写的那条
+                      const keptNextDraft = Boolean(draftTextRef.current.trim());
                       cancelActiveTurn();
                       if (stopped) {
                         // 恢复本轮发送的截图（若用户已在流式期间换了新截图，则保留新的，不覆盖）
@@ -1719,8 +1772,13 @@ const ChatWindowApp: React.FC<{
                           });
                         }
                       }
-                      say('已停止，你可以编辑消息后重试。');
-                      setCanRetry(true);
+                      if (keptNextDraft) {
+                        say('已停止。输入栏里是你后来写的那条，原来那条没有放回去。');
+                        setCanRetry(false);
+                      } else {
+                        say('已停止，你可以编辑消息后重试。');
+                        setCanRetry(true);
+                      }
                     }}
                     className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[13px] font-medium"
                     style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
@@ -1746,7 +1804,8 @@ const ChatWindowApp: React.FC<{
           <p
             data-ui="status"
             role="status"
-            className="mt-1.5 min-h-[16px] truncate px-1 text-[12px]"
+            // 不截成省略号：提示里常有“按 Ctrl+C”“去设置 → 模型”这类要看全的话，窄窗口下折成两行
+            className="mt-1.5 min-h-[16px] break-words px-1 text-[12px] leading-snug"
             style={{ color: !statusMsg && draftTooLong ? 'var(--danger)' : 'var(--text-tertiary)' }}
           >
             {statusMsg || draftTooLong}

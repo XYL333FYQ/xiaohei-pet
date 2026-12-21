@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -263,13 +263,13 @@ const ApprovalCard: React.FC<{
   disabled: boolean;
   onApprove: (id: string, action: ApprovalAction) => void;
 }> = ({ request, disabled, onApprove }) => {
-  const isDangerous =
-    Boolean(request.danger?.trim()) ||
-    /\b(bash|shell|exec|cmd|powershell|delete|remove|rm|unlink|rmdir)\b/i.test(
-      `${request.tool_name || ''} ${request.action || ''}`
-    );
-  const [showParams, setShowParams] = useState(isDangerous);
-  const hasDanger = Boolean(request.danger?.trim()) || isDangerous;
+  /** 删文件、跑命令这类工具 */
+  const isRiskyTool = /\b(bash|shell|exec|cmd|powershell|delete|remove|rm|unlink|rmdir)\b/i.test(
+    `${request.tool_name || ''} ${request.action || ''}`
+  );
+  /** 工具本身危险，或后端给了风险提示：都要展开详情、每次单独确认 */
+  const hasDanger = Boolean(request.danger?.trim()) || isRiskyTool;
+  const [showParams, setShowParams] = useState(hasDanger);
   const details = [
     request.tool_name ? `工具：${request.tool_name}` : '',
     request.action ? `操作：${request.action}` : '',
@@ -361,8 +361,9 @@ const ApprovalCard: React.FC<{
         </button>
         <button
           type="button"
-          disabled={disabled || isDangerous}
-          title={isDangerous ? '这一步有风险，每次都要你单独确认' : undefined}
+          // 后端标了风险提示的也算高危：和删文件、跑命令一样，不能一次放行整个对话
+          disabled={disabled || hasDanger}
+          title={hasDanger ? '这一步有风险，每次都要你单独确认' : undefined}
           onClick={() => onApprove(request.id, 'allow_session')}
           className="apple-btn-secondary rounded-[12px] px-3 py-1.5 text-[13px] font-medium disabled:opacity-40"
         >
@@ -378,9 +379,11 @@ const ApprovalCard: React.FC<{
           拒绝
         </button>
       </div>
-      {isDangerous && (
-        <p className="text-[11px]" style={{ color: 'var(--danger)' }}>
-          删除文件或运行命令这类操作，每次都要你单独点“允许”。
+      {hasDanger && (
+        <p data-ui="danger-note" className="text-[11px]" style={{ color: 'var(--danger)' }}>
+          {isRiskyTool
+            ? '删除文件或运行命令这类操作，每次都要你单独点“允许”。'
+            : '这一步有风险，每次都要你单独点“允许”。'}
         </p>
       )}
     </article>
@@ -542,6 +545,24 @@ const QuestionCard: React.FC<{
   );
 };
 
+/** 后端 office.rs 的 send() 收的单条任务上限：80 000 字节（UTF-8），不是字数。 */
+export const OFFICE_PROMPT_MAX_BYTES = 80_000;
+
+/** 按 UTF-8 算一段文字有多少字节；一个汉字通常占 3 个字节。 */
+export function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** 任务写太长时，发送前就用大白话告诉用户；没超就返回 null。 */
+export function officePromptTooLongHint(text: string): string | null {
+  // 每个字最多 3 个字节（emoji 这类 4 字节的算两个字），字数乘 3 都没超就不用细算
+  if (text.length * 3 <= OFFICE_PROMPT_MAX_BYTES) return null;
+  const bytes = utf8ByteLength(text);
+  if (bytes <= OFFICE_PROMPT_MAX_BYTES) return null;
+  const over = Math.max(1, Math.ceil((bytes - OFFICE_PROMPT_MAX_BYTES) / 1000));
+  return `写得太长了，小黑一次最多收 80 KB（大约 2.6 万个汉字），现在多了约 ${over} KB。删掉一些，或者分几次发吧。`;
+}
+
 /* ------------------ 主办公窗口组件 ------------------ */
 
 const OfficeWindowApp: React.FC<{
@@ -553,6 +574,8 @@ const OfficeWindowApp: React.FC<{
   /** 用户点了“关掉”的那条后台问题；后台换了一条新问题会重新显示 */
   const [dismissedViewProblem, setDismissedViewProblem] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
+  /** 选「不用问我」前先让用户看清楚、再点一次确认；记下是哪个文件夹，换了文件夹就不算数 */
+  const [confirmFullTrustFor, setConfirmFullTrustFor] = useState<string | null>(null);
 
   // 模型配置面板状态
   const [provider, setProvider] = useState<ProviderView>({
@@ -750,7 +773,8 @@ const OfficeWindowApp: React.FC<{
   const blocked = pending || view.busy || reviewCount > 0;
   // 只要已连接目录，即使暂未显式切换会话也可直接输入（发送时后端会自动补建默认会话）
   const promptDisabled = !view.connected;
-  const sendDisabled = blocked || promptDisabled || !prompt.trim();
+  const promptTooLong = useMemo(() => officePromptTooLongHint(prompt), [prompt]);
+  const sendDisabled = blocked || promptDisabled || !prompt.trim() || promptTooLong !== null;
 
   const statusText =
     reviewCount > 0
@@ -924,6 +948,16 @@ const OfficeWindowApp: React.FC<{
               disabled={blocked || !view.connected}
               value={view.trust}
               onChange={(nextTrust) => {
+                if (nextTrust === view.trust) {
+                  setConfirmFullTrustFor(null);
+                  return;
+                }
+                // 「不用问我」会让小黑直接改文件，先确认一次；取消就保持原来的档位
+                if (nextTrust === 'full') {
+                  setConfirmFullTrustFor(view.path);
+                  return;
+                }
+                setConfirmFullTrustFor(null);
                 void runOperation(async () => {
                   applyView(await invoke<OfficeView>('office_set_trust', { trust: nextTrust }));
                 });
@@ -934,9 +968,58 @@ const OfficeWindowApp: React.FC<{
                 { value: 'full', label: '不用问我' },
               ]}
             />
-            <p className="mt-2 text-[12px] leading-snug" style={{ color: view.trust === 'full' ? 'var(--danger)' : 'var(--text-secondary)' }}>
-              {TRUST_DESCRIPTIONS[view.trust]}
-            </p>
+            {confirmFullTrustFor !== null && confirmFullTrustFor === view.path && view.trust !== 'full' && view.connected ? (
+              <div
+                role="alertdialog"
+                aria-label="确认改成不用问我"
+                data-ui="full-trust-confirm"
+                className="mt-2 rounded-[8px] border px-2.5 py-2 text-[12px] leading-snug"
+                style={{ borderColor: 'var(--danger)', background: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setConfirmFullTrustFor(null);
+                  }
+                }}
+              >
+                <p className="font-semibold" style={{ color: 'var(--danger)' }}>
+                  确定改成「不用问我」吗？
+                </p>
+                <p className="mt-1">
+                  改了以后，小黑会直接新建、修改、删除这个文件夹里的文件，还可能运行一些命令，动手前不再先问你。改错了不一定能撤回。只在你放心的文件夹里这样用。
+                </p>
+                <div className="mt-2 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    data-action="cancel-full-trust"
+                    autoFocus
+                    onClick={() => setConfirmFullTrustFor(null)}
+                    className="apple-btn-secondary rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
+                  >
+                    算了，不改
+                  </button>
+                  <button
+                    type="button"
+                    data-action="confirm-full-trust"
+                    disabled={blocked}
+                    onClick={() => {
+                      setConfirmFullTrustFor(null);
+                      void runOperation(async () => {
+                        applyView(await invoke<OfficeView>('office_set_trust', { trust: 'full' }));
+                      });
+                    }}
+                    className="rounded-[8px] px-2.5 py-1 text-[12px] font-semibold disabled:opacity-50"
+                    style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                  >
+                    确定，不用问我
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-2 text-[12px] leading-snug" style={{ color: view.trust === 'full' ? 'var(--danger)' : 'var(--text-secondary)' }}>
+                {TRUST_DESCRIPTIONS[view.trust]}
+              </p>
+            )}
             {view.trust === 'full' && (
               <div
                 data-ui="full-trust-warning"
@@ -1423,7 +1506,8 @@ const OfficeWindowApp: React.FC<{
                     : '想让小黑在这个文件夹里做什么？（Enter 发送，Shift+Enter 换行）'
                 }
                 rows={3}
-                maxLength={80_000}
+                aria-invalid={promptTooLong ? true : undefined}
+                aria-describedby={promptTooLong ? 'office-prompt-too-long' : undefined}
                 disabled={promptDisabled}
                 value={prompt}
                 onChange={(e) => {
@@ -1438,7 +1522,7 @@ const OfficeWindowApp: React.FC<{
                     !e.shiftKey &&
                     !e.nativeEvent.isComposing &&
                     e.keyCode !== 229 &&
-                    !sendDisabled
+                    (!sendDisabled || promptTooLong)
                   ) {
                     e.preventDefault();
                     handleSubmitPrompt();
@@ -1446,6 +1530,17 @@ const OfficeWindowApp: React.FC<{
                 }}
                 className="apple-scroll w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed focus:outline-none disabled:opacity-50"
               />
+              {promptTooLong && (
+                <p
+                  id="office-prompt-too-long"
+                  role="status"
+                  data-ui="office-prompt-too-long"
+                  className="px-1.5 pt-1 text-[12px] leading-snug"
+                  style={{ color: 'var(--danger)' }}
+                >
+                  {promptTooLong}
+                </p>
+              )}
               <div className="xoffice-actions mt-1.5 flex items-center justify-between gap-2">
                 <span className="xoffice-keyhint text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
                   Enter 发送 · Shift+Enter 换行
