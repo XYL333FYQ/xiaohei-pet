@@ -1434,6 +1434,12 @@ function createVrmRigAdapter(
     expressions.apply(safeDt, currentAnim, currentPose.eye);
   };
 
+  const eyeNodes = [bones.leftEyeNorm, bones.leftEyeRaw, bones.rightEyeNorm, bones.rightEyeRaw].filter(
+    (node, i, all): node is THREE.Object3D => !!node && all.indexOf(node) === i
+  );
+  /** setGazeTarget 至少真正摆过一次眼睛（初始 gaze 为 0，第一次调用即使是 (0,0) 也照常同步） */
+  let gazeSynced = false;
+
   // 初始化即进入待机姿态，避免首帧出现 T-pose
   updateBasePose(1, 0, true);
   applyExpressions(0);
@@ -1538,10 +1544,16 @@ function createVrmRigAdapter(
       if (disposed) {
         return;
       }
-      gazeX = Number.isFinite(ndcX) ? THREE.MathUtils.clamp(ndcX, -1, 1) : 0;
-      gazeY = Number.isFinite(ndcY) ? THREE.MathUtils.clamp(ndcY, -1, 1) : 0;
+      const nextX = Number.isFinite(ndcX) ? THREE.MathUtils.clamp(ndcX, -1, 1) : 0;
+      const nextY = Number.isFinite(ndcY) ? THREE.MathUtils.clamp(ndcY, -1, 1) : 0;
+      // 鼠标一动就会调（约 30Hz）；鼠标在远处时目标被夹在边上，常常一模一样，没变就不用再摆
+      if (nextX === gazeX && nextY === gazeY && gazeSynced) return;
+      gazeX = nextX;
+      gazeY = nextY;
+      gazeSynced = true;
       syncEyeBones(true);
-      root.updateWorldMatrix(true, true);
+      // 只有眼睛变了：刷新眼睛这几支的世界矩阵就够了，不用整棵树（下一帧 update 本来就会整体同步）
+      for (const eye of eyeNodes) eye.updateWorldMatrix(false, true);
     },
     setSpeechActive(speaking: boolean): void {
       if (disposed) {

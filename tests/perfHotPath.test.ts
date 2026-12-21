@@ -237,3 +237,42 @@ describe('BoneController hands the pose to the rig without a duplicate full sync
     expect(applySpy).not.toHaveBeenCalled();
   });
 });
+
+describe('cursor gaze updates', () => {
+  it('re-syncs only the eye bones, and nothing at all when the clamped gaze did not change', async () => {
+    stubImageLoader();
+    const rig = await loadVrmRig(readPublic('models/xiaohei-black.vrm'), 'black');
+    rig.update(1 / 30);
+    let nodes = 0;
+    rig.root.traverse(() => nodes++);
+    let visits = 0;
+    const uwm = THREE.Object3D.prototype.updateWorldMatrix;
+    const umw = THREE.Object3D.prototype.updateMatrixWorld;
+    vi.spyOn(THREE.Object3D.prototype, 'updateWorldMatrix').mockImplementation(function (this: THREE.Object3D, p: boolean, c: boolean) {
+      visits++;
+      return uwm.call(this, p, c);
+    });
+    vi.spyOn(THREE.Object3D.prototype, 'updateMatrixWorld').mockImplementation(function (this: THREE.Object3D, f?: boolean) {
+      visits++;
+      return umw.call(this, f);
+    });
+    const eyeL = rig.root.getObjectByName('eyeL')!;
+    const rest = eyeL.quaternion.clone();
+    rig.setGazeTarget(0.6, 0.3);
+    // 眼睛立刻转过去（不等下一帧）
+    expect(eyeL.quaternion.angleTo(rest)).toBeGreaterThan(0.01);
+    // 以前每次都整棵树刷一遍矩阵（≥ 节点数），现在只刷眼睛那几支
+    expect(visits).toBeLessThan(nodes / 10);
+    const turned = eyeL.quaternion.clone();
+    visits = 0;
+    // 鼠标在远处：目标被夹在 ±1，连续几次一模一样
+    rig.setGazeTarget(0.6, 0.3);
+    rig.setGazeTarget(0.6, 0.3);
+    expect(visits).toBe(0);
+    expect(eyeL.quaternion.equals(turned)).toBe(true);
+    rig.setGazeTarget(3, -7); // 夹到 (1, -1)
+    rig.setGazeTarget(1, -1);
+    expect(eyeL.quaternion.angleTo(turned)).toBeGreaterThan(0.01);
+    rig.dispose();
+  });
+});
