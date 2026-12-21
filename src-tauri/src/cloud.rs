@@ -84,7 +84,7 @@ impl CloudState {
             .timeout(Duration::from_secs(120))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|_| "无法初始化云端连接".to_string())?;
+            .map_err(|_| "没能准备好网络连接，请重启小黑再试".to_string())?;
         Ok(Self {
             db: Mutex::new(db),
             client,
@@ -98,7 +98,7 @@ impl CloudState {
     }
 
     fn db(&self) -> Result<MutexGuard<'_, Connection>, String> {
-        self.db.lock().map_err(|_| "聊天数据库忙".into())
+        self.db.lock().map_err(|_| "聊天记录正忙，请稍后再试".into())
     }
 }
 
@@ -269,7 +269,7 @@ pub fn shared_deepseek_credentials(state: &CloudState) -> Result<(String, String
     let db = state.db()?;
     let current = profile(&db).map_err(db_error)?;
     let key = load_credential(CHAT_CREDENTIAL)?
-        .ok_or_else(|| "请先在设置中配置 API Key".to_string())?;
+        .ok_or_else(|| "请先在「设置 → 模型」填好 API Key".to_string())?;
     Ok((key, current.model, current.base_url))
 }
 
@@ -293,7 +293,7 @@ pub fn cmd_cloud_status(
 fn check_model(model: &str) -> Result<&str, String> {
     let model = model.trim();
     if model.is_empty() || model.len() > 160 || model.chars().any(char::is_control) {
-        return Err("请填写有效的模型 ID".into());
+        return Err("请填写正确的模型名称".into());
     }
     Ok(model)
 }
@@ -359,7 +359,7 @@ fn configure_cloud(
         && settings.chat_key.is_none()
         && original_key.is_some()
     {
-        return Err("更换模型服务域名时，请重新填写或清空对应的 API Key".into());
+        return Err("换了接口地址后，请重新填写 API Key，或者先清除旧的".into());
     }
     let tx = db.transaction().map_err(db_error)?;
     tx.execute(
@@ -518,9 +518,9 @@ fn validate_image(image: &str) -> Result<(), String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
 
     if image.len() > MAX_IMAGE_BYTES {
-        return Err("图片太大".into());
+        return Err("图片太大了，换一张小一点的吧".into());
     }
-    let invalid = || "图片格式无效".to_string();
+    let invalid = || "图片格式不对，只能用 JPG、PNG 或 WebP".to_string();
     let (prefix, payload) = image.split_once(',').ok_or_else(invalid)?;
     let bytes = STANDARD.decode(payload).map_err(|_| invalid())?;
     let valid = match prefix {
@@ -568,9 +568,9 @@ async fn request_completion(
         .await
         .map_err(|e| {
             if e.is_timeout() {
-                "云端模型响应超时"
+                "模型回复超时了，请重试"
             } else {
-                "无法连接云端模型"
+                "连不上模型，请检查网络"
             }
             .to_string()
         })?;
@@ -596,19 +596,19 @@ async fn complete(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| "读取云端回复中断".to_string())?
+        .map_err(|_| "回复传到一半断了，请重试".to_string())?
     {
         if data.len() + chunk.len() > MAX_REPLY_BYTES {
-            return Err("云端回复太大".into());
+            return Err("模型的回复太长了，请重试".into());
         }
         data.extend_from_slice(&chunk);
     }
     let envelope: Value =
-        serde_json::from_slice(&data).map_err(|_| "云端回复格式无效".to_string())?;
+        serde_json::from_slice(&data).map_err(|_| "模型的回复看不懂，请重试".to_string())?;
     let choice = &envelope["choices"][0];
     let content = choice["message"]["content"]
         .as_str()
-        .ok_or_else(|| "云端未返回文字或动作".to_string())?;
+        .ok_or_else(|| "模型没有回复内容，请重试".to_string())?;
     parse_reply(content, context)
 }
 
@@ -623,7 +623,7 @@ pub async fn cmd_cloud_test_connection(
         profile(&db).map_err(db_error)?.base_url
     };
     let key = load_credential(CHAT_CREDENTIAL)?
-        .ok_or_else(|| "请先在设置中配置 API Key".to_string())?;
+        .ok_or_else(|| "请先在「设置 → 模型」填好 API Key".to_string())?;
     let is_default = base_url == DEFAULT_BASE_URL;
     let response = state
         .client
@@ -633,18 +633,18 @@ pub async fn cmd_cloud_test_connection(
         .await
         .map_err(|e| {
             if e.is_timeout() {
-                "连接超时".to_string()
+                "连接超时了，请检查网络".to_string()
             } else if is_default {
-                "无法连接 DeepSeek".to_string()
+                "连不上 DeepSeek，请检查网络".to_string()
             } else {
-                "无法连接模型服务".to_string()
+                "连不上模型，请检查网络和接口地址".to_string()
             }
         })?;
     if response.status().is_success() {
         Ok(if is_default {
             "已连接 DeepSeek"
         } else {
-            "已连接模型服务"
+            "已连上模型"
         }
         .into())
     } else {
@@ -670,7 +670,7 @@ pub fn cmd_chat_cancel(
 ) -> Result<(), String> {
     chat_only(&window)?;
     if turn_id.len() > 128 {
-        return Err("无效的消息标识".into());
+        return Err("这条消息找不到了，请重新发送".into());
     }
     state.turns().cancel(&turn_id);
     let _ = window.emit_to("main", "evt_chat_cancelled", json!({"turn_id":turn_id}));
@@ -730,10 +730,10 @@ pub async fn cmd_chat_send(
     } = request;
     let id = turn_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     if id.is_empty() || id.len() > 128 {
-        return Err("无效的消息标识".into());
+        return Err("这条消息找不到了，请重新发送".into());
     }
     if (text.trim().is_empty() && image.is_none()) || text.len() > MAX_TEXT_BYTES {
-        return Err("请输入文字或图片，文字最多 16 KB".into());
+        return Err("请输入文字或图片，文字最多 16 KB（大约 5000 个汉字）".into());
     }
     if let Some(image) = &image {
         validate_image(image)?;
@@ -761,7 +761,7 @@ pub async fn cmd_chat_send(
     let _ = window.emit_to("main", "evt_chat_ack", json!({"turn_id":id}));
     let perform = async {
         let key = load_credential(CHAT_CREDENTIAL)?
-            .ok_or_else(|| "请在设置里填写 API Key".to_string())?;
+            .ok_or_else(|| "请先在「设置 → 模型」填好 API Key".to_string())?;
         let sensors = context.unwrap_or_default().bounded();
         let (current_profile, memories, history) = {
             let db = state.db()?;

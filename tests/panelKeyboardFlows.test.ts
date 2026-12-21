@@ -137,9 +137,11 @@ describe('提示里提到的设置页签名，必须是真实存在的页签', (
     expect(files.length).toBeGreaterThan(50);
     const found: string[] = [];
     for (const f of files) {
-      for (const m of readFileSync(f, 'utf8').matchAll(/设置(?:的|里的|里|中的)?「([^」]+)」/g)) {
-        found.push(m[1]);
-        expect(tabLabels, `${f} 里写的「${m[1]}」不是设置页签`).toContain(m[1]);
+      // 两种写法：设置的「模型」，以及「设置 → 模型」/「设置 → 模型 → 高级」
+      for (const m of readFileSync(f, 'utf8').matchAll(/设置(?:的|里的|里|中的)?「([^」]+)」|「设置 → ([^」→]+?)(?: → [^」]+)?」/g)) {
+        const tab = m[1] ?? m[2];
+        found.push(tab);
+        expect(tabLabels, `${f} 里写的「${tab}」不是设置页签`).toContain(tab);
       }
     }
     expect(found).toContain('模型');
@@ -161,7 +163,7 @@ describe('提示里提到的设置页签名，必须是真实存在的页签', (
       expect(p?.textContent).toContain('API Key');
       return p!.textContent!;
     });
-    const named = msg.match(/「([^」]+)」/)?.[1];
+    const named = msg.match(/「(?:设置 → )?([^」→]+)」/)?.[1];
     expect(named).toBe('模型');
     $<HTMLButtonElement>('[data-panel="watch"] [data-close]')!.click();
     await vi.waitFor(() => expect($('[data-panel="watch"]')).toBeNull());

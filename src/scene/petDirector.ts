@@ -207,7 +207,7 @@ export class PetDirector {
       void Promise.resolve(openChat()).catch(console.error);
     };
     this.officeBadge.type = 'button';
-    this.officeBadge.title = '打开小黑办公窗口';
+    this.officeBadge.title = '打开整理文件窗口';
     this.officeBadge.style.cssText = [
       'position:fixed',
       'left:50%',
@@ -841,5 +841,5 @@ export class PetDirector {
 export function watchErrorNotice(error: unknown): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   const detail = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
-  return detail ? `陪看没能连上云端模型：${detail}` : '陪看没能连上云端模型，去设置里看看 API Key 和网络吧。';
+  return detail ? `陪看没能连上模型：${detail}` : '陪看没能连上模型，请到「设置 → 模型」看看 API Key，也检查一下网络。';
 }

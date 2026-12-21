@@ -443,7 +443,7 @@ pub(crate) fn clipboard_text_internal() -> Result<String, String> {
     }
     #[cfg(not(windows))]
     {
-        Err("此功能仅支持 Windows".into())
+        Err("这个功能目前只支持 Windows".into())
     }
 }
 
@@ -456,7 +456,7 @@ mod platform {
         DesktopContext::default()
     }
     pub fn clipboard_text() -> Result<String, String> {
-        Err("此功能仅支持 Windows".into())
+        Err("这个功能目前只支持 Windows".into())
     }
 }
 

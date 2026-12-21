@@ -68,7 +68,7 @@ fn pipe_errors_are_plain_chinese_without_os_codes() {
     for code in [2, 5, 231, 1450] {
         let message = pipe_error(&std::io::Error::from_raw_os_error(code));
         assert!(!message.contains("os error"), "{message}");
-        assert!(message.contains("办公助手"), "{message}");
+        assert!(message.contains("整理文件"), "{message}");
     }
 }
 

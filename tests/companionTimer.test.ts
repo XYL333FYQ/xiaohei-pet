@@ -78,7 +78,7 @@ describe('CompanionTimer', () => {
     // 恢复正常且到达深夜时段，因为之前累计已重置，需再满 120 秒才触发久坐，而深夜提醒会触发一次
     timer.step(60, { quiet: false, hidden: false, nowDate: lateNight });
     expect(events.filter((e) => e.kind === 'care')).toHaveLength(1);
-    expect(events[0].message).toContain('夜已经深了');
+    expect(events[0].message).toContain('夜深了');
 
     // 同夜段后续 step 不重复触发深夜提醒，但满 120 秒后触发久坐提醒
     timer.step(60, { quiet: false, hidden: false, nowDate: lateNight });
@@ -189,7 +189,7 @@ describe('CompanionTimer', () => {
 describe('custom reminders from the reminder sheet', () => {
   it('accepts a short label and 1 minute to 12 hours, nothing else', () => {
     expect(normalizeReminderRequest({ label: '  喝水  ', minutes: '10' })).toEqual({ label: '喝水', minutes: 10 });
-    expect(normalizeReminderRequest({ label: '', minutes: 25 })).toEqual({ label: '该休息一下啦', minutes: 25 });
+    expect(normalizeReminderRequest({ label: '', minutes: 25 })).toEqual({ label: '该休息一下了', minutes: 25 });
     expect(normalizeReminderRequest({ label: '站'.repeat(80), minutes: 5 })?.label).toHaveLength(40);
     expect(normalizeReminderRequest({ label: 'x', minutes: 0 })).toBeNull();
     expect(normalizeReminderRequest({ label: 'x', minutes: 721 })).toBeNull();

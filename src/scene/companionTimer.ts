@@ -41,7 +41,7 @@ export const POMODORO_STOP_MESSAGE = '番茄钟已停止。';
 /** 提醒：事项最多 40 字，时间 1 分钟到 12 小时；没写事项时的默认说法 */
 export const REMINDER_LABEL_MAX = 40;
 export const REMINDER_MAX_MINUTES = 12 * 60;
-export const DEFAULT_REMINDER_LABEL = '该休息一下啦';
+export const DEFAULT_REMINDER_LABEL = '该休息一下了';
 
 /** 深夜时段：从设定时间到早上 5 点（设定在凌晨，比如 00:30，就只算 00:30–05:00） */
 export const LATE_NIGHT_END_MINUTES = 5 * 60;
@@ -205,7 +205,7 @@ export class CompanionTimer {
               kind: 'pomodoro',
               phase: 'break',
               pomodoroCompleted: true,
-              message: `专注时间到啦！休息 ${Math.round(this.breakDurationSec / 60)} 分钟，喝口水吧。`,
+              message: `专注时间到了！休息 ${Math.round(this.breakDurationSec / 60)} 分钟，喝口水吧。`,
             });
           } else {
             this.phase = 'idle';
@@ -214,7 +214,7 @@ export class CompanionTimer {
               kind: 'pomodoro',
               phase: 'idle',
               pomodoroCompleted: true,
-              message: '这一轮番茄专注完成啦，辛苦咯！',
+              message: '这一轮番茄钟完成了，辛苦了！',
             });
           }
         } else {
@@ -223,7 +223,7 @@ export class CompanionTimer {
           this.onEvent({
             kind: 'pomodoro',
             phase: 'idle',
-            message: '休息结束，准备好了随时继续下一轮哦。',
+            message: '休息结束了，准备好就开始下一轮吧。',
           });
         }
       }
@@ -254,7 +254,7 @@ export class CompanionTimer {
       this.activeElapsedSec = 0;
       this.onEvent({
         kind: 'care',
-        message: '已经连续对着屏幕很久啦，站起来伸个懒腰、看看远处吧。',
+        message: '已经对着屏幕很久了，站起来伸个懒腰，看看远处吧。',
       });
     }
 
@@ -268,7 +268,7 @@ export class CompanionTimer {
         this.lastLateNightDateKey = dateKey;
         this.onEvent({
           kind: 'care',
-          message: '夜已经深了，早点休息身体要紧，小黑也陪着你。',
+          message: '夜深了，早点休息，身体要紧。',
         });
       }
     }

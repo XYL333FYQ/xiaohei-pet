@@ -75,9 +75,9 @@ pub fn cmd_open_external_url(window: WebviewWindow, url: String) -> Result<(), S
         return Err("当前窗口无权打开外部链接".into());
     }
     let trimmed = url.trim();
-    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "链接格式无效".to_string())?;
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "链接格式不对".to_string())?;
     if !matches!(parsed.scheme(), "https" | "http") {
-        return Err("仅支持打开 http/https 链接".into());
+        return Err("只能打开网页链接".into());
     }
     #[cfg(windows)]
     {
@@ -107,6 +107,6 @@ pub fn cmd_open_external_url(window: WebviewWindow, url: String) -> Result<(), S
     }
     #[cfg(not(windows))]
     {
-        Err("外部链接打开当前仅支持 Windows".into())
+        Err("打开链接目前只支持 Windows".into())
     }
 }

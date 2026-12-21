@@ -46,7 +46,7 @@ fn parse(
             continue;
         };
         if !matches!(effects, Some("open" | "files")) {
-            return Some(Intent::Notice("请先在设置中允许打开或切换应用。".into()));
+            return Some(Intent::Notice("要让小黑打开应用，请先在「设置 → 陪伴」的「你交代时小黑能做什么」里选「打开或切换应用」。".into()));
         }
         let query = name.trim().trim_matches(['「', '」', '“', '”', '"']).trim();
         if query.is_empty() || query.contains(['？', '?', '，', ',', '\n', '。', '；', ';']) {
@@ -162,7 +162,7 @@ fn parse(
     }
     if effects != Some("files") {
         return Some(Intent::Notice(
-            "请先在设置中允许将明确的文件任务交给办公助手。".into(),
+            "要让小黑整理文件，请先在「设置 → 陪伴」的「你交代时小黑能做什么」里选「打开应用，或帮你整理文件」。".into(),
         ));
     }
     Some(match workspace {
@@ -170,7 +170,7 @@ fn parse(
             workspace,
             text: text.to_owned(),
         },
-        None => Intent::Notice("请先打开办公窗口，连接目标工作区并允许小黑转交任务。".into()),
+        None => Intent::Notice("请先打开整理文件窗口，选好文件夹，并打开「聊天里交代的事也交到这里」。".into()),
     })
 }
 
@@ -188,7 +188,7 @@ pub(super) async fn execute(app: &tauri::AppHandle, intent: Intent) -> Result<St
         Intent::Notice(s) => Ok(s),
         Intent::Office { workspace, text } => {
             crate::office::delegate_direct_file_task(app, &workspace, &text).await?;
-            Ok("已交给当前工作区的办公助手。".into())
+            Ok("好，已经交给整理文件那边了。".into())
         }
         Intent::Open { id, title, focus } => {
             if !live_targets(app)

@@ -115,7 +115,7 @@ describe('React OfficeWindow', () => {
     });
 
     // 在 sess-1 输入草稿后切到 sess-2，再切回 sess-1 验证草稿恢复
-    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]')!;
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]')!;
     setControlValue(textarea, '修改 CHANGELOG.md');
     const sess2Btn = [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="整理文件的对话"] button')].find(
       (b) => b.textContent?.includes('核对单元测试'),
@@ -133,7 +133,7 @@ describe('React OfficeWindow', () => {
 
     // 展开办公模型面板并保存单独模型配置
     const modelToggle = [...root.querySelectorAll<HTMLButtonElement>('.xoffice-model button')].find(
-      (b) => b.textContent?.includes('办公模型'),
+      (b) => b.textContent?.includes('整理文件用的模型'),
     )!;
     modelToggle.click();
     await vi.waitFor(() => expect(root.querySelector('.xoffice-model form')).not.toBeNull());
@@ -307,7 +307,7 @@ describe('React OfficeWindow', () => {
     });
 
     // 即使 session 为 null 但 connected=true，输入框直接可用；Shift+Enter 不发送，Enter 直接发送
-    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]')!;
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]')!;
     expect(textarea.disabled).toBe(false);
     setControlValue(textarea, '写一个 800 字文档');
 
@@ -358,9 +358,9 @@ describe('React OfficeWindow', () => {
     const organizeBtn = root.querySelector<HTMLButtonElement>('[data-office-template="整理杂乱文件"]')!;
     organizeBtn.click();
 
-    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]')!;
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]')!;
     await vi.waitFor(() => {
-      expect(textarea.value).toContain('列出当前工作目录的文件结构');
+      expect(textarea.value).toContain('列出这个文件夹里有哪些文件');
       expect(document.activeElement).toBe(textarea);
     });
     expect(tauri.invoke).not.toHaveBeenCalledWith('office_send', expect.anything());

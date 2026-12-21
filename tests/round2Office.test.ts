@@ -65,7 +65,7 @@ describe('第 2 轮：整理文件窗口找茬', () => {
     const root = document.body.appendChild(document.createElement('div'));
     const unmount = mountOfficeWindow(root);
     const textarea = await vi.waitFor(() => {
-      const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]');
+      const el = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]');
       expect(el?.disabled).toBe(false);
       expect(root.querySelector('[data-office-template]')).not.toBeNull();
       return el!;
@@ -76,7 +76,7 @@ describe('第 2 轮：整理文件窗口找茬', () => {
     root.querySelector<HTMLButtonElement>('[data-office-template="找出大文件"]')!.click();
     await vi.waitFor(() => {
       expect(textarea.value).toContain('只看 D 盘的照片文件夹');
-      expect(textarea.value).toContain('体积最大的前 15 个');
+      expect(textarea.value).toContain('最大的 15 个');
     });
     unmount();
   });
@@ -116,7 +116,7 @@ describe('第 2 轮：整理文件窗口找茬', () => {
 
     // 已经填了 Key，模型面板默认收起，先展开
     const toggle = await vi.waitFor(() => {
-      const btn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('办公模型'));
+      const btn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('整理文件用的模型'));
       expect(btn).toBeDefined();
       return btn!;
     });

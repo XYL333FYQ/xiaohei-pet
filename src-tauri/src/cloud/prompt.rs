@@ -356,7 +356,7 @@ pub(super) fn streaming_payload(model: &str, messages: Vec<Value>, deep: bool) -
 pub(super) fn status_error(code: u16) -> String {
     match code {
         401 | 403 => "API Key 无效或缺少访问权限".into(),
-        402 => "模型账户余额不足".into(),
+        402 => "模型账户的余额不够了".into(),
         429 => "模型调用频率过高，请稍后再试".into(),
         status => format!("云端模型暂时无法响应（HTTP {status}）"),
     }

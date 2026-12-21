@@ -36,23 +36,23 @@ const GLB_VERSION: u32 = 2;
 const GLB_HEADER_LEN: u64 = 12;
 
 const README_CONTENT: &str = "\
-小黑桌宠 · 用户自定义动作目录说明 (animations/)
-================================================
+小黑桌宠 · 自定义动作文件夹说明
+================================
 
-1. 如何添加自定义动作
-   将合法的 glTF 二进制 .vrma 动作文件（单文件不超过 10 MB）直接放入本文件夹，
-   然后在小黑「设置 → 桌面 → 动作库」中点击「重新扫描」，即可无需重启立刻使用并在聊天中点播。
+1. 怎么加新动作
+   把 .vrma 动作文件（每个不超过 10 MB）直接放进这个文件夹，
+   然后在小黑的「设置 → 桌面 → 动作库」里点「重新扫描」，不用重启就能用，聊天时也能让小黑跳。
 
-2. 动作 ID 命名规范
-   - 仅允许小写字母 (a-z)、数字 (0-9)、下划线 (_) 与短横线 (-)，首字符须为小写字母或数字，长度 1~64。
-   - 纯中文文件名（如「跳舞.vrma」）也能用：小黑会自动给它编一个 ID，展示名就是文件名。
-   - 不得与内置 12 个动作 ID 冲突：
+2. 文件名怎么起
+   - 文件名可以用小写英文字母、数字、下划线（_）和短横线（-），开头要是字母或数字，最多 64 个字符。
+   - 纯中文文件名（比如「跳舞.vrma」）也能用：动作库里显示的名字就是文件名。
+   - 不要和内置的 12 个动作重名：
      idle, walk, greet, thinking, relax, sleepy, look_around,
      dance_step, dance_groove, dance_cheer, clap, happy_jump
 
-3. 可选 manifest.json 配置示例
-   若需要为 .vrma 指定自定义 ID、中文展示名、描述（将同步提供给 AI 导演）或是否循环播放，
-   可在本目录新建 UTF-8 编码的 manifest.json：
+3. 想自己定名字和说明（可选）
+   想给动作起中文名、写一句说明（小黑聊天时会参考它来挑动作），或者让它循环播放，
+   可以在这个文件夹里新建一个 manifest.json（用 UTF-8 编码保存），照下面这样写：
 
    {
      \"clips\": [
@@ -276,33 +276,33 @@ fn load_manifest_map(canonical_dir: &Path) -> HashMap<String, ManifestOverride> 
 fn validate_vrma_file(path: &Path, canonical_dir: &Path) -> Result<(PathBuf, u64), String> {
     let meta = fs::symlink_metadata(path).map_err(|_| "动作文件不存在".to_string())?;
     if !meta.is_file() || meta.file_type().is_symlink() {
-        return Err("拒绝读取非普通文件或符号链接".into());
+        return Err("这不是普通的动作文件，小黑读不了".into());
     }
     let file_len = meta.len();
     if !(GLB_HEADER_LEN..=MAX_VRMA_FILE_BYTES).contains(&file_len) {
         return Err("动作文件太大或太小了（要在 12 字节到 10 MB 之间）".into());
     }
-    let canonical = fs::canonicalize(path).map_err(|_| "无法解析动作文件路径".to_string())?;
+    let canonical = fs::canonicalize(path).map_err(|_| "找不到这个动作文件".to_string())?;
     if canonical.parent() != Some(canonical_dir) {
-        return Err("动作文件路径越界".into());
+        return Err("动作文件要放在动作文件夹里".into());
     }
 
     let mut file = File::open(&canonical).map_err(|_| "无法读取动作文件".to_string())?;
     let mut header = [0u8; 12];
     file.read_exact(&mut header)
-        .map_err(|_| "动作文件头部不完整".to_string())?;
+        .map_err(|_| "动作文件不完整，可能坏了".to_string())?;
     if &header[0..4] != GLB_MAGIC {
-        return Err("不是有效的 glTF/GLB 二进制动作文件".into());
+        return Err("这不是小黑能用的动作文件（要 .vrma 格式）".into());
     }
     let version = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
     if version != GLB_VERSION {
-        return Err("不支持的 glTF 二进制版本".into());
+        return Err("这个动作文件的版本太旧，小黑用不了".into());
     }
     let declared_len = u64::from(u32::from_le_bytes([
         header[8], header[9], header[10], header[11],
     ]));
     if declared_len < GLB_HEADER_LEN || declared_len > file_len {
-        return Err("动作文件长度头部校验失败".into());
+        return Err("动作文件不完整，可能坏了".into());
     }
 
     Ok((canonical, file_len))
@@ -330,9 +330,9 @@ impl AnimationLibrary {
 
     /// 确保 `animations/` 目录和中文说明 `README.txt` 存在，并返回规范化后的目录路径。
     pub fn ensure_dir(&self) -> Result<PathBuf, String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("无法创建动作目录：{e}"))?;
+        fs::create_dir_all(&self.dir).map_err(|e| format!("没能创建动作文件夹：{e}"))?;
         let canonical_dir =
-            fs::canonicalize(&self.dir).map_err(|e| format!("无法解析动作目录：{e}"))?;
+            fs::canonicalize(&self.dir).map_err(|e| format!("找不到动作文件夹：{e}"))?;
         let readme_path = canonical_dir.join("README.txt");
         match OpenOptions::new()
             .write(true)
@@ -353,7 +353,7 @@ impl AnimationLibrary {
     ) -> Result<(Vec<CustomAnimationInfo>, HashMap<String, PathBuf>), String> {
         let manifests = load_manifest_map(canonical_dir);
         let read_dir =
-            fs::read_dir(canonical_dir).map_err(|e| format!("无法读取动作目录：{e}"))?;
+            fs::read_dir(canonical_dir).map_err(|e| format!("读不了动作文件夹：{e}"))?;
 
         let mut candidates: Vec<(String, PathBuf)> = Vec::new();
         for entry in read_dir.flatten() {
@@ -471,7 +471,7 @@ impl AnimationLibrary {
     /// 仅按扫描白名单中的合法 ID 读取对应 `.vrma` 字节（严禁任何外部路径）。
     pub fn read_bytes(&self, id: &str) -> Result<Vec<u8>, String> {
         if !is_valid_custom_id(id) {
-            return Err("无效的自定义动作标识".into());
+            return Err("找不到这个自定义动作".into());
         }
         let initialized = self
             .state
@@ -493,7 +493,7 @@ impl AnimationLibrary {
                 .ok_or_else(|| "未找到对应的自定义动作".to_string())?
         };
         let canonical_dir = fs::canonicalize(&self.dir)
-            .map_err(|_| "动作目录不可访问".to_string())?;
+            .map_err(|_| "打不开动作文件夹".to_string())?;
         let (canonical_file, _) = validate_vrma_file(&path, &canonical_dir)?;
         // 校验和读取之间文件可能被换成大文件：最多只读上限多一个字节。
         let mut bytes = Vec::new();
@@ -566,7 +566,7 @@ pub fn cmd_open_animations_dir(
     state: tauri::State<'_, AnimationLibrary>,
 ) -> Result<String, String> {
     if window.label() != "chat" {
-        return Err("只能在设置窗口中打开动作目录".into());
+        return Err("请在设置窗口里打开动作文件夹".into());
     }
     let dir = state.open_dir()?;
     Ok(dir.to_string_lossy().into_owned())

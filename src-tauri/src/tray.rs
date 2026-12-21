@@ -471,7 +471,7 @@ pub fn cmd_office_badge(
     state: tauri::State<'_, TrayState>,
 ) -> Result<&'static str, String> {
     if window.label() != "main" {
-        return Err("当前窗口无权读取办公状态角标".into());
+        return Err("当前窗口无权读取整理文件状态角标".into());
     }
     Ok(state.office_status().code())
 }

@@ -13,17 +13,17 @@ use tokio::time::timeout;
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 const IPC_TIMEOUT: Duration = Duration::from_secs(15);
-const BROKEN: &str = "和办公助手的连接断了，请稍后再试";
+const BROKEN: &str = "整理文件那边连接断了，请稍后再试";
 
 /// 命名管道打不开时给用户看的话：不带系统错误码。
 #[cfg(any(windows, test))]
 pub(super) fn pipe_error(err: &std::io::Error) -> String {
     match err.raw_os_error() {
         // ERROR_FILE_NOT_FOUND：办公助手还没起来或者已经退出
-        Some(2) => "办公助手还没准备好，或者已经退出了".into(),
+        Some(2) => "整理文件那边还没准备好，或者已经停了，请点「重新连接」".into(),
         // ERROR_ACCESS_DENIED
-        Some(5) => "没有权限连接办公助手，请重启小黑再试".into(),
-        _ => "连不上办公助手，请稍后再试".into(),
+        Some(5) => "连不上整理文件那边（没有权限），请重启小黑再试".into(),
+        _ => "连不上整理文件那边，请稍后再试".into(),
     }
 }
 
@@ -80,7 +80,7 @@ impl Transport {
                         .map(|x| Bytes::from(x.to_string()))
                         .unwrap_or_default(),
                 ))
-                .map_err(|_| "发给办公助手的请求格式不对".to_string())?;
+                .map_err(|_| "整理文件那边没听懂这次的请求，请再试一次".to_string())?;
             let response = send
                 .send_request(request)
                 .await
@@ -98,10 +98,10 @@ impl Transport {
             let detail = serde_json::from_slice::<Value>(&bytes)
                 .ok()
                 .and_then(|v| v["message"].as_str().map(str::to_string));
-            Err(detail.unwrap_or_else(|| format!("办公助手出错了（{status}）")))
+            Err(detail.unwrap_or_else(|| format!("整理文件那边出错了（错误码 {status}）")))
         })
         .await
-        .map_err(|_| "连接办公助手超时了".to_string())?
+        .map_err(|_| "连接整理文件那边超时了，请稍后再试".to_string())?
     }
 
     #[cfg(not(windows))]
@@ -112,7 +112,7 @@ impl Transport {
         _json_body: Option<Value>,
         _stream: bool,
     ) -> Result<Incoming, String> {
-        Err("办公窗口目前支持 Windows".into())
+        Err("整理文件目前只支持 Windows".into())
     }
 
     pub(super) async fn json(
@@ -124,13 +124,13 @@ impl Transport {
         let body = self.request(method, path, data, false).await?;
         let collected = timeout(IPC_TIMEOUT, Limited::new(body, MAX_RESPONSE).collect())
             .await
-            .map_err(|_| "等办公助手回复超时了")?
-            .map_err(|_| "办公助手的回复太大或者中途断了".to_string())?
+            .map_err(|_| "等整理文件那边回复超时了，请再试一次")?
+            .map_err(|_| "整理文件那边的回复太长，或者中途断了，请再试一次".to_string())?
             .to_bytes();
         if collected.is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_slice(&collected).map_err(|e| format!("办公助手的回复读不出来：{e}"))
+        serde_json::from_slice(&collected).map_err(|e| format!("整理文件那边的回复读不出来：{e}"))
     }
 }
 
@@ -146,7 +146,7 @@ impl SseFrames {
         for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
             self.incomplete_line.extend_from_slice(chunk);
             if self.incomplete_line.len() + self.data.len() > MAX_FRAME {
-                return Err("办公助手发来的内容太大了".into());
+                return Err("整理文件那边发来的内容太长了".into());
             }
             if chunk.last() != Some(&b'\n') {
                 continue;
@@ -155,7 +155,7 @@ impl SseFrames {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if line.is_empty() && !self.data.is_empty() {
                 let event = serde_json::from_slice(&self.data)
-                    .map_err(|e| format!("办公助手发来的内容读不出来：{e}"))?;
+                    .map_err(|e| format!("整理文件那边发来的内容读不出来：{e}"))?;
                 events.push(event);
                 self.data.clear();
             } else if let Some(value) = line.strip_prefix(b"data:") {
@@ -178,7 +178,7 @@ pub(super) fn identifier(id: &str) -> Result<&str, String> {
     {
         Ok(id)
     } else {
-        Err("办公助手的对话标识不对".into())
+        Err("整理文件那边的对话对不上，请点「重新连接」".into())
     }
 }
 

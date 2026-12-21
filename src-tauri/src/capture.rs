@@ -53,7 +53,7 @@ pub fn cmd_desktop_monitors(
     }
     let monitors = app
         .available_monitors()
-        .map_err(|_| "无法获取显示器位置".to_string())?;
+        .map_err(|_| "找不到显示器，请重试".to_string())?;
     Ok(monitors
         .iter()
         .map(|monitor| MonitorRect {
@@ -95,7 +95,7 @@ async fn bounded_capture(target: CaptureTarget) -> Result<Screenshot, String> {
     tokio::time::timeout(std::time::Duration::from_secs(5), task)
         .await
         .map_err(|_| "截取画面超时，请重试".to_string())?
-        .map_err(|_| "截取画面失败".to_string())?
+        .map_err(|_| "截图没成功，请重试".to_string())?
 }
 
 #[cfg(windows)]
@@ -114,10 +114,10 @@ fn clip_region(request: Rect, desk: Rect) -> Result<Rect, String> {
     let (left, top) = (l.max(desk_l), t.max(desk_t));
     let (right, bottom) = (r.min(desk_r), b.min(desk_b));
     if right <= left || bottom <= top {
-        return Err("截图选区超出了可用桌面".into());
+        return Err("选的范围超出了屏幕，请重新框选".into());
     }
-    let width = i32::try_from(right - left).map_err(|_| "截图选区过大")? as u32;
-    let height = i32::try_from(bottom - top).map_err(|_| "截图选区过大")? as u32;
+    let width = i32::try_from(right - left).map_err(|_| "选的范围太大了，请缩小一点")? as u32;
+    let height = i32::try_from(bottom - top).map_err(|_| "选的范围太大了，请缩小一点")? as u32;
     Ok(Rect {
         x: left as i32,
         y: top as i32,
@@ -153,7 +153,7 @@ mod platform {
         fn open() -> Result<Self, String> {
             let dc = unsafe { GetDC(None) };
             if dc.is_invalid() {
-                return Err("无法读取桌面画面".into());
+                return Err("读不到屏幕画面，请重试".into());
             }
             Ok(Self(dc))
         }
@@ -189,7 +189,7 @@ mod platform {
             };
             let dc = unsafe { CreateCompatibleDC(screen.0) };
             if dc.is_invalid() {
-                return Err("无法创建截图缓冲".into());
+                return Err("截图没成功，请重试".into());
             }
             let mut bits = std::ptr::null_mut();
             let bitmap =
@@ -197,14 +197,14 @@ mod platform {
                     Ok(bitmap) => bitmap,
                     Err(_) => {
                         let _ = unsafe { DeleteDC(dc) };
-                        return Err("无法创建截图位图".into());
+                        return Err("截图没成功，请重试".into());
                     }
                 };
             let before = unsafe { SelectObject(dc, HGDIOBJ(bitmap.0)) };
             if before.is_invalid() || bits.is_null() {
                 let _ = unsafe { DeleteDC(dc) };
                 let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
-                return Err("无法读取截图位图".into());
+                return Err("截图没成功，请重试".into());
             }
             // Some windows draw only part of the destination. Initialize every pixel
             // so uncovered sections are defined and cannot expose stale memory.
@@ -231,7 +231,7 @@ mod platform {
                 rgb.extend_from_slice(&[bgra[2], bgra[1], bgra[0]]);
             }
             RgbImage::from_raw(self.width, self.height, rgb)
-                .ok_or_else(|| "无法转换截图像素".into())
+                .ok_or_else(|| "截图没成功，请重试".into())
         }
     }
 
@@ -406,7 +406,7 @@ mod platform {
                 pixels.height(),
                 ExtendedColorType::Rgb8,
             )
-            .map_err(|_| "无法编码截图".to_string())?;
+            .map_err(|_| "截图没成功，请重试".to_string())?;
         let image = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
         if image.len() > crate::cloud::MAX_IMAGE_BYTES {
             return Err("截图太大，请缩小选区".into());
@@ -444,7 +444,7 @@ mod platform {
         {
             let _ = (x, y, width, height);
         }
-        Err("此功能仅支持 Windows".into())
+        Err("这个功能目前只支持 Windows".into())
     }
 }
 

@@ -332,7 +332,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       });
       setKeyInput('');
       onCloudChange(next);
-      setStatusMsg('已保存模型配置。');
+      setStatusMsg('模型设置已保存。');
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -342,7 +342,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
   const handleTestCloud = async () => {
     setCloudBusy(true);
-    setStatusMsg('正在连接模型服务…');
+    setStatusMsg('正在连接模型…');
     try {
       const msg = await invoke<string>('cmd_cloud_test_connection');
       setStatusMsg(msg);
@@ -824,7 +824,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           title={`点击让小黑试跳「${item.label}」`}
                           onClick={() => {
                             void emit('evt_preview_animation', { clipId: item.id }).catch(() => undefined);
-                            setStatusMsg(`已发送动作预览：${item.label}`);
+                            setStatusMsg(`小黑正在试跳「${item.label}」`);
                           }}
                           className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] transition-colors hover:opacity-80"
                           style={{
@@ -882,7 +882,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[12px] px-3 py-2 text-[13px] font-medium"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
-                  <span>打开日志目录（反馈问题用）</span>
+                  <span>打开日志文件夹（反馈问题用）</span>
                 </button>
               </div>
             </details>
@@ -1028,7 +1028,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               className="apple-card p-3"
             >
               <legend className="px-1 text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                触发主动回应的事件
+                小黑会留意这些事
               </legend>
               <div className="mt-1 grid grid-cols-2 gap-2">
                 {SIGNAL_FIELDS.map(({ key, label }) => (
@@ -1074,17 +1074,17 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             </fieldset>
 
             <div className="flex flex-col gap-1.5 text-[13px] font-medium">
-              <span style={{ color: 'var(--text-secondary)' }}>明确指令时允许</span>
+              <span style={{ color: 'var(--text-secondary)' }}>你交代时小黑能做什么</span>
               <AppleSelect
-                ariaLabel="明确指令时允许"
+                ariaLabel="你交代时小黑能做什么"
                 dataField="effects"
                 value={prefs.effects}
                 onChange={(nextEffects) =>
                   updateCompanion({ effects: nextEffects as CompanionPreferences['effects'] })
                 }
                 options={[
-                  { value: 'performance', label: '仅人物动作', description: '只响应表演、眼神和移动' },
-                  { value: 'open', label: '打开或切换应用', description: '允许聚焦或启动桌面应用' },
+                  { value: 'performance', label: '只做动作', description: '只表演、看你、走动，不碰别的软件' },
+                  { value: 'open', label: '打开或切换应用', description: '可以帮你切到或打开桌面上的软件' },
                   { value: 'files', label: '打开应用，或帮你整理文件', description: '还可以让小黑帮你整理文件夹' },
                 ]}
               />
