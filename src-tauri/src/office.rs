@@ -334,6 +334,8 @@ struct OfficeRuntime {
     last_message_broadcast: Mutex<Option<Instant>>,
     /// 有一条消息更新因为节流还没推给办公窗口。
     message_pending: AtomicBool,
+    /// 这次启动的日志，办公助手中途崩了要把最后几行带给用户。
+    log_path: PathBuf,
 }
 
 impl OfficeRuntime {
@@ -692,6 +694,7 @@ async fn connect_workspace(
         }),
         last_message_broadcast: Mutex::new(None),
         message_pending: AtomicBool::new(false),
+        log_path: log_path.clone(),
     });
     let mut ready = false;
     for _ in 0..200 {
@@ -808,11 +811,13 @@ async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: I
         }
         broadcast(&app, &runtime);
         let mut reconnected = None;
+        let mut exited = false;
         for _ in 0..8 {
             if runtime.closed.load(Ordering::Acquire) {
                 return;
             }
             if !matches!(lock(&runtime.child).try_wait(), Ok(None)) {
+                exited = true;
                 break;
             }
             sleep(Duration::from_millis(250)).await;
@@ -844,7 +849,9 @@ async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: I
                 view.completed = false;
                 view.permissions.clear();
                 view.questions.clear();
-                view.problem = Some("办公连接中断。重新连接可继续之前的会话。".into());
+                view.problem = Some(crash_message(
+                    exited.then(|| read_log_tail(&runtime.log_path, 4)).as_deref(),
+                ));
             }
             broadcast(&app, &runtime);
             notify_companion(&app, "failed");
@@ -931,6 +938,14 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
         if !status.is_empty() {
             notify_companion(app, status);
         }
+    }
+}
+
+/// 连接断了重连不上时给用户的话；办公助手进程自己退出了就附上日志最后几行，方便排查。
+fn crash_message(log_tail: Option<&str>) -> String {
+    match log_tail.map(str::trim).filter(|tail| !tail.is_empty()) {
+        Some(tail) => format!("办公助手意外退出了，重新连接可继续之前的会话。最后的日志：{tail}"),
+        None => "办公连接中断。重新连接可继续之前的会话。".into(),
     }
 }
 
@@ -1564,6 +1579,15 @@ mod tray_tests {
         assert_eq!(profile.base_url, "https://api.example.com/v1");
         assert_eq!(profile.model, "gpt-x");
         assert!(validate_provider(&profile).is_ok());
+    }
+
+    #[test]
+    fn crash_message_carries_the_log_tail_only_when_there_is_one() {
+        assert!(crash_message(None).starts_with("办公连接中断"));
+        assert!(crash_message(Some("  ")).starts_with("办公连接中断"));
+        let message = crash_message(Some("panic: provider not found"));
+        assert!(message.starts_with("办公助手意外退出了"));
+        assert!(message.ends_with("panic: provider not found"));
     }
 
     #[test]

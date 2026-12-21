@@ -384,6 +384,7 @@ fn verify_native_crush(scenario: Scenario) {
                 view: Mutex::new(OfficeView::default()),
                 last_message_broadcast: Mutex::new(None),
                 message_pending: AtomicBool::new(false),
+                log_path: log.clone(),
             };
             let mut health = Err("Crush service did not start".to_string());
             for _ in 0..200 {
