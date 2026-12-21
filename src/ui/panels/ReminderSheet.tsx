@@ -17,6 +17,8 @@ interface ReminderSheetProps {
 }
 
 const PRESETS = [5, 10, 25, 45, 60];
+/** 面板开着时多久刷新一次剩余时间 */
+const REFRESH_MS = 30_000;
 
 
 /**
@@ -41,8 +43,13 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
       else unlisten = fn;
       void emit('evt_reminders_request').catch(() => undefined);
     });
+    // 小黑只在加、删、到点时才回传列表；面板开着时每半分钟再要一次，“还有几分钟”不会停在打开那一刻
+    const refresh = window.setInterval(() => {
+      void emit('evt_reminders_request').catch(() => undefined);
+    }, REFRESH_MS);
     return () => {
       cancelled = true;
+      window.clearInterval(refresh);
       unlisten?.();
     };
   }, [open]);
