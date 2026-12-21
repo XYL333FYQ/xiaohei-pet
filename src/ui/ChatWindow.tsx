@@ -208,6 +208,9 @@ export function tooLongMessage(text: string): string | null {
   return `这条消息太长了，大约要删掉 ${over} 个字才能发送（上限约 5000 个汉字）。`;
 }
 
+/** 回答到一半切走时，说一声那条已经停下，不然切回来才发现没有回复 */
+const INTERRUPTED_BY_SWITCH = '刚才那条还没回完，切换对话时已经停下了，原来的话留在那个对话的输入栏里。';
+
 function localDraftKey(id: number | null): string {
   return DRAFT_PREFIX + (id ?? 'new');
 }
@@ -479,6 +482,10 @@ const ChatWindowApp: React.FC<{
         draftTextRef.current = turn.rawInput;
         setDraftText(turn.rawInput);
       }
+      // 这一轮带的截图也放回去（输入栏里已经换了新图就不动），切换对话时会跟着草稿一起记住
+      if (restore && turn.attachment && !attachmentRef.current) {
+        setImage(turn.attachment, turn.attachedAt);
+      }
       putDraft(conversationIdRef.current, draftTextRef.current);
       if (queuedPasteRef.current) {
         pasteText(queuedPasteRef.current);
@@ -486,7 +493,7 @@ const ChatWindowApp: React.FC<{
       }
       void invoke('cmd_chat_cancel', { turnId: turn.id }).catch(say);
     },
-    [pasteText, say]
+    [pasteText, say, setImage]
   );
 
   /**
@@ -513,6 +520,7 @@ const ChatWindowApp: React.FC<{
 
   const chooseConversation = useCallback(
     async (target?: number, initial = false) => {
+      const interrupted = !initial && Boolean(activeTurnRef.current);
       if (!initial) {
         cancelActiveTurn();
         saveDraft();
@@ -533,7 +541,7 @@ const ChatWindowApp: React.FC<{
         setTurnError(null);
         setStoppedTurn(null);
         setRemembered([]);
-        say('');
+        say(interrupted ? INTERRUPTED_BY_SWITCH : '');
       } catch (err) {
         if (rev === historyVersionRef.current) say(err);
       } finally {
@@ -547,6 +555,7 @@ const ChatWindowApp: React.FC<{
   );
 
   const handleNewConversation = useCallback(() => {
+    const interrupted = Boolean(activeTurnRef.current);
     cancelActiveTurn();
     saveDraft();
     historyVersionRef.current += 1;
@@ -559,7 +568,7 @@ const ChatWindowApp: React.FC<{
     setTurnError(null);
     setStoppedTurn(null);
     setRemembered([]);
-    say('');
+    say(interrupted ? INTERRUPTED_BY_SWITCH : '');
     setOpenPanel(null);
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, [cancelActiveTurn, restoreDraft, saveDraft, say]);
@@ -1704,6 +1713,9 @@ const ChatWindowApp: React.FC<{
                     data-ui="stop"
                     onClick={() => {
                       const stopped = activeTurnRef.current;
+                      // 回答中已经提前写了下一条时，原来那条不会放回输入栏；
+                      // 这时不能给“重试”，否则点了发出去的是后来写的那条
+                      const keptNextDraft = Boolean(draftTextRef.current.trim());
                       cancelActiveTurn();
                       if (stopped) {
                         // 恢复本轮发送的截图（若用户已在流式期间换了新截图，则保留新的，不覆盖）
@@ -1719,8 +1731,13 @@ const ChatWindowApp: React.FC<{
                           });
                         }
                       }
-                      say('已停止，你可以编辑消息后重试。');
-                      setCanRetry(true);
+                      if (keptNextDraft) {
+                        say('已停止。输入栏里是你后来写的那条，原来那条没有放回去。');
+                        setCanRetry(false);
+                      } else {
+                        say('已停止，你可以编辑消息后重试。');
+                        setCanRetry(true);
+                      }
                     }}
                     className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[13px] font-medium"
                     style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}

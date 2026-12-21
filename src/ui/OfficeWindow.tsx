@@ -974,7 +974,7 @@ const OfficeWindowApp: React.FC<{
                 aria-label="确认改成不用问我"
                 data-ui="full-trust-confirm"
                 className="mt-2 rounded-[8px] border px-2.5 py-2 text-[12px] leading-snug"
-                style={{ borderColor: 'var(--danger)', background: 'var(--danger-soft)', color: 'var(--text-primary)' }}
+                style={{ borderColor: 'var(--danger)', background: 'var(--bg-surface)', color: 'var(--text-primary)' }}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') {
                     e.stopPropagation();
@@ -994,8 +994,7 @@ const OfficeWindowApp: React.FC<{
                     data-action="cancel-full-trust"
                     autoFocus
                     onClick={() => setConfirmFullTrust(false)}
-                    className="rounded-[8px] border px-2.5 py-1 text-[12px] font-medium"
-                    style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                    className="apple-btn-secondary rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
                   >
                     算了，不改
                   </button>
@@ -1010,7 +1009,7 @@ const OfficeWindowApp: React.FC<{
                       });
                     }}
                     className="rounded-[8px] px-2.5 py-1 text-[12px] font-semibold disabled:opacity-50"
-                    style={{ background: 'var(--danger)', color: '#fff' }}
+                    style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
                   >
                     确定，不用问我
                   </button>
