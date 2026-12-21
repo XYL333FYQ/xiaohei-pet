@@ -209,7 +209,7 @@ export function tooLongMessage(text: string): string | null {
 }
 
 /** 回答到一半切走时，说一声那条已经停下，不然切回来才发现没有回复 */
-const INTERRUPTED_BY_SWITCH = '刚才那条还没回完，切换对话时已经停下了，原来的话留在那个对话的输入栏里。';
+const INTERRUPTED_BY_SWITCH = '刚才那条没回完，切换时已停下，原话留在原对话的输入栏。';
 
 function localDraftKey(id: number | null): string {
   return DRAFT_PREFIX + (id ?? 'new');
@@ -1804,7 +1804,8 @@ const ChatWindowApp: React.FC<{
           <p
             data-ui="status"
             role="status"
-            className="mt-1.5 min-h-[16px] truncate px-1 text-[12px]"
+            // 不截成省略号：提示里常有“按 Ctrl+C”“去设置 → 模型”这类要看全的话，窄窗口下折成两行
+            className="mt-1.5 min-h-[16px] break-words px-1 text-[12px] leading-snug"
             style={{ color: !statusMsg && draftTooLong ? 'var(--danger)' : 'var(--text-tertiary)' }}
           >
             {statusMsg || draftTooLong}

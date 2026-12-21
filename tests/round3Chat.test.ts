@@ -120,7 +120,7 @@ describe('第 3 轮：聊天窗口找茬', () => {
     });
     other.click();
     await waitFor(() =>
-      expect(root.querySelector('[data-ui="status"]')?.textContent).toContain('切换对话时已经停下了'),
+      expect(root.querySelector('[data-ui="status"]')?.textContent).toContain('切换时已停下'),
     );
     expect(tauri.invoke).toHaveBeenCalledWith('cmd_chat_cancel', expect.anything());
     expect(input.value).toBe('');
@@ -357,8 +357,21 @@ describe('第 3 轮：聊天窗口找茬', () => {
     await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).toBeNull());
     await new Promise((r) => setTimeout(r, 20));
     expect(store.get('xiaohei.chat.draft.1')).toBeUndefined();
-    expect(root.querySelector('[data-ui="status"]')?.textContent).not.toContain('留在那个对话');
+    expect(root.querySelector('[data-ui="status"]')?.textContent).not.toContain('留在原对话');
     expect(input.value).toBe('');
+    close();
+  });
+  it('输入框下面的提示不截成省略号，窄窗口里也能看全', async () => {
+    mockChat();
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    const status = await waitFor(() => {
+      const el = root.querySelector<HTMLElement>('[data-ui="status"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(status.className).not.toContain('truncate');
+    expect(status.className).toContain('break-words');
     close();
   });
 });
