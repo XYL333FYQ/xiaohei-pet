@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Square,
   Terminal,
+  X,
 } from 'lucide-react';
 import { AppleSwitch, SegmentedControl, StatusDot } from './components/ApplePrimitives';
 import { MarkdownView } from './components/MarkdownView';
@@ -548,6 +549,8 @@ const OfficeWindowApp: React.FC<{
   const [view, setView] = useState<OfficeView>(INITIAL_VIEW);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  /** 用户点了“关掉”的那条后台问题；后台换了一条新问题会重新显示 */
+  const [dismissedViewProblem, setDismissedViewProblem] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
 
   // 模型配置面板状态
@@ -766,7 +769,8 @@ const OfficeWindowApp: React.FC<{
         : view.connected
           ? 'success'
           : 'neutral';
-  const displayedProblem = problem ?? view.problem;
+  const displayedProblem =
+    problem ?? (view.problem && view.problem !== dismissedViewProblem ? view.problem : null);
 
   const handleSaveProvider = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1371,7 +1375,21 @@ const OfficeWindowApp: React.FC<{
               }}
             >
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="min-w-0 flex-1">{displayedProblem}</span>
+              <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{displayedProblem}</span>
+              <button
+                type="button"
+                data-action="dismiss-problem"
+                aria-label="关掉这条提示"
+                title="关掉这条提示"
+                onClick={() => {
+                  if (problem) setProblem(null);
+                  else setDismissedViewProblem(view.problem);
+                }}
+                className="shrink-0 rounded-full p-0.5 transition-opacity hover:opacity-70"
+                style={{ color: 'var(--danger)' }}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
 

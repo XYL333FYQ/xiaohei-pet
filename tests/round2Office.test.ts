@@ -164,4 +164,30 @@ describe('第 2 轮：整理文件窗口找茬', () => {
     expect(root.querySelector('[aria-label="对话记录"]')).not.toBeNull();
     unmount();
   });
+
+  it('出错提示能关掉，长路径会折行；后台换了新问题再显示', async () => {
+    const longPath = 'D:/' + 'very-long-folder-name/'.repeat(12) + 'report.docx';
+    const view = makeView({ problem: `打不开 ${longPath}` });
+    mockBackend(view);
+    const root = document.body.appendChild(document.createElement('div'));
+    const unmount = mountOfficeWindow(root);
+    const alert = await vi.waitFor(() => {
+      const el = root.querySelector('[role="alert"]');
+      expect(el?.textContent).toContain('report.docx');
+      return el!;
+    });
+    expect(alert.querySelector('span')?.className).toContain('[overflow-wrap:anywhere]');
+    root.querySelector<HTMLButtonElement>('[data-action="dismiss-problem"]')!.click();
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeNull());
+
+    // 窗口重新获得焦点会再拉一次状态：同一条问题不再冒出来，换了一条才显示
+    tauri.invoke.mockClear();
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith('office_status'));
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+    mockBackend(makeView({ problem: '连不上办公助手了', revision: 2 }));
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('连不上办公助手了'));
+    unmount();
+  });
 });
