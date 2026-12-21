@@ -64,6 +64,30 @@ export function seatSettleCurve(u: number): number {
   return u <= 0 || u >= 1 ? 0 : Math.sin(Math.PI * u) * (1 - 0.35 * u);
 }
 
+/**
+ * 金色裙摆在某个高度的水平半径（模型根空间，单位同身高 0.99 的模型）。
+ * dy = 高度 - 胯骨高度；front = 方向朝正前方的程度（0 = 正侧面，1 = 正前方）。
+ * 数字是按 衣服 网格待机姿态实测的：裙摆从胯下约 0.09 处的下摆往上收到腰，
+ * 侧面最宽约 0.20、正前方约 0.17；腰以上是衣服躯干（约 0.10~0.12）。
+ * 不在裙摆高度范围里返回 0。
+ */
+const SKIRT_PROFILE_DY = [-0.095, -0.083, -0.053, -0.023, -0.003, 0.017, 0.04, 0.1] as const;
+const SKIRT_PROFILE_SIDE = [0.0, 0.15, 0.2, 0.19, 0.175, 0.135, 0.115, 0.115] as const;
+const SKIRT_PROFILE_FRONT = [0.0, 0.17, 0.17, 0.157, 0.125, 0.1, 0.095, 0.095] as const;
+export function skirtRadiusAt(dy: number, front: number): number {
+  if (dy <= SKIRT_PROFILE_DY[0] || dy >= SKIRT_PROFILE_DY[SKIRT_PROFILE_DY.length - 1]) return 0;
+  let i = 0;
+  while (dy > SKIRT_PROFILE_DY[i + 1]) i++;
+  const t = (dy - SKIRT_PROFILE_DY[i]) / (SKIRT_PROFILE_DY[i + 1] - SKIRT_PROFILE_DY[i]);
+  const side = SKIRT_PROFILE_SIDE[i] + (SKIRT_PROFILE_SIDE[i + 1] - SKIRT_PROFILE_SIDE[i]) * t;
+  const fr = SKIRT_PROFILE_FRONT[i] + (SKIRT_PROFILE_FRONT[i + 1] - SKIRT_PROFILE_FRONT[i]) * t;
+  if (side <= 0 || fr <= 0) return 0;
+  // 俯视是个椭圆：前后半径 fr、左右半径 side
+  const c = THREE.MathUtils.clamp(front, 0, 1);
+  const sn = Math.sqrt(Math.max(0, 1 - c * c));
+  return 1 / Math.sqrt((c / fr) ** 2 + (sn / side) ** 2);
+}
+
 const PHYSICS_LOCKED_ANIMS = new Set<BaseAnimType>([
   'sit',
   'drag',
@@ -956,60 +980,79 @@ function createVrmRigAdapter(
     upper.updateMatrixWorld(true);
   };
   // —— 手不插进金色裙摆 ——
-  // 裙摆是一块硬的、向外张开的板子（腰下约 0.33~0.47 身高、半宽约 0.18 身高）。
-  // 垂手站着、走路摆臂时指尖会正好插进去，这里在指尖落进裙摆范围时把上臂往外微微打开，刚好让手落在裙摆外沿。
+  // 裙摆是一块硬的、向外张开的板子：从胯下约 0.09 的下摆往上收到腰，侧面宽、正前方窄（见 skirtRadiusAt）。
+  // 指尖落进裙摆里时，沿“胯 → 指尖”的水平方向把上臂往外带一点，刚好让手落在裙摆外沿：
+  // 手在两侧就往外开，手在肚子前面就往前推一点点。
+  // 以前按一个方盒子算、而且一律往两侧推：拍手、欢呼结束手从胸前放下来时，
+  // 手还在肚子正前方（离裙摆很远）就被判成“插进裙摆”，一帧之内两只手被甩向两边。
   const skirtGuard = { left: 0, right: 0 };
-  /** 第一次量到的胯高（待机站姿），之后裙摆范围按胯相对它的升降一起移动 */
-  let skirtHipsRef: number | null = null;
-  const SKIRT_BOTTOM = 0.31 * targetHeight;
-  const SKIRT_TOP = 0.48 * targetHeight;
-  const SKIRT_EDGE = 0.195 * targetHeight;
-  const SKIRT_DEPTH = 0.24 * targetHeight;
+  const SKIRT_SCALE = targetHeight / 0.99;
+  const SKIRT_MARGIN = 0.012 * SKIRT_SCALE;
+  /** 推手的方向（模型根空间里的水平单位向量），在算出要推时更新，松开回位时沿用上一次的方向 */
+  const skirtDir = { left: new THREE.Vector3(1, 0, 0), right: new THREE.Vector3(-1, 0, 0) };
+  const skirtFwd = new THREE.Vector3();
+  const skirtHipsQ = new THREE.Quaternion();
+  let skirtHipsRestInv: THREE.Quaternion | null = null;
   const skirtOutAngle = (side: 'left' | 'right'): number => {
     const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
     const tipNode = fingerTips[side];
     if (!upper || !tipNode || !bones.hips) return 0;
-    const { tip, head: hips, pivot, arm } = faceTmp;
+    const { tip, head: hips, pivot, arm, q } = faceTmp;
     root.worldToLocal(tipNode.getWorldPosition(tip));
     root.worldToLocal(bones.hips.getWorldPosition(hips));
     root.worldToLocal(upper.getWorldPosition(pivot));
-    // 裙摆跟着胯走：跳起来、坐下时胯的高度变了，裙摆的范围也跟着上下移
-    if (skirtHipsRef === null) skirtHipsRef = hips.y;
-    const lift = hips.y - skirtHipsRef;
-    const x = Math.abs(tip.x - hips.x);
-    if (tip.y < SKIRT_BOTTOM + lift || tip.y > SKIRT_TOP + lift || x >= SKIRT_EDGE || Math.abs(tip.z - hips.z) > SKIRT_DEPTH) return 0;
+    // 裙摆跟着胯走：跳起来、扭腰时裙摆的高度和朝向一起变
+    const dy = (tip.y - hips.y) / SKIRT_SCALE;
+    const dx = tip.x - hips.x;
+    const dz = tip.z - hips.z;
+    const r = Math.hypot(dx, dz);
+    root.getWorldQuaternion(q).invert();
+    skirtHipsQ.copy(q).multiply(bones.hips.getWorldQuaternion(faceTmp.worldQ));
+    if (!skirtHipsRestInv) skirtHipsRestInv = skirtHipsQ.clone().invert();
+    skirtFwd.set(0, 0, 1).applyQuaternion(skirtHipsQ.multiply(skirtHipsRestInv));
+    skirtFwd.y = 0;
+    if (skirtFwd.lengthSq() < 1e-8) skirtFwd.set(0, 0, 1);
+    skirtFwd.normalize();
+    const front = r > 1e-5 ? Math.abs(dx * skirtFwd.x + dz * skirtFwd.z) / r : 0;
+    const radius = skirtRadiusAt(dy, front) * SKIRT_SCALE;
+    if (radius <= 0) return 0;
+    const need = radius + SKIRT_MARGIN - r;
+    if (need <= 0) return 0;
+    if (r > 1e-5) skirtDir[side].set(dx / r, 0, dz / r);
     arm.subVectors(tip, pivot);
     const reach = Math.max(arm.length(), 1e-4);
-    return Math.min(0.4, Math.asin(Math.min(1, (SKIRT_EDGE - x) / reach)) * 1.1);
+    return Math.min(0.45, Math.asin(Math.min(1, need / reach)) * 1.1);
   };
-  const rotateUpperArmOut = (side: 'left' | 'right', angle: number): void => {
-    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
-    const tipNode = fingerTips[side];
-    if (!upper || !tipNode || !upper.parent || angle <= 1e-4) return;
-    const { tip, pivot, arm, axis, q, parentQ, worldQ } = faceTmp;
-    upper.getWorldPosition(pivot);
-    tipNode.getWorldPosition(tip);
-    arm.subVectors(tip, pivot);
-    // 往身体外侧（左手往 +x、右手往 -x）带指尖
-    root.getWorldQuaternion(q);
-    axis.set(side === 'left' ? 1 : -1, 0, 0).applyQuaternion(q);
-    // 左右在模型空间里由 hips 位置判断，避免模型朝向不同导致方向反了
-    if (bones.hips) {
-      const { head: hips } = faceTmp;
-      bones.hips.getWorldPosition(hips);
-      const out = pivot.clone().sub(hips);
-      out.y = 0;
-      if (out.lengthSq() > 1e-10) axis.copy(out.normalize());
-    }
-    axis.crossVectors(arm, axis);
-    if (axis.lengthSq() < 1e-10) return;
-    axis.normalize();
-    q.setFromAxisAngle(axis, angle);
+  /** 把骨骼（默认上臂）绕世界空间的 worldAxis 转 angle */
+  const rotateUpperArmAbout = (
+    side: 'left' | 'right',
+    worldAxis: THREE.Vector3,
+    angle: number,
+    bone: THREE.Object3D | null = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm
+  ): void => {
+    const upper = bone;
+    if (!upper || !upper.parent || Math.abs(angle) <= 1e-4) return;
+    const { q, parentQ, worldQ } = faceTmp;
+    q.setFromAxisAngle(worldAxis, angle);
     upper.getWorldQuaternion(worldQ);
     worldQ.premultiply(q);
     upper.parent.getWorldQuaternion(parentQ);
     upper.quaternion.copy(parentQ.invert().multiply(worldQ));
     upper.updateMatrixWorld(true);
+  };
+  const rotateUpperArmOut = (side: 'left' | 'right', angle: number): void => {
+    const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
+    const tipNode = fingerTips[side];
+    if (!upper || !tipNode || angle <= 1e-4) return;
+    const { tip, pivot, arm, axis, q } = faceTmp;
+    upper.getWorldPosition(pivot);
+    tipNode.getWorldPosition(tip);
+    arm.subVectors(tip, pivot);
+    // 往“胯 → 指尖”的水平方向带指尖：转轴 = 手臂方向 × 推的方向
+    axis.copy(skirtDir[side]).applyQuaternion(root.getWorldQuaternion(q));
+    axis.crossVectors(arm, axis);
+    if (axis.lengthSq() < 1e-10) return;
+    rotateUpperArmAbout(side, axis.normalize(), angle);
   };
   const keepHandsOutOfSkirt = (dt: number, skip: { left: boolean; right: boolean }): void => {
     const alpha = dt > 0 ? 1 - Math.exp(-12 * dt) : 1;
