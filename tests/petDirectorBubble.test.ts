@@ -89,8 +89,12 @@ describe('PetDirector adaptive clickable bubble', () => {
     });
     await director.start();
 
-    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement | null;
+    const bubble = root.querySelector('button[data-ui="pet-bubble"]') as HTMLButtonElement | null;
     expect(bubble).not.toBeNull();
+    // 第 2 轮：保持按钮身份，读屏念气泡里的话，而不是固定的一句说明
+    expect(bubble!.getAttribute('role')).toBeNull();
+    expect(bubble!.getAttribute('aria-label')).toBeNull();
+    expect(bubble!.getAttribute('aria-live')).toBe('polite');
     expect(bubble!.style.maxHeight).toBe('');
     expect(bubble!.style.display).toBe('none');
     expect(director.bubbleHitbox()).toBeNull();
@@ -161,7 +165,7 @@ describe('PetDirector adaptive clickable bubble', () => {
       root, pet, bones, model, heixiu, isAvailable: () => true, onOpenChat: vi.fn(), onHitboxChange: vi.fn(),
     });
     await director.start();
-    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
+    const bubble = root.querySelector('button[data-ui="pet-bubble"]') as HTMLButtonElement;
     const start = performance.now();
 
     director.speakLocalNotice('早上好，今天的天气很适合出门走走，记得带伞哦', 5.5, true);
@@ -214,7 +218,7 @@ describe('PetDirector adaptive clickable bubble', () => {
       root, pet, bones, model, heixiu, isAvailable: () => visible, onOpenChat: vi.fn(), onHitboxChange: vi.fn(),
     });
     await director.start();
-    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
+    const bubble = root.querySelector('button[data-ui="pet-bubble"]') as HTMLButtonElement;
 
     // 老板键隐藏期间番茄钟到点：普通关怀直接丢，番茄钟留着
     director.speakLocalNotice('已经连续对着屏幕很久啦', 5, false);
@@ -260,7 +264,7 @@ describe('PetDirector adaptive clickable bubble', () => {
       root, pet, bones, model, heixiu, isAvailable: () => visible, onOpenChat: vi.fn(), onHitboxChange: vi.fn(),
     });
     await director.start();
-    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
+    const bubble = root.querySelector('button[data-ui="pet-bubble"]') as HTMLButtonElement;
 
     const shown = vi.fn();
     const message = welcomeMessage({ chat: 'Ctrl+Alt+C' });

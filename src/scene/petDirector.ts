@@ -154,8 +154,9 @@ export class PetDirector {
     const { root, pet, bones, heixiu } = options;
     ensureBubbleTheme();
     this.bubble.type = 'button';
-    this.bubble.setAttribute('role', 'status');
-    this.bubble.setAttribute('aria-label', '点击打开聊天窗口查看完整回复');
+    // 保持按钮身份（能点开聊天），读屏念的是气泡里的话本身；新话出来时礼貌地播报
+    this.bubble.dataset.ui = 'pet-bubble';
+    this.bubble.setAttribute('aria-live', 'polite');
     this.bubble.title = '点击打开聊天窗口查看完整回复';
     this.bubble.style.cssText = [
       'position:fixed',
@@ -181,7 +182,7 @@ export class PetDirector {
       'backdrop-filter:blur(12px)',
       'border:1px solid var(--xh-bubble-border)',
       'box-shadow:var(--xh-bubble-shadow)',
-      'font:13.5px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif',
+      'font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif',
       'overflow-wrap:anywhere',
       'z-index:24',
     ].join(';');

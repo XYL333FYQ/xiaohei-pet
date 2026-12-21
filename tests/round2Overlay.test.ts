@@ -39,3 +39,17 @@ describe('第 2 轮：桌宠浮层找茬', () => {
     capsule.dispose();
   });
 });
+
+describe('第 2 轮：头顶气泡读屏', () => {
+  it('气泡是能点的按钮，读屏名字就是气泡里的话，不被固定说明盖掉', () => {
+    const fs = (
+      globalThis as unknown as {
+        process: { getBuiltinModule(name: 'node:fs'): { readFileSync(p: string, e: 'utf8'): string }; cwd(): string };
+      }
+    ).process;
+    const src = fs.getBuiltinModule('node:fs').readFileSync(`${fs.cwd()}/src/scene/petDirector.ts`, 'utf8');
+    expect(src).not.toContain("this.bubble.setAttribute('role', 'status')");
+    expect(src).not.toContain("this.bubble.setAttribute('aria-label'");
+    expect(src).toContain("this.bubble.setAttribute('aria-live', 'polite')");
+  });
+});
