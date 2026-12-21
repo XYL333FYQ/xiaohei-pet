@@ -196,4 +196,36 @@ describe('第 3 轮：聊天窗口找茬', () => {
     expect(streaming.className).toContain('min-w-0');
     close();
   });
+  it('深度思考时“思考中…”只出现一次；开关上说清楚它只管下一条', async () => {
+    mockChat();
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await vi.waitFor(() => expect(tauri.handlers.has('evt_chat_stream')).toBe(true));
+    const deep = root.querySelector<HTMLButtonElement>('[data-ui="deep"]')!;
+    expect(deep.title).toContain('只管这一条');
+    deep.click();
+    await vi.waitFor(() => expect(deep.getAttribute('aria-pressed')).toBe('true'));
+    expect(deep.title).toContain('自动关掉');
+
+    setControlValue(root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!, '1+1 为什么等于 2');
+    root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
+    const send = await vi.waitFor(() => {
+      const call = tauri.invoke.mock.calls.find(([cmd]) => cmd === 'cmd_chat_send');
+      expect(call).toBeDefined();
+      return call![1] as { request: { turn_id: string; deep_think: boolean } };
+    });
+    expect(send.request.deep_think).toBe(true);
+    tauri.handlers.get('evt_chat_stream')!({
+      payload: { turn_id: send.request.turn_id, kind: 'reasoning', text: '先想想加法的定义' },
+    });
+    const bubble = await vi.waitFor(() => {
+      const bubbles = [...root.querySelectorAll('article[data-role="assistant"] > div')];
+      const last = bubbles[bubbles.length - 1] as HTMLElement;
+      expect(last.querySelector('.xchat-thinking')).not.toBeNull();
+      return last;
+    });
+    expect(bubble.textContent?.split('思考中').length).toBe(2);
+    close();
+  });
 });

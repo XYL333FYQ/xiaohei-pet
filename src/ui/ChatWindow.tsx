@@ -1263,9 +1263,12 @@ const ChatWindowApp: React.FC<{
                   {activeTurn.speechText ? (
                     <MarkdownView content={activeTurn.speechText} />
                   ) : (
-                    <span className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
-                      思考中…
-                    </span>
+                    // 思考卡片上已经写着“思考中…”，这里就不再重复一遍
+                    !activeTurn.reasoningText && (
+                      <span className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
+                        思考中…
+                      </span>
+                    )
                   )}
                 </div>
               </article>
@@ -1606,6 +1609,11 @@ const ChatWindowApp: React.FC<{
                   data-ui="deep"
                   aria-pressed={deepThink}
                   disabled={Boolean(activeTurn)}
+                  title={
+                    deepThink
+                      ? '下一条会先想清楚再回答，会慢一些；回答完会自动关掉'
+                      : '打开后下一条会先想清楚再回答，会慢一些；只管这一条'
+                  }
                   onClick={() => setDeepThink((v) => !v)}
                   className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50"
                   style={{
