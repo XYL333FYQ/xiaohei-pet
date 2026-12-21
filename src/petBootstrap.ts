@@ -1195,7 +1195,8 @@ export async function bootstrapPetWindow(): Promise<void> {
           window.innerWidth,
           window.innerHeight,
           isIdleLowRate,
-          [heixiu.group]
+          [heixiu.group],
+          true // 上面刚渲染完主画布，世界矩阵都是新的
         );
     if (sampled) {
       petPixels = sampled;
