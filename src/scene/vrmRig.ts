@@ -43,7 +43,13 @@ const DEFAULT_VRM_TARGET_HEIGHT = 0.99;
 const MAX_FRAME_DT = 0.1;
 const DEFAULT_CROSSFADE_SEC = 0.3;
 const VRMA_BLEND_DURATION_SEC = 0.28;
-const WALK_CYCLE_PX = 80;
+/**
+ * 桌面上每走多少像素（角色大小 100% 时的逻辑像素）放完一遍 walk.vrma（左右各一步）。
+ * 主窗口 360×440、相机在 3.0 处、视角 36°：模型 1 单位 ≈ 225.7 像素。
+ * 地面相对身体的速度 = 走路速度 / 225.7 / sin(80°)（走路时侧身约 80°）。实测取 80 时着地那只脚往后挪的中位速度
+ * 是地面的 1.36 倍，脚底在打滑（像原地踩着跑步机）；取 110 时着地那段刚好跟地面一起走。
+ */
+export const WALK_CYCLE_PX = 110;
 
 const MAX_EYE_YAW_RAD = THREE.MathUtils.degToRad(14);
 const MAX_EYE_PITCH_RAD = THREE.MathUtils.degToRad(10);
