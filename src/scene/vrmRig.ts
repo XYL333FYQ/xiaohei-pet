@@ -69,10 +69,8 @@ const smoothstep = (a: number, b: number, x: number): number => {
   return t * t * (3 - 2 * t);
 };
 
-/** 平举成 T 字时，上臂往身前收的最大角度（弧度，约 34°） */
-export const T_POSE_FORWARD_SWING = 0.6;
-/** 手肘伸直的平举再往身前弯的最大角度（弧度，约 40°）：光把上臂往前收，正面看还是一字平举 */
-export const T_POSE_ELBOW_BEND = 0.7;
+/** 平举成 T 字时，上臂往身前收的角度（弧度，约 13°） */
+export const T_POSE_FORWARD_SWING = 0.22;
 /**
  * 手臂“平举像 T 字”的程度（方向都在模型根空间里，+y 向上、+z 朝前）。
  * u = 上臂方向（肩→肘），f = 小臂方向（肘→手）。
@@ -93,6 +91,43 @@ export function tPoseWeight(
   const straight = smoothstep(0.55, 0.9, ux * fx + uy * fy + uz * fz);
   const arm = level * sideways * notRaised;
   return { arm, elbow: arm * straight };
+}
+
+/** 平举时上臂往上抬到的仰角（弧度，约 26°）：正面看是 V 字，不是 T 字 */
+export const T_POSE_LIFT_TARGET = 0.45;
+/** 单次往上抬的最大角度（弧度，约 57°） */
+export const T_POSE_MAX_LIFT = 1.0;
+/** 抬到 V 字还差多少（elev = 上臂当前仰角，弧度） */
+export function tPoseLiftAngle(elev: number): number {
+  // 已经垂下去的手不抬（片段结束放下手时，缓动还没走完的权重会把垂手又托回水平）；
+  // 这段收得很窄，放手时划过水平线只有一两帧
+  const gate = smoothstep(-0.95, -0.6, elev);
+  return gate * THREE.MathUtils.clamp(T_POSE_LIFT_TARGET - elev, 0, T_POSE_MAX_LIFT);
+}
+/** 这只手是不是“侧着伸出去、没垂到底”：两只手都是时左右共用一个权重 */
+export function tPoseArmEligible(ux: number, uy: number): boolean {
+  return Math.abs(ux) > 0.4 && uy > -0.75;
+}
+const T_POSE_GAIN = 1.6;
+/** 两只手都在侧平举附近时取大的那个，对称的动作改出来也对称 */
+export function tPoseSharedTargets(
+  left: number, right: number, leftEligible: boolean, rightEligible: boolean
+): { left: number; right: number } {
+  // 权重放大一些：从垂手往上抬时尽早开始抬，划过水平线那一下更短
+  const l = Math.min(1, left * T_POSE_GAIN);
+  const r = Math.min(1, right * T_POSE_GAIN);
+  if (leftEligible && rightEligible) {
+    const m = Math.max(l, r);
+    return { left: m, right: m };
+  }
+  return { left: l, right: r };
+}
+/** 权重随时间缓动：要抬就快（约 0.05 秒），放回去稍慢（约 0.1 秒），不会一帧跳 */
+export function easeTPoseWeight(cur: number, target: number, dt: number): number {
+  if (dt <= 0) return target;
+  const rate = target > cur ? 22 : 9;
+  const next = cur + (target - cur) * (1 - Math.exp(-rate * dt));
+  return next < 1e-4 ? 0 : next;
 }
 
 /**
@@ -898,7 +933,7 @@ function createVrmRigAdapter(
     // 5. 动捕手臂不挡脸（只作用于 VRMA 驱动的手臂，程序化手势如挥手保持原样）
     {
       const def = activeClipId ? getVrmaClip(activeClipId) : undefined;
-      keepArmsOutOfTPose({ left: leftOverride, right: rightOverride });
+      keepArmsOutOfTPose(dt, { left: leftOverride, right: rightOverride });
       keepHandsOffFace(dt, vrmaWeight, !!def?.handsNearFace, { left: leftOverride, right: rightOverride });
       // 坐着时裙摆摊在腿上，手本来就放在腿上，不用往外推
       keepHandsOutOfSkirt(dt, { left: leftOverride || seated > 0.5, right: rightOverride || seated > 0.5 });
@@ -1090,13 +1125,23 @@ function createVrmRigAdapter(
   // 不少动捕片段抬手时是从身体两侧平着抬上去的（打招呼开头、伸展 relax 一整段），
   // 起跳、下落的程序化甩手在交叉过渡里也会划过水平线。小黑手臂短、手心朝下，
   // 正面看就是一个 T 字（红线 3：不许露出 T-pose）。
-  // 每帧看上臂和小臂：快要平举、朝两侧、手肘伸直时，绕竖直轴把上臂往身前收、手肘往身前弯，
-  // 像是在身前张开双臂。按当帧姿势算，没有状态，过渡连续。
-  const tPoseTmp = { s: new THREE.Vector3(), e: new THREE.Vector3(), w: new THREE.Vector3(), up: new THREE.Vector3() };
-  const keepArmsOutOfTPose = (skip: { left: boolean; right: boolean }): void => {
+  // 处理办法：快要平举时把上臂往上抬成 V 字（伸懒腰、欢呼本来就是往上举），再稍微往身前收一点。
+  // 第 1 轮是绕竖直轴把胳膊往身前收、手肘往里弯，伸懒腰时小臂会折成两个拳头挡在胸前，
+  // 而且左右各算各的，一边先抬过阈值就一只手平举、另一只手缩在肩旁。现在：
+  //  - 两只手都在侧平举附近时，左右用同一个权重（取大的），对称的动作改出来也对称；
+  //  - 权重随时间缓动（来得快、走得慢），不按单帧阈值跳；
+  //  - 只抬上臂，不再弯手肘。
+  const tPoseTmp = { s: new THREE.Vector3(), e: new THREE.Vector3(), w: new THREE.Vector3(), axis: new THREE.Vector3() };
+  const tPoseLift = { left: 0, right: 0 };
+  const tPoseRaw = { left: 0, right: 0 };
+  const tPoseElev = { left: 0, right: 0 };
+  const tPoseEligible = { left: false, right: false };
+  const keepArmsOutOfTPose = (dt: number, skip: { left: boolean; right: boolean }): void => {
     root.updateMatrixWorld(true);
-    const { s: sh, e: el, w: wr, up } = tPoseTmp;
+    const { s: sh, e: el, w: wr, axis } = tPoseTmp;
     for (const side of ['left', 'right'] as const) {
+      tPoseRaw[side] = 0;
+      tPoseEligible[side] = false;
       if (skip[side]) continue;
       const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
       const lower = side === 'left' ? bones.leftLowerArm : bones.rightLowerArm;
@@ -1110,13 +1155,22 @@ function createVrmRigAdapter(
       if (el.lengthSq() < 1e-10 || wr.lengthSq() < 1e-10) continue;
       el.normalize();
       wr.normalize();
-      const weight = tPoseWeight(el.x, el.y, el.z, wr.x, wr.y, wr.z);
-      if (weight.arm <= 1e-3) continue;
-      // 绕模型的竖直轴转：左手（+x）往 +z 转是负角度，右手相反
-      up.set(0, 1, 0).applyQuaternion(root.getWorldQuaternion(faceTmp.q));
-      const toFront = -Math.sign(el.x || 1);
-      rotateUpperArmAbout(side, up, toFront * T_POSE_FORWARD_SWING * weight.arm);
-      rotateUpperArmAbout(side, up, toFront * T_POSE_ELBOW_BEND * weight.elbow, lower);
+      tPoseRaw[side] = tPoseWeight(el.x, el.y, el.z, wr.x, wr.y, wr.z).arm;
+      tPoseElev[side] = Math.asin(THREE.MathUtils.clamp(el.y, -1, 1));
+      tPoseEligible[side] = tPoseArmEligible(el.x, el.y);
+    }
+    const target = tPoseSharedTargets(tPoseRaw.left, tPoseRaw.right, tPoseEligible.left, tPoseEligible.right);
+    for (const side of ['left', 'right'] as const) {
+      tPoseLift[side] = easeTPoseWeight(tPoseLift[side], skip[side] ? 0 : target[side], dt);
+      const w = tPoseLift[side];
+      if (w <= 1e-3) continue;
+      // 绕模型的前后轴往上抬：左手（+x）是正角度，右手相反；抬到约 26° 的 V 字为止
+      const sign = side === 'left' ? 1 : -1;
+      axis.set(0, 0, 1).applyQuaternion(root.getWorldQuaternion(faceTmp.q));
+      rotateUpperArmAbout(side, axis, sign * w * tPoseLiftAngle(tPoseElev[side]));
+      // 再往身前收一点，像张开双臂而不是直直举在两侧
+      axis.set(0, 1, 0).applyQuaternion(root.getWorldQuaternion(faceTmp.q));
+      rotateUpperArmAbout(side, axis, -sign * w * T_POSE_FORWARD_SWING);
     }
   };
   const keepHandsOutOfSkirt = (dt: number, skip: { left: boolean; right: boolean }): void => {
