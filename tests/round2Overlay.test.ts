@@ -39,6 +39,25 @@ describe('第 2 轮：桌宠浮层找茬', () => {
     expect(rightX + 120).toBeLessThanOrEqual(352);
     capsule.dispose();
   });
+
+  it('状态胶囊：跟着小黑每帧挪位置时不反复量宽度（不每帧强制重排），换字或窗口变宽才重量', () => {
+    const vw = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(360);
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(440);
+    const root = document.body.appendChild(document.createElement('div'));
+    const capsule = new PetStatusCapsule(root);
+    const el = root.querySelector<HTMLElement>('.xh-status-capsule')!;
+    const rect = vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ width: 120, height: 26 } as DOMRect);
+    capsule.setText('音量 40%');
+    for (let i = 0; i < 60; i++) capsule.updatePosition({ id: 'pet', x: 100 + i, y: 160, w: 80, h: 200 }, null);
+    expect(rect).toHaveBeenCalledTimes(1);
+    capsule.setText('音量 45%');
+    capsule.updatePosition({ id: 'pet', x: 100, y: 160, w: 80, h: 200 }, null);
+    expect(rect).toHaveBeenCalledTimes(2);
+    vw.mockReturnValue(300);
+    capsule.updatePosition({ id: 'pet', x: 100, y: 160, w: 80, h: 200 }, null);
+    expect(rect).toHaveBeenCalledTimes(3);
+    capsule.dispose();
+  });
 });
 
 describe('第 2 轮：头顶气泡读屏', () => {
