@@ -303,11 +303,19 @@ pub(super) fn save_turn_with_reasoning(
         [id],
     )?;
     let mut added = Vec::new();
-    let valid_memories: Vec<&str> = memories
-        .iter()
-        .take(2)
-        .filter_map(|text| check_memory(text).ok())
-        .collect();
+    // 只给真正新的记忆腾位置：模型常把已经记过的话再报一遍，
+    // 以前先按条数淘汰再 INSERT OR IGNORE，满 300 条时每重复一次就白白删掉一条旧记忆。
+    let mut valid_memories: Vec<&str> = Vec::new();
+    for text in memories.iter().take(2).filter_map(|text| check_memory(text).ok()) {
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE text=?1)",
+            [text],
+            |r| r.get(0),
+        )?;
+        if !known && !valid_memories.contains(&text) {
+            valid_memories.push(text);
+        }
+    }
     if !valid_memories.is_empty() {
         evict_memories_if_needed(&tx, valid_memories.len())?;
     }

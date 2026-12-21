@@ -198,6 +198,44 @@ pub(super) fn store_memory_with_meta(
     )
 }
 
+/// 用户在设置里改一条记忆。改成和另一条一模一样的文字时给出明白的提示，
+/// 而不是笼统的“无法读写聊天记录”。
+pub(super) fn update_memory_text(db: &Connection, id: i64, text: &str) -> Result<Memory, String> {
+    let duplicate: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE text=?1 AND id<>?2)",
+            params![text, id],
+            |r| r.get(0),
+        )
+        .map_err(|_| "无法读取或写入小黑的聊天记录".to_string())?;
+    if duplicate {
+        return Err("已经有一条一模一样的记忆了".into());
+    }
+    let count = db
+        .execute(
+            "UPDATE memories SET text=?1,origin='manual',updated_at=unixepoch() WHERE id=?2",
+            params![text, id],
+        )
+        .map_err(|_| "无法读取或写入小黑的聊天记录".to_string())?;
+    if count == 0 {
+        return Err("这条记忆已经不存在".into());
+    }
+    db.query_row(
+        "SELECT id,text,category,importance,hit_count FROM memories WHERE id=?1",
+        [id],
+        |r| {
+            Ok(Memory {
+                id: r.get(0)?,
+                text: r.get(1)?,
+                category: r.get(2)?,
+                importance: r.get(3)?,
+                hit_count: r.get(4)?,
+            })
+        },
+    )
+    .map_err(|_| "无法读取或写入小黑的聊天记录".to_string())
+}
+
 #[cfg(test)]
 pub(super) fn store_memory(db: &Connection, text: &str) -> rusqlite::Result<i64> {
     Ok(store_memory_with_meta(db, text, None, None)?.id)
