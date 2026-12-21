@@ -85,10 +85,10 @@ export function tPoseWeight(
   ux: number, uy: number, uz: number,
   fx: number, fy: number, fz: number
 ): { arm: number; elbow: number } {
-  // 往下 20° 以内全算、45° 外不算（A 字站姿）；往上抬过 6° 就开始减、30° 外完全不管（欢呼的 V 字、伸懒腰）
-  const level = uy >= 0 ? 1 - smoothstep(0.1, 0.5, uy) : 1 - smoothstep(0.35, 0.7, -uy);
-  // 正面看上臂横着伸出去多长（往前伸 45° 时正面看仍有七成长，照样像 T 字）
-  const sideways = smoothstep(0.35, 0.7, Math.abs(ux));
+  // 往下 20° 以内全算、45° 外不算（A 字站姿）；往上抬过 3° 就开始减、24° 外完全不管（欢呼的 V 字、伸懒腰）
+  const level = uy >= 0 ? 1 - smoothstep(0.05, 0.4, uy) : 1 - smoothstep(0.35, 0.7, -uy);
+  // 正面看上臂横着伸出去多长（往前伸 60° 时正面看仍有一半长，手心朝下照样像 T 字）
+  const sideways = smoothstep(0.25, 0.6, Math.abs(ux));
   const notRaised = 1 - smoothstep(0.4, 0.75, fy);
   const straight = smoothstep(0.55, 0.9, ux * fx + uy * fy + uz * fz);
   const arm = level * sideways * notRaised;
