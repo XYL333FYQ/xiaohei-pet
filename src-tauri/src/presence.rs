@@ -212,6 +212,16 @@ impl Session {
             self.activate();
         }
     }
+    /// 「跟随前台」时前台不能看。前台是别的程序（隐私窗口、读不到标题）就放下旧目标；
+    /// 只是切到了小黑自己的窗口或桌面（比如打开聊天点「在对话中继续聊」），旧目标留着，
+    /// 反正前台不是它就不会截图（watch_current 会拦）。
+    fn foreground_unwatchable(&mut self, other_app_in_front: bool) {
+        if other_app_in_front && self.target.is_some() {
+            self.invalidate();
+            self.target = None;
+            self.status.target.clear();
+        }
+    }
     fn stop(&mut self) {
         self.invalidate();
         self.private = false;
@@ -399,10 +409,8 @@ pub fn tick(app: &AppHandle) {
                     } else if !current.as_ref().is_some_and(Target::alive) {
                         s.pause("所选应用没有可用窗口");
                     }
-                } else if !by_app && s.target.is_some() {
-                    s.invalidate();
-                    s.target = None;
-                    s.status.target.clear();
+                } else if !by_app {
+                    s.foreground_unwatchable(external.is_some());
                 }
             }
             _ => {}
@@ -723,6 +731,24 @@ mod tests {
         s.focus(Some(1), 0, now);
         assert_eq!(s.status.watch, Watch::Paused);
         assert_eq!(s.status.reason, FOCUS_OVER_REASON);
+    }
+    #[test]
+    fn following_foreground_keeps_target_while_xiaohei_itself_is_in_front() {
+        let mut s = Session::default();
+        s.status.scope = Scope::Foreground;
+        s.choose(target("B站 - 番剧"));
+        s.activate();
+        let epoch = s.status.epoch;
+        // 切到小黑的聊天窗口：目标和标题都留着
+        s.foreground_unwatchable(false);
+        assert!(s.target.is_some());
+        assert_eq!(s.status.target, "B站 - 番剧");
+        assert_eq!(s.status.epoch, epoch);
+        // 切到不能看的别的程序：放下
+        s.foreground_unwatchable(true);
+        assert!(s.target.is_none());
+        assert!(s.status.target.is_empty());
+        assert!(s.status.epoch > epoch);
     }
     fn target(title: &str) -> Target {
         Target {
