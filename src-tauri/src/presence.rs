@@ -151,6 +151,26 @@ impl Session {
             self.pause("专注中");
         }
     }
+    /// 用户亲手开始/继续陪看前的检查。自动专注只是小黑自己安静下来，不能挡住用户开的陪看；
+    /// 只有手动选了「一直专注」或小黑被藏起来时才拦。
+    fn watch_blocker(&self) -> Option<&'static str> {
+        if self.boss {
+            Some("小黑现在藏起来了，请先让小黑回到桌面再陪看")
+        } else if self.status.focus == Focus::Quiet {
+            Some("现在是「一直专注」，请先把专注模式改成「自动」或「不专注」再陪看")
+        } else {
+            None
+        }
+    }
+    fn activate(&mut self) {
+        self.invalidate();
+        self.status.watch = Watch::Active;
+        self.status.reason.clear();
+        // 自动专注遇到陪看要让路（focus() 里陪看时 auto 恒为 false），这里立刻退出，不用等下一秒。
+        if self.status.focus == Focus::Auto {
+            self.status.quiet = false;
+        }
+    }
     fn stop(&mut self) {
         self.invalidate();
         self.private = false;
@@ -416,8 +436,11 @@ fn control(
     let mut s = lock(app);
     match action {
         "start" | "resume" => {
-            if s.boss || s.status.quiet || !unlocked() {
-                return Err("请先恢复桌面并退出专注模式".into());
+            if let Some(reason) = s.watch_blocker() {
+                return Err(reason.into());
+            }
+            if !unlocked() {
+                return Err("屏幕锁着，解锁后再陪看".into());
             }
             if action == "resume" && s.status.watch != Watch::Paused {
                 return Err("陪看未暂停".into());
@@ -439,9 +462,7 @@ fn control(
             {
                 return Err("原窗口已经关闭".into());
             }
-            s.invalidate();
-            s.status.watch = Watch::Active;
-            s.status.reason.clear();
+            s.activate();
         }
         "pause" => s.pause("手动暂停"),
         "stop" => s.stop(),
@@ -564,6 +585,35 @@ mod tests {
         s.focus(Some(3), 3, now + Duration::from_secs(165));
         assert!(s.status.quiet);
         assert_eq!(s.status.watch, Watch::Paused);
+    }
+    #[test]
+    fn auto_focus_never_blocks_a_watch_the_user_starts_or_resumes() {
+        let mut s = Session::default();
+        let now = Instant::now();
+        // 自动专注已经开启（一直在打字）
+        s.focus(Some(3), 2, now);
+        s.focus(Some(3), 3, now + Duration::from_secs(45));
+        assert!(s.status.quiet);
+        assert_eq!(s.watch_blocker(), None);
+        s.activate();
+        assert!(!s.status.quiet);
+        assert_eq!(s.status.watch, Watch::Active);
+        s.focus(Some(3), 3, now + Duration::from_secs(46));
+        assert!(!s.status.quiet);
+        assert_eq!(s.status.watch, Watch::Active);
+
+        // 暂停中的陪看被自动专注盖住后，也能直接继续
+        s.pause("手动暂停");
+        s.focus(Some(3), 3, now + Duration::from_secs(47));
+        assert!(s.status.quiet);
+        assert_eq!(s.watch_blocker(), None);
+
+        // 手动「一直专注」和藏起来才拦
+        s.status.focus = Focus::Quiet;
+        assert!(s.watch_blocker().is_some());
+        s.status.focus = Focus::Auto;
+        s.boss = true;
+        assert!(s.watch_blocker().is_some());
     }
     fn target(title: &str) -> Target {
         Target {
