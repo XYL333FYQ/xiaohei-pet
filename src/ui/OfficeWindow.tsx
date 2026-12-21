@@ -1016,6 +1016,7 @@ const OfficeWindowApp: React.FC<{
                       type="button"
                       disabled={blocked}
                       aria-current={active ? 'true' : undefined}
+                      title={s.title || '未命名对话'}
                       onClick={() => {
                         void runOperation(async () => {
                           applyView(await invoke<OfficeView>('office_view_session', { id: s.id }));

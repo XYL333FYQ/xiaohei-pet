@@ -192,4 +192,16 @@ describe('第 2 轮：整理文件窗口找茬', () => {
     await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('连不上办公助手了'));
     unmount();
   });
+
+  it('对话名太长被截断时，鼠标停上去能看到全名', async () => {
+    const longTitle = '把二〇二六年下半年所有的会议纪要按月份整理好并生成目录';
+    mockBackend(makeView({ sessions: [{ id: 'sess-1', title: longTitle }] }));
+    const root = document.body.appendChild(document.createElement('div'));
+    const unmount = mountOfficeWindow(root);
+    await vi.waitFor(() => {
+      const btn = root.querySelector('nav[aria-label="整理文件的对话"] button');
+      expect(btn?.getAttribute('title')).toBe(longTitle);
+    });
+    unmount();
+  });
 });

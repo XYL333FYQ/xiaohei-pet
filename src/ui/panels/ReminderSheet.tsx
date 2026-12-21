@@ -166,7 +166,9 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
               data-reminder={item.id}
               className="apple-card flex items-center gap-2 px-3 py-2 text-[13px]"
             >
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              <span className="min-w-0 flex-1 truncate" title={item.label}>
+                {item.label}
+              </span>
               <span className="shrink-0 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
                 {`还有 ${formatReminderMinutes(item.minutesLeft)}`}
               </span>
