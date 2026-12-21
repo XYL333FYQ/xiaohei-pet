@@ -12,7 +12,10 @@ const SENSITIVE_APPS: &[&str] = &[
     "roboform",
     "nordpass",
     "protonpass",
+    // Proton Pass、Keeper 的可执行文件名里带空格
+    "proton pass",
     "keeperpasswordmanager",
+    "keeper password manager",
     "pwsafe",
     // Windows 自己弹出的输密码框（「Windows 安全中心」凭据窗口）
     "credentialuibroker",
@@ -121,6 +124,10 @@ mod tests {
         assert!(is_sensitive_window("brave.exe", "New Tab - Brave (Private)"));
         assert!(is_sensitive_window("chrome.exe", "新しいタブ - Google Chrome (シークレット)"));
         assert!(is_sensitive_window("chrome.exe", "某銀行 網路銀行"));
+        assert!(is_sensitive_window(
+            r"C:\Users\me\AppData\Local\Programs\Proton Pass\Proton Pass.exe",
+            "Proton Pass"
+        ));
         assert!(is_sensitive_window(
             r"C:\Windows\System32\CredentialUIBroker.exe",
             "Windows 安全中心"
