@@ -342,7 +342,6 @@ const ChatWindowApp: React.FC<{
   const expiryTimerRef = useRef<number | undefined>(undefined);
   const imageGenerationRef = useRef(0);
   const cachedImagesRef = useRef(new Map<number | null, { value: Attachment; at: number; timer: number }>());
-  const queuedPasteRef = useRef('');
   const cloudRef = useRef(cloud);
   const presenceRef = useRef(presence);
   const feedRef = useRef<HTMLDivElement>(null);
@@ -402,14 +401,8 @@ const ChatWindowApp: React.FC<{
 
   const pasteText = useCallback((value: string) => {
     if (!value) return;
-    if (activeTurnRef.current) {
-      const queued = queuedPasteRef.current + value;
-      if (queued.length > MAX_INPUT_CHARS) {
-        say(`粘贴的内容太长，只放进了前 ${MAX_INPUT_CHARS.toLocaleString('zh-CN')} 个字。`);
-      }
-      queuedPasteRef.current = queued.slice(0, MAX_INPUT_CHARS);
-      return;
-    }
+    // 小黑回答时输入栏照样能写下一条，剪贴板内容也直接放进去；
+    // 以前会先藏起来等回答完，按了快捷键看不到任何变化，以为没用
     const el = inputRef.current;
     const currentText = draftTextRef.current;
     const start = el?.selectionStart ?? currentText.length;
@@ -491,13 +484,9 @@ const ChatWindowApp: React.FC<{
         setImage(turn.attachment, turn.attachedAt);
       }
       putDraft(conversationIdRef.current, draftTextRef.current);
-      if (queuedPasteRef.current) {
-        pasteText(queuedPasteRef.current);
-        queuedPasteRef.current = '';
-      }
       void invoke('cmd_chat_cancel', { turnId: turn.id }).catch(say);
     },
-    [pasteText, say, setImage]
+    [say, setImage]
   );
 
   /**
@@ -895,10 +884,6 @@ const ChatWindowApp: React.FC<{
       if (isStillCurrent()) {
         activeTurnRef.current = undefined;
         setActiveTurn(undefined);
-        if (queuedPasteRef.current) {
-          pasteText(queuedPasteRef.current);
-          queuedPasteRef.current = '';
-        }
         window.requestAnimationFrame(() => inputRef.current?.focus());
       }
     }

@@ -307,4 +307,20 @@ describe('第 3 轮：聊天窗口找茬', () => {
     expect(top).toBe(200);
     close();
   });
+  it('小黑回答时用快捷键放剪贴板内容，马上出现在输入栏，不再藏到回答完', async () => {
+    mockChat();
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await waitFor(() => expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false));
+    await waitFor(() => expect(tauri.handlers.has('evt_cloud_clipboard')).toBe(true));
+    const input = root.querySelector<HTMLTextAreaElement>('[data-ui="text"]')!;
+    setControlValue(input, '讲个故事');
+    root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
+    await waitFor(() => expect(root.querySelector('[data-ui="stop"]')).not.toBeNull());
+
+    tauri.handlers.get('evt_cloud_clipboard')!({ payload: { text: '复制来的一段话' } });
+    await waitFor(() => expect(input.value).toBe('复制来的一段话'));
+    expect(root.querySelector('[data-ui="stop"]')).not.toBeNull();
+    close();
+  });
 });
