@@ -210,6 +210,8 @@ export function tooLongMessage(text: string): string | null {
 
 /** 回答到一半切走时，说一声那条已经停下，不然切回来才发现没有回复 */
 const INTERRUPTED_BY_SWITCH = '刚才那条没回完，切换时已停下，原话留在原对话的输入栏。';
+/** 同上，但输入栏里已经提前写了下一条，原话没有放回去 */
+const INTERRUPTED_BY_SWITCH_KEPT_NEXT = '刚才那条没回完，切换时已停下。';
 
 function localDraftKey(id: number | null): string {
   return DRAFT_PREFIX + (id ?? 'new');
@@ -469,22 +471,29 @@ const ChatWindowApp: React.FC<{
     [clearImage, setImage]
   );
 
+  /**
+   * 停掉正在回答的这一轮。返回原话有没有放回输入栏：
+   * 回答中已经提前写了下一条时不放回，这一轮的截图也不放回——
+   * 不然旧截图会挂到后写的那条上，一按发送就跟着发出去了。
+   */
   const cancelActiveTurn = useCallback(
-    (restore = true) => {
+    (restore = true): boolean => {
       const turn = activeTurnRef.current;
-      if (!turn) return;
+      if (!turn) return false;
       activeTurnRef.current = undefined;
       setActiveTurn(undefined);
-      if (restore && !draftTextRef.current) {
+      const putBack = restore && !draftTextRef.current.trim();
+      if (putBack) {
         draftTextRef.current = turn.rawInput;
         setDraftText(turn.rawInput);
-      }
-      // 这一轮带的截图也放回去（输入栏里已经换了新图就不动），切换对话时会跟着草稿一起记住
-      if (restore && turn.attachment && !attachmentRef.current) {
-        setImage(turn.attachment, turn.attachedAt);
+        // 这一轮带的截图也放回去（输入栏里已经换了新图就不动），切换对话时会跟着草稿一起记住
+        if (turn.attachment && !attachmentRef.current) {
+          setImage(turn.attachment, turn.attachedAt);
+        }
       }
       putDraft(conversationIdRef.current, draftTextRef.current);
       void invoke('cmd_chat_cancel', { turnId: turn.id }).catch(say);
+      return putBack;
     },
     [say, setImage]
   );
@@ -495,8 +504,9 @@ const ChatWindowApp: React.FC<{
    */
   const parkFailedTurn = useCallback(() => {
     const failed = turnErrorRef.current;
-    if (!failed) return;
-    if (failed.rawInput.trim() && !draftTextRef.current.trim()) {
+    // 输入栏里已经写了别的话：原话和截图都不收回，免得没发出去的截图挂到另一条话上
+    if (!failed || draftTextRef.current.trim()) return;
+    if (failed.rawInput.trim()) {
       draftTextRef.current = failed.rawInput;
       putDraft(conversationIdRef.current, failed.rawInput);
     }
@@ -529,10 +539,12 @@ const ChatWindowApp: React.FC<{
 
   const chooseConversation = useCallback(
     async (target?: number, initial = false) => {
-      const interrupted = !initial && Boolean(activeTurnRef.current);
+      let interrupted = '';
       followFeedRef.current = true;
       if (!initial) {
-        cancelActiveTurn();
+        if (activeTurnRef.current) {
+          interrupted = cancelActiveTurn() ? INTERRUPTED_BY_SWITCH : INTERRUPTED_BY_SWITCH_KEPT_NEXT;
+        }
         parkFailedTurn();
         saveDraft();
       }
@@ -552,7 +564,7 @@ const ChatWindowApp: React.FC<{
         setTurnError(null);
         setStoppedTurn(null);
         setRemembered([]);
-        say(interrupted ? INTERRUPTED_BY_SWITCH : '');
+        say(interrupted);
       } catch (err) {
         if (rev === historyVersionRef.current) say(err);
       } finally {
@@ -566,9 +578,11 @@ const ChatWindowApp: React.FC<{
   );
 
   const handleNewConversation = useCallback(() => {
-    const interrupted = Boolean(activeTurnRef.current);
+    let interrupted = '';
+    if (activeTurnRef.current) {
+      interrupted = cancelActiveTurn() ? INTERRUPTED_BY_SWITCH : INTERRUPTED_BY_SWITCH_KEPT_NEXT;
+    }
     followFeedRef.current = true;
-    cancelActiveTurn();
     parkFailedTurn();
     saveDraft();
     historyVersionRef.current += 1;
@@ -581,7 +595,7 @@ const ChatWindowApp: React.FC<{
     setTurnError(null);
     setStoppedTurn(null);
     setRemembered([]);
-    say(interrupted ? INTERRUPTED_BY_SWITCH : '');
+    say(interrupted);
     setOpenPanel(null);
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, [cancelActiveTurn, parkFailedTurn, restoreDraft, saveDraft, say]);
@@ -840,6 +854,12 @@ const ChatWindowApp: React.FC<{
       const latestReasoning = activeTurnRef.current?.reasoningText || undefined;
       conversationIdRef.current = reply.conversation_id;
       setConversationId(reply.conversation_id);
+      if (previousConvId !== reply.conversation_id) {
+        // 新对话第一条回来才有编号：回答中提前写的下一条（含快捷键放进来的剪贴板文字）
+        // 原来记在“新对话”名下，搬到这个对话里，不然下次点“新对话”还会冒出这段旧草稿
+        putDraft(previousConvId, '');
+        putDraft(reply.conversation_id, draftTextRef.current);
+      }
       setMessages((prev) => [
         ...prev,
         reply.user,
@@ -1754,23 +1774,17 @@ const ChatWindowApp: React.FC<{
                     data-ui="stop"
                     onClick={() => {
                       const stopped = activeTurnRef.current;
-                      // 回答中已经提前写了下一条时，原来那条不会放回输入栏；
+                      if (!stopped) return; // 回复刚好在这一刻回来了，没有可停的
+                      // 回答中已经提前写了下一条时，原来那条（连同它的截图）不会放回输入栏；
                       // 这时不能给“重试”，否则点了发出去的是后来写的那条
-                      const keptNextDraft = Boolean(draftTextRef.current.trim());
-                      cancelActiveTurn();
-                      if (stopped) {
-                        // 恢复本轮发送的截图（若用户已在流式期间换了新截图，则保留新的，不覆盖）
-                        if (stopped.attachment && !attachmentRef.current) {
-                          setImage(stopped.attachment, stopped.attachedAt);
-                        }
-                        // 保留已流出的半截回复，供用户参考；不会写入历史
-                        if (stopped.speechText || stopped.reasoningText) {
-                          setStoppedTurn({
-                            userText: stopped.userText,
-                            speechText: stopped.speechText,
-                            reasoningText: stopped.reasoningText,
-                          });
-                        }
+                      const keptNextDraft = !cancelActiveTurn();
+                      // 保留已流出的半截回复，供用户参考；不会写入历史
+                      if (stopped.speechText || stopped.reasoningText) {
+                        setStoppedTurn({
+                          userText: stopped.userText,
+                          speechText: stopped.speechText,
+                          reasoningText: stopped.reasoningText,
+                        });
                       }
                       if (keptNextDraft) {
                         say('已停止。输入栏里是你后来写的那条，原来那条没有放回去。');

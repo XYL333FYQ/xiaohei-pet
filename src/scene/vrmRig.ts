@@ -1207,7 +1207,12 @@ function createVrmRigAdapter(
       tPoseEligible[side] = false;
       tPoseForward[side] = 0;
       tPoseStraight[side] = 0;
-      if (skip[side]) tPosePrevElev[side] = NaN; // 重新开始算速度，别拿很久以前的仰角算
+      if (skip[side]) {
+        // 重新开始算速度：别拿很久以前的仰角算，也别留着跳过之前的速度
+        // （不然恢复后头几帧还按旧方向选抬 / 压、按“正在划过水平线”伸直手肘）
+        tPosePrevElev[side] = NaN;
+        tPoseElevVel[side] = 0;
+      }
       if (skip[side]) continue;
       const upper = side === 'left' ? bones.leftUpperArm : bones.rightUpperArm;
       const lower = side === 'left' ? bones.leftLowerArm : bones.rightLowerArm;
