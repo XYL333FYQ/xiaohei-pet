@@ -111,8 +111,21 @@ mod tests {
 
     #[test]
     fn keys_that_would_swallow_typing_or_cannot_be_read_are_refused() {
-        for bad in ["A", "Shift+A", "F5", "", "  ", "Ctrl+", "Ctrl++K", "Ctrl+Alt", "Ctrl+Alt+好", "Ctrl+K+Alt"] {
-            let err = parse(bad).err().unwrap_or_else(|| panic!("{bad:?} 不该通过"));
+        for bad in [
+            "A",
+            "Shift+A",
+            "F5",
+            "",
+            "  ",
+            "Ctrl+",
+            "Ctrl++K",
+            "Ctrl+Alt",
+            "Ctrl+Alt+好",
+            "Ctrl+K+Alt",
+        ] {
+            let err = parse(bad)
+                .err()
+                .unwrap_or_else(|| panic!("{bad:?} 不该通过"));
             assert!(!err.is_empty() && !err.is_ascii(), "{bad:?}: {err}");
         }
     }
