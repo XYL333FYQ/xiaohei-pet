@@ -89,8 +89,12 @@ describe('PetDirector adaptive clickable bubble', () => {
     });
     await director.start();
 
-    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement | null;
+    const bubble = root.querySelector('button[data-ui="pet-bubble"]') as HTMLButtonElement | null;
     expect(bubble).not.toBeNull();
+    // 第 2 轮：保持按钮身份，读屏念气泡里的话，而不是固定的一句说明
+    expect(bubble!.getAttribute('role')).toBeNull();
+    expect(bubble!.getAttribute('aria-label')).toBeNull();
+    expect(bubble!.getAttribute('aria-live')).toBe('polite');
     expect(bubble!.style.maxHeight).toBe('');
     expect(bubble!.style.display).toBe('none');
     expect(director.bubbleHitbox()).toBeNull();
@@ -161,7 +165,7 @@ describe('PetDirector adaptive clickable bubble', () => {
       root, pet, bones, model, heixiu, isAvailable: () => true, onOpenChat: vi.fn(), onHitboxChange: vi.fn(),
     });
     await director.start();
-    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
+    const bubble = root.querySelector('button[data-ui="pet-bubble"]') as HTMLButtonElement;
     const start = performance.now();
 
     director.speakLocalNotice('早上好，今天的天气很适合出门走走，记得带伞哦', 5.5, true);
@@ -214,7 +218,7 @@ describe('PetDirector adaptive clickable bubble', () => {
       root, pet, bones, model, heixiu, isAvailable: () => visible, onOpenChat: vi.fn(), onHitboxChange: vi.fn(),
     });
     await director.start();
-    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
+    const bubble = root.querySelector('button[data-ui="pet-bubble"]') as HTMLButtonElement;
 
     // 老板键隐藏期间番茄钟到点：普通关怀直接丢，番茄钟留着
     director.speakLocalNotice('已经连续对着屏幕很久啦', 5, false);
@@ -260,7 +264,7 @@ describe('PetDirector adaptive clickable bubble', () => {
       root, pet, bones, model, heixiu, isAvailable: () => visible, onOpenChat: vi.fn(), onHitboxChange: vi.fn(),
     });
     await director.start();
-    const bubble = root.querySelector('button[role="status"]') as HTMLButtonElement;
+    const bubble = root.querySelector('button[data-ui="pet-bubble"]') as HTMLButtonElement;
 
     const shown = vi.fn();
     const message = welcomeMessage({ chat: 'Ctrl+Alt+C' });
@@ -391,5 +395,46 @@ describe('watchErrorNotice', () => {
     expect(watchErrorNotice(new Error('401 API Key 无效'))).toBe('陪看没能连上云端模型：401 API Key 无效');
     expect(watchErrorNotice(undefined)).toContain('去设置里看看 API Key 和网络');
     expect(Array.from(watchErrorNotice('x'.repeat(500))).length).toBeLessThan(80);
+  });
+
+  it('“文件那边要你确认”这类提示，点气泡打开整理文件窗口；之后的普通回复点了还是开聊天', async () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const scene = new THREE.Scene();
+    const heixiu = new HeixiuEffect({ transitionDurationSec: 0 });
+    scene.add(heixiu.group);
+    const bones = new BoneController();
+    const model = new FormCoordinator({
+      scene,
+      heixiu,
+      fetchBuffer: async () => new ArrayBuffer(8),
+      loadAdapter: async () => ({
+        kind: 'humanoid', root: new THREE.Group(), update: vi.fn(), setBaseAnim: vi.fn(), applyPose: vi.fn(),
+        setGazeTarget: vi.fn(), setSpeechActive: vi.fn(), getWorldBounds: () => new THREE.Box3(), dispose: vi.fn(),
+      }),
+    });
+    const pet = new PetFSM({ formCoordinator: model, boneController: bones, heixiu });
+    const onOpenChat = vi.fn().mockResolvedValue(undefined);
+    const director = new PetDirector({
+      root, pet, bones, model, heixiu, isAvailable: () => true, onOpenChat, onHitboxChange: vi.fn(),
+    });
+    await director.start();
+    const bubble = root.querySelector('button[data-ui="pet-bubble"]') as HTMLButtonElement;
+
+    tauri.listeners.get('office-companion')!({ payload: { status: 'waiting' } });
+    expect(bubble.style.display).toBe('flex');
+    expect(bubble.textContent).toContain('文件那边有一步要你确认');
+    tauri.invoke.mockClear();
+    bubble.click();
+    expect(tauri.invoke).toHaveBeenCalledWith('office_open');
+    expect(onOpenChat).not.toHaveBeenCalled();
+
+    director.speakLocalNotice('今天也要记得喝水', 3, true);
+    bubble.click();
+    expect(onOpenChat).toHaveBeenCalledOnce();
+
+    director.dispose();
+    pet.dispose();
+    model.dispose();
+    heixiu.dispose();
   });
 });

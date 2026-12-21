@@ -36,7 +36,7 @@ describe('小毛病：视觉统一（体验找茬 小1–小3）', () => {
 
   it('字号没有半像素', () => {
     for (const { file, text } of SOURCES) {
-      const half = text.match(/text-\[\d+\.\d+px\]|font-size:\s*\d+\.\d+px/);
+      const half = text.match(/text-\[\d+\.\d+px\]|font-size:\s*\d+\.\d+px|font:\s*(?:\d{3}\s+)?\d+\.\d+px/);
       expect(`${file} ${half?.[0] ?? ''}`).toBe(`${file} `);
     }
   });

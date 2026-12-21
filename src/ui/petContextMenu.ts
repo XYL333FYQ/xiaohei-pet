@@ -158,11 +158,12 @@ function ensureMenuStyles(): void {
       flex-shrink: 0;
     }
     .xh-apple-menu-label {
+      /* 长名字（如“停止番茄钟（专注还剩 25 分钟）”）折成两行，不把剩余分钟数切掉 */
       flex: 1;
       min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      padding: 2px 0;
     }
     .xh-apple-menu-kbd {
       font-size: 12px;
@@ -349,6 +350,11 @@ export class PetContextMenu {
         if (!this.visible) return;
         if (evt.key === 'Escape') {
           evt.preventDefault();
+          this.close();
+          return;
+        }
+        // 菜单的约定：Tab 不在菜单项之间跳，而是收起菜单（否则焦点跑到菜单外，菜单还挂着）
+        if (evt.key === 'Tab') {
           this.close();
           return;
         }

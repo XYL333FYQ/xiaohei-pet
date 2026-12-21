@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ChevronDown,
@@ -71,6 +71,12 @@ export const QuickToolsPanel: React.FC<{
   const [tab, setTab] = useState<'overview' | 'search' | 'organize'>('overview');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  /** 出错时用红字，和“没找到”“已归类”这类普通说明区分开 */
+  const [msgIsError, setMsgIsError] = useState(false);
+  const showError = (err: unknown) => {
+    setMsgIsError(true);
+    setMsg(err instanceof Error ? err.message : String(err));
+  };
 
   const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -78,13 +84,27 @@ export const QuickToolsPanel: React.FC<{
   const [matches, setMatches] = useState<SearchMatch[]>([]);
   const [organizePlan, setOrganizePlan] = useState<OrganizeMove[] | null>(null);
 
-  const runLocal = async (fn: () => Promise<void>) => {
+  // 换了文件夹：上一个文件夹的结果（尤其是归类方案）全部作废，免得把 A 文件夹的方案用到 B 文件夹上
+  const pathRef = useRef(workspacePath);
+  pathRef.current = workspacePath;
+  useEffect(() => {
+    setOverview(null);
+    setMatches([]);
+    setOrganizePlan(null);
+    setMsg('');
+  }, [workspacePath]);
+
+  /** fn 收到 isCurrent：请求回来时文件夹已经换了，就丢掉结果 */
+  const runLocal = async (fn: (isCurrent: () => boolean) => Promise<void>) => {
+    const requestPath = workspacePath;
+    const isCurrent = () => pathRef.current === requestPath;
     setBusy(true);
     setMsg('');
+    setMsgIsError(false);
     try {
-      await fn();
+      await fn(isCurrent);
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : String(err));
+      if (isCurrent()) showError(err);
     } finally {
       setBusy(false);
     }
@@ -94,7 +114,7 @@ export const QuickToolsPanel: React.FC<{
     void invoke('office_open_workspace_item', {
       workspacePath,
       relPath,
-    }).catch((err) => setMsg(err instanceof Error ? err.message : String(err)));
+    }).catch(showError);
   };
 
   return (
@@ -106,6 +126,7 @@ export const QuickToolsPanel: React.FC<{
       <button
         type="button"
         data-action="toggle-quick-tools"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center justify-between px-3 py-2.5 text-[13px] font-semibold"
       >
@@ -151,6 +172,7 @@ export const QuickToolsPanel: React.FC<{
                 key={key}
                 type="button"
                 data-tool-tab={key}
+                aria-pressed={tab === key}
                 onClick={() => setTab(key)}
                 className="flex-1 rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors"
                 style={{
@@ -176,10 +198,11 @@ export const QuickToolsPanel: React.FC<{
                 data-action="local-overview"
                 disabled={busy || !workspacePath}
                 onClick={() =>
-                  void runLocal(async () => {
+                  void runLocal(async (isCurrent) => {
                     const data = await invoke<WorkspaceOverview>('office_local_overview', {
                       workspacePath,
                     });
+                    if (!isCurrent()) return;
                     setOverview(data);
                   })
                 }
@@ -233,12 +256,13 @@ export const QuickToolsPanel: React.FC<{
               className="flex flex-col gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                void runLocal(async () => {
+                void runLocal(async (isCurrent) => {
                   const res = await invoke<SearchMatch[]>('office_local_search', {
                     workspacePath,
                     query: searchQuery,
                     extFilter: extFilter.trim() || null,
                   });
+                  if (!isCurrent()) return;
                   setMatches(res);
                   if (!res.length) setMsg('没找到包含这段文字的文件。');
                 });
@@ -247,6 +271,7 @@ export const QuickToolsPanel: React.FC<{
               <input
                 type="text"
                 data-field="local-search-query"
+                aria-label="要找的文字"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="输入关键词…"
@@ -255,6 +280,8 @@ export const QuickToolsPanel: React.FC<{
               <div className="flex gap-1.5">
                 <input
                   type="text"
+                  data-field="local-search-ext"
+                  aria-label="只找这种扩展名的文件（可不填）"
                   value={extFilter}
                   onChange={(e) => setExtFilter(e.target.value)}
                   placeholder="扩展名（如 md）"
@@ -299,10 +326,11 @@ export const QuickToolsPanel: React.FC<{
                 data-action="local-organize-preview"
                 disabled={busy || !workspacePath}
                 onClick={() =>
-                  void runLocal(async () => {
+                  void runLocal(async (isCurrent) => {
                     const plan = await invoke<OrganizeMove[]>('office_local_organize_preview', {
                       workspacePath,
                     });
+                    if (!isCurrent()) return;
                     setOrganizePlan(plan);
                     if (!plan.length) {
                       setMsg('文件夹第一层已经很整齐，没有需要归类的文件。');
@@ -330,11 +358,12 @@ export const QuickToolsPanel: React.FC<{
                       data-action="local-organize-apply"
                       disabled={busy}
                       onClick={() =>
-                        void runLocal(async () => {
+                        void runLocal(async (isCurrent) => {
                           const res = await invoke<OrganizeApplyResult>('office_local_organize_apply', {
                             workspacePath,
                             moves: organizePlan,
                           });
+                          if (!isCurrent()) return;
                           setOrganizePlan(null);
                           setMsg(
                             `已归类 ${res.moved} 个文件${res.skipped.length ? `，有 ${res.skipped.length} 个没动` : ''}。`
@@ -371,7 +400,12 @@ export const QuickToolsPanel: React.FC<{
           )}
 
           {msg && (
-            <p role="status" className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+            <p
+              role={msgIsError ? 'alert' : 'status'}
+              data-field="quick-tools-msg"
+              className="break-words text-[12px] [overflow-wrap:anywhere]"
+              style={{ color: msgIsError ? 'var(--danger)' : 'var(--text-secondary)' }}
+            >
               {msg}
             </p>
           )}

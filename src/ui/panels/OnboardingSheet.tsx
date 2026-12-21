@@ -48,7 +48,7 @@ export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
             <StepIcon className="h-3 w-3" aria-hidden="true" />
             <span>{`${step + 1} / ${GUIDE_STEPS.length}`}</span>
           </span>
-          <div className="flex gap-1.5">
+          <div className="flex gap-1.5" aria-hidden="true">
             {GUIDE_STEPS.map((_, idx) => (
               <span
                 key={idx}
@@ -62,12 +62,15 @@ export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
           </div>
         </div>
 
-        <h3 data-field="guide-title" className="text-[16px] font-semibold tracking-[-0.01em]">
-          {current.title}
-        </h3>
-        <p data-field="guide-text" className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-          {current.text}
-        </p>
+        {/* 点“下一步”时焦点留在按钮上，换页内容要主动念给读屏听 */}
+        <div data-field="guide-body" aria-live="polite" className="flex flex-col gap-3.5">
+          <h3 data-field="guide-title" className="text-[16px] font-semibold tracking-[-0.01em]">
+            {current.title}
+          </h3>
+          <p data-field="guide-text" className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            {current.text}
+          </p>
+        </div>
 
         <div className="flex items-center justify-end gap-2 pt-2">
           {isLast ? (

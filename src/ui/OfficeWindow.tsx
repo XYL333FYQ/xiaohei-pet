@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Square,
   Terminal,
+  X,
 } from 'lucide-react';
 import { AppleSwitch, SegmentedControl, StatusDot } from './components/ApplePrimitives';
 import { MarkdownView } from './components/MarkdownView';
@@ -182,8 +183,8 @@ const CollapsibleToolOutput: React.FC<{ msg: OfficeMessage }> = ({ msg }) => {
     (msg.tools.length ? msg.tools.join(' · ') : '处理过程');
   const titleLabel =
     msg.role === 'tool'
-      ? `工具输出${msg.tools.length ? ` · ${msg.tools.join(', ')}` : ''}`
-      : '过程参考与文件读取内容';
+      ? `运行结果${msg.tools.length ? ` · ${msg.tools.join(' · ')}` : ''}`
+      : '小黑读到的文件内容';
 
   return (
     <div
@@ -298,8 +299,8 @@ const ApprovalCard: React.FC<{
           <ShieldAlert className="h-4 w-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: hasDanger ? 'var(--danger)' : 'var(--warning)' }}>
-            需要工具权限确认
+          <div className="text-[12px] font-semibold" style={{ color: hasDanger ? 'var(--danger)' : 'var(--warning)' }}>
+            小黑想做这一步，要你点头
           </div>
           <strong className="mt-0.5 block break-words [overflow-wrap:anywhere] text-[13px] font-semibold leading-snug">
             {request.description || request.tool_name || '工具请求'}
@@ -325,6 +326,7 @@ const ApprovalCard: React.FC<{
         <div className="min-w-0 max-w-full overflow-hidden rounded-[12px] border" style={{ borderColor: 'var(--border-subtle)' }}>
           <button
             type="button"
+            aria-expanded={showParams}
             onClick={() => setShowParams((v) => !v)}
             className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium"
             style={{ color: 'var(--text-secondary)' }}
@@ -378,7 +380,7 @@ const ApprovalCard: React.FC<{
       </div>
       {isDangerous && (
         <p className="text-[11px]" style={{ color: 'var(--danger)' }}>
-          涉及文件修改、删除或命令行执行的操作已锁定为仅允许单次审批。
+          删除文件或运行命令这类操作，每次都要你单独点“允许”。
         </p>
       )}
     </article>
@@ -526,7 +528,7 @@ const QuestionCard: React.FC<{
           onClick={() => onSubmit(question.id, null)}
           className="apple-btn-secondary rounded-[12px] px-3 py-1.5 text-[13px] font-medium"
         >
-          取消问题
+          先不回答
         </button>
         <button
           type="submit"
@@ -548,6 +550,8 @@ const OfficeWindowApp: React.FC<{
   const [view, setView] = useState<OfficeView>(INITIAL_VIEW);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  /** 用户点了“关掉”的那条后台问题；后台换了一条新问题会重新显示 */
+  const [dismissedViewProblem, setDismissedViewProblem] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
 
   // 模型配置面板状态
@@ -766,10 +770,17 @@ const OfficeWindowApp: React.FC<{
         : view.connected
           ? 'success'
           : 'neutral';
-  const displayedProblem = problem ?? view.problem;
+  const displayedProblem =
+    problem ?? (view.problem && view.problem !== dismissedViewProblem ? view.problem : null);
+  // 后台问题消失过一次，下次同样的问题再出现时要重新提示
+  useEffect(() => {
+    if (!view.problem) setDismissedViewProblem(null);
+  }, [view.problem]);
 
   const handleSaveProvider = (e: React.FormEvent) => {
     e.preventDefault();
+    // 上一次“测试连接”的结果说的是旧设置，保存时先清掉
+    setProviderNotice('');
     void runOperation(async () => {
       const nextProfile = await invoke<ProviderView>('office_save_provider', {
         shared: sourceShared,
@@ -998,7 +1009,7 @@ const OfficeWindowApp: React.FC<{
             <nav aria-label="整理文件的对话" className="flex max-h-40 flex-col gap-1 overflow-y-auto apple-scroll">
               {view.sessions.length === 0 ? (
                 <p className="py-2 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                  暂无会话
+                  还没有对话
                 </p>
               ) : (
                 view.sessions.map((s) => {
@@ -1009,6 +1020,7 @@ const OfficeWindowApp: React.FC<{
                       type="button"
                       disabled={blocked}
                       aria-current={active ? 'true' : undefined}
+                      title={s.title || '未命名对话'}
                       onClick={() => {
                         void runOperation(async () => {
                           applyView(await invoke<OfficeView>('office_view_session', { id: s.id }));
@@ -1036,6 +1048,8 @@ const OfficeWindowApp: React.FC<{
           >
             <button
               type="button"
+              data-action="toggle-office-model"
+              aria-expanded={modelOpen}
               onClick={() => setModelOpen((v) => !v)}
               className="flex w-full items-center justify-between px-3 py-2.5 text-[13px] font-semibold"
             >
@@ -1059,7 +1073,10 @@ const OfficeWindowApp: React.FC<{
                 <SegmentedControl
                   ariaLabel="用哪套模型设置"
                   value={sourceShared ? 'shared' : 'separate'}
-                  onChange={(v) => setSourceShared(v === 'shared')}
+                  onChange={(v) => {
+                    setSourceShared(v === 'shared');
+                    setProviderNotice('');
+                  }}
                   options={[
                     { value: 'shared', label: '沿用聊天' },
                     { value: 'separate', label: '单独设置' },
@@ -1073,7 +1090,10 @@ const OfficeWindowApp: React.FC<{
                       <input
                         type="url"
                         value={endpointInput}
-                        onChange={(e) => setEndpointInput(e.target.value)}
+                        onChange={(e) => {
+                          setEndpointInput(e.target.value);
+                          setProviderNotice('');
+                        }}
                         placeholder="https://api.deepseek.com/v1"
                         className="apple-input px-2.5 py-1.5 text-[12px] font-mono"
                       />
@@ -1083,7 +1103,10 @@ const OfficeWindowApp: React.FC<{
                       <input
                         type="text"
                         value={modelInput}
-                        onChange={(e) => setModelInput(e.target.value)}
+                        onChange={(e) => {
+                          setModelInput(e.target.value);
+                          setProviderNotice('');
+                        }}
                         placeholder="deepseek-flash"
                         className="apple-input px-2.5 py-1.5 text-[12px] font-mono"
                       />
@@ -1094,7 +1117,10 @@ const OfficeWindowApp: React.FC<{
                         type="password"
                         autoComplete="off"
                         value={keyInput}
-                        onChange={(e) => setKeyInput(e.target.value)}
+                        onChange={(e) => {
+                          setKeyInput(e.target.value);
+                          setProviderNotice('');
+                        }}
                         placeholder="留空沿用已保存密钥"
                         className="apple-input px-2.5 py-1.5 text-[12px]"
                       />
@@ -1185,7 +1211,7 @@ const OfficeWindowApp: React.FC<{
         <main className="xoffice-main flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div
             ref={historyRef}
-            aria-label="消息和工具输出"
+            aria-label="对话记录"
             className="apple-scroll xoffice-history flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4"
           >
             {view.messages.length === 0 ? (
@@ -1205,9 +1231,11 @@ const OfficeWindowApp: React.FC<{
                         disabled={blocked}
                         data-office-template={tpl.label}
                         onClick={() => {
-                          promptRef.current = tpl.prompt;
-                          setPrompt(tpl.prompt);
-                          storeDraftFor(viewRef.current.path, viewRef.current.session, tpl.prompt);
+                          // 已经写了字就把模板接在后面，不冲掉用户自己写的内容
+                          const text = mergeOfficePrompt(promptRef.current, tpl.prompt);
+                          promptRef.current = text;
+                          setPrompt(text);
+                          storeDraftFor(viewRef.current.path, viewRef.current.session, text);
                           promptInputRef.current?.focus();
                         }}
                         className="rounded-full border px-3 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors disabled:opacity-50"
@@ -1355,7 +1383,21 @@ const OfficeWindowApp: React.FC<{
               }}
             >
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="min-w-0 flex-1">{displayedProblem}</span>
+              <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{displayedProblem}</span>
+              <button
+                type="button"
+                data-action="dismiss-problem"
+                aria-label="关掉这条提示"
+                title="关掉这条提示"
+                onClick={() => {
+                  if (problem) setProblem(null);
+                  else setDismissedViewProblem(view.problem);
+                }}
+                className="shrink-0 rounded-full p-0.5 transition-opacity hover:opacity-70"
+                style={{ color: 'var(--danger)' }}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
 

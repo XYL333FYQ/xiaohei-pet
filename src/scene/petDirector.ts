@@ -114,6 +114,8 @@ export class PetDirector {
   private readonly officeText = document.createElement('span');
   private readonly officePointer = document.createElement('span');
   private officeStatus = '';
+  /** 点头顶气泡打开哪个窗口：平时是聊天；“文件那边要你确认/弄好了”这类提示点了应去整理文件窗口 */
+  private bubbleTarget: 'chat' | 'office' = 'chat';
   private quiet = false;
   private resting = false;
   private corner = false;
@@ -154,8 +156,9 @@ export class PetDirector {
     const { root, pet, bones, heixiu } = options;
     ensureBubbleTheme();
     this.bubble.type = 'button';
-    this.bubble.setAttribute('role', 'status');
-    this.bubble.setAttribute('aria-label', '点击打开聊天窗口查看完整回复');
+    // 保持按钮身份（能点开聊天），读屏念的是气泡里的话本身；新话出来时礼貌地播报
+    this.bubble.dataset.ui = 'pet-bubble';
+    this.bubble.setAttribute('aria-live', 'polite');
     this.bubble.title = '点击打开聊天窗口查看完整回复';
     this.bubble.style.cssText = [
       'position:fixed',
@@ -181,7 +184,7 @@ export class PetDirector {
       'backdrop-filter:blur(12px)',
       'border:1px solid var(--xh-bubble-border)',
       'box-shadow:var(--xh-bubble-shadow)',
-      'font:13.5px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif',
+      'font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif',
       'overflow-wrap:anywhere',
       'z-index:24',
     ].join(';');
@@ -196,6 +199,10 @@ export class PetDirector {
     });
     this.bubble.onclick = (evt) => {
       evt.stopPropagation();
+      if (this.bubbleTarget === 'office') {
+        void invoke('office_open').catch(console.error);
+        return;
+      }
       const openChat = this.options.onOpenChat ?? (() => invoke('cmd_open_chat'));
       void Promise.resolve(openChat()).catch(console.error);
     };
@@ -450,11 +457,11 @@ export class PetDirector {
         this.officeStatus = nextStatus;
         this.updateOfficeBadge();
         if (nextStatus === 'waiting') {
-          this.speakLocalNotice('文件那边有一步要你确认，点我头上的小牌子。', 5.0, true);
+          this.speakOfficeNotice('文件那边有一步要你确认，点我头上的小牌子。', true);
         } else if (nextStatus === 'completed') {
-          this.speakLocalNotice('文件弄好了，点我头上的小牌子看看。', 5.0, false);
+          this.speakOfficeNotice('文件弄好了，点我头上的小牌子看看。', false);
         } else if (nextStatus === 'failed') {
-          this.speakLocalNotice('文件那边出了点问题，点我头上的小牌子看看。', 5.0, true);
+          this.speakOfficeNotice('文件那边出了点问题，点我头上的小牌子看看。', true);
         }
       }).then(attach),
     ]);
@@ -651,6 +658,15 @@ export class PetDirector {
     onShown?.();
   }
 
+  /** 整理文件的提示：说出来以后，点气泡也打开整理文件窗口（而不是聊天） */
+  private speakOfficeNotice(message: string, bypassQuiet: boolean): void {
+    this.speakLocalNotice(message, 5.0, bypassQuiet);
+    if (this.bubble.style.display !== 'none' && this.bubbleText.textContent === plainBubbleText(message)) {
+      this.bubbleTarget = 'office';
+      this.bubble.title = '点击打开整理文件窗口';
+    }
+  }
+
   private canSpeakNow(): boolean {
     return this.options.isAvailable() && !this.thinkingActive && this.source !== 'direct';
   }
@@ -669,6 +685,8 @@ export class PetDirector {
       return;
     }
     this.stopSpeech();
+    this.bubbleTarget = 'chat';
+    this.bubble.title = '点击打开聊天窗口查看完整回复';
     const chars = Array.from(normalized);
     const truncated = chars.length > MAX_BUBBLE_CHARS;
     this.bubbleText.textContent = truncated
