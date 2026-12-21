@@ -120,6 +120,57 @@ fn find_top_level_speech_start(raw: &str) -> Option<usize> {
     None
 }
 
+fn hex4(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() != 4 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u16::from_str_radix(std::str::from_utf8(bytes).ok()?, 16).ok()
+}
+
+/// 解出 `escape` 开头的一个 JSON 转义，返回字符和占用的字节数；还没收全时返回 None。
+/// 落单的 UTF-16 代理（模型偶尔会把 emoji 切坏）按 U+FFFD 显示，不能卡住后面整段话的实时显示。
+fn decode_escape(escape: &str) -> Option<(char, usize)> {
+    let bytes = escape.as_bytes();
+    match bytes.get(1)? {
+        b'u' => {
+            let code = hex4(bytes.get(2..6)?)?;
+            if (0xdc00..=0xdfff).contains(&code) {
+                return Some((char::REPLACEMENT_CHARACTER, 6));
+            }
+            if !(0xd800..=0xdbff).contains(&code) {
+                return Some((char::from_u32(u32::from(code))?, 6));
+            }
+            let rest = &bytes[6..];
+            if rest.len() < 6 {
+                // 后半个代理可能还在路上：只要目前收到的部分还像 `\uDCxx` 就等等。
+                let may_follow = rest.iter().enumerate().all(|(i, b)| match i {
+                    0 => *b == b'\\',
+                    1 => *b == b'u',
+                    _ => b.is_ascii_hexdigit(),
+                });
+                return if may_follow {
+                    None
+                } else {
+                    Some((char::REPLACEMENT_CHARACTER, 6))
+                };
+            }
+            match (rest[0], rest[1], hex4(&rest[2..6])) {
+                (b'\\', b'u', Some(low)) if (0xdc00..=0xdfff).contains(&low) => {
+                    let pair =
+                        0x10000 + ((u32::from(code) - 0xd800) << 10) + (u32::from(low) - 0xdc00);
+                    Some((char::from_u32(pair)?, 12))
+                }
+                _ => Some((char::REPLACEMENT_CHARACTER, 6)),
+            }
+        }
+        _ => {
+            let span = escape.get(..2)?;
+            let decoded = serde_json::from_str::<String>(&format!("\"{span}\"")).ok()?;
+            Some((decoded.chars().next()?, 2))
+        }
+    }
+}
+
 // 仅实时提取最外层 "speech" 字段的流式文本，嵌套在 action 内部或其它字段的内容须等待完整 JSON 校验后才生效。
 #[derive(Default)]
 struct SpeechReader {
@@ -147,35 +198,11 @@ impl SpeechReader {
                 break;
             }
             let (ch, size) = if c == '\\' {
-                let escape = &raw[pos..];
-                let count = match escape.as_bytes().get(1) {
-                    Some(b'u') if escape.len() >= 6 => {
-                        let bytes = &escape.as_bytes()[2..6];
-                        let Some(code) = std::str::from_utf8(bytes)
-                            .ok()
-                            .and_then(|s| u16::from_str_radix(s, 16).ok())
-                        else {
-                            break;
-                        };
-                        if (0xd800..=0xdbff).contains(&code) {
-                            12
-                        } else {
-                            6
-                        }
-                    }
-                    Some(b'u') | None => break,
-                    _ => 2,
-                };
-                let Some(span) = escape.get(..count) else {
-                    break;
-                };
-                let Ok(decoded) = serde_json::from_str::<String>(&format!("\"{span}\"")) else {
-                    break;
-                };
-                let Some(ch) = decoded.chars().next() else {
-                    break;
-                };
-                (ch, count)
+                match decode_escape(&raw[pos..]) {
+                    Some(decoded) => decoded,
+                    // 转义还没收全（或格式不对），等后面的数据。
+                    None => break,
+                }
             } else {
                 (c, c.len_utf8())
             };
@@ -433,6 +460,29 @@ mod tests {
     }
 
     #[test]
+    fn lone_surrogate_escapes_do_not_freeze_live_speech() {
+        let full = r#"{"speech":"坏\uD83D后面\uDE00还在\uD83D\uDE00!\uD83D"}"#;
+        let expected = "坏\u{FFFD}后面\u{FFFD}还在😀!\u{FFFD}";
+        // 不管数据在哪个字节断开，实时显示都要一路走到底。
+        for split in (0..=full.len()).filter(|i| full.is_char_boundary(*i)) {
+            let mut reader = SpeechReader::default();
+            let mut spoken = reader.update(&full[..split]);
+            spoken.push_str(&reader.update(full));
+            assert_eq!(spoken, expected, "split at {split}");
+            assert!(reader.finished);
+        }
+        let mut reader = SpeechReader::default();
+        let mut spoken = String::new();
+        for end in (0..=full.len()).filter(|i| full.is_char_boundary(*i)) {
+            spoken.push_str(&reader.update(&full[..end]));
+        }
+        assert_eq!(spoken, expected);
+        assert_eq!(decode_escape(r"\u00e9x"), Some(('é', 6)));
+        assert_eq!(decode_escape(r"\uD83D\uDE"), None);
+        assert_eq!(decode_escape(r"\u+123"), None);
+    }
+
+    #[test]
     fn streams_non_first_top_level_speech_and_salvages_completed_speech_on_length() {
         tauri::async_runtime::block_on(async {
             let c1 = json!({"choices":[{"delta":{"content":"```json\n{\"memories\":[],\"speech\":\"你好呀，" }}]});
@@ -475,7 +525,13 @@ mod tests {
     #[test]
     fn null_error_field_is_ignored_and_real_stream_errors_keep_the_reason() {
         let c1 = json!({"error":null,"choices":[{"delta":{"content":"{\"speech\":\"嗨\"}"},"finish_reason":"stop"}]});
-        assert_eq!(run(&format!("data: {c1}\n\ndata: [DONE]\n\n")).unwrap().speech.as_deref(), Some("嗨"));
+        assert_eq!(
+            run(&format!("data: {c1}\n\ndata: [DONE]\n\n"))
+                .unwrap()
+                .speech
+                .as_deref(),
+            Some("嗨")
+        );
         let bad = json!({"error":{"message":"Rate limit reached for model"}});
         let err = run(&format!("data: {bad}\n\n")).err().unwrap();
         assert!(err.contains("Rate limit reached"), "{err}");
@@ -485,7 +541,10 @@ mod tests {
     fn provider_that_ignores_stream_flag_still_gets_answered() {
         // 服务端不支持流式、直接回一整段 JSON（或 200 状态码里装着错误）时不要只报“中断”
         let whole = json!({"choices":[{"message":{"content":"{\"speech\":\"整段回复\"}"},"finish_reason":"stop"}]});
-        assert_eq!(run(&whole.to_string()).unwrap().speech.as_deref(), Some("整段回复"));
+        assert_eq!(
+            run(&whole.to_string()).unwrap().speech.as_deref(),
+            Some("整段回复")
+        );
         let pretty = serde_json::to_string_pretty(&whole).unwrap();
         assert_eq!(run(&pretty).unwrap().speech.as_deref(), Some("整段回复"));
         let error = json!({"error":{"message":"model not found: deepseek-chatt"}});

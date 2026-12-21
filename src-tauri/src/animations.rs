@@ -45,6 +45,7 @@ const README_CONTENT: &str = "\
 
 2. 动作 ID 命名规范
    - 仅允许小写字母 (a-z)、数字 (0-9)、下划线 (_) 与短横线 (-)，首字符须为小写字母或数字，长度 1~64。
+   - 纯中文文件名（如「跳舞.vrma」）也能用：小黑会自动给它编一个 ID，展示名就是文件名。
    - 不得与内置 12 个动作 ID 冲突：
      idle, walk, greet, thinking, relax, sleepy, look_around,
      dance_step, dance_groove, dance_cheer, clap, happy_jump
@@ -167,6 +168,20 @@ fn derive_id_from_stem(stem: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// 文件名里一个英文字母或数字都没有（比如「跳舞.vrma」）时，按文件名算一个稳定的 ID，
+/// 不然中文文件名的动作会被悄悄跳过。名字里有英文的照旧按严格规则走。
+fn fallback_id_from_stem(stem: &str) -> Option<String> {
+    let stem = stem.trim();
+    if stem.is_empty() || stem.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    // FNV-1a：不依赖 Rust 版本，重启、升级后同一个文件还是同一个 ID。
+    let hash = stem.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    Some(format!("clip-{hash:08x}"))
 }
 
 fn is_plain_vrma_filename(name: &str) -> bool {
@@ -370,9 +385,13 @@ impl AnimationLibrary {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("");
+            let fallback = fallback_id_from_stem(stem);
+            // 带中文的文件名本身就是最好的展示名（ID 只能是英文）
+            let named_by_file = !stem.is_ascii();
             let Some(id) = manifest
                 .and_then(|m| m.explicit_id.clone())
                 .or_else(|| derive_id_from_stem(stem))
+                .or(fallback)
             else {
                 continue;
             };
@@ -382,6 +401,11 @@ impl AnimationLibrary {
 
             let label = manifest
                 .and_then(|m| m.label.clone())
+                .or_else(|| {
+                    named_by_file
+                        .then(|| sanitize_text(stem, 48))
+                        .filter(|s| !s.is_empty())
+                })
                 .unwrap_or_else(|| id.clone());
             let description = manifest
                 .and_then(|m| m.description.clone())
@@ -471,7 +495,11 @@ impl AnimationLibrary {
         let canonical_dir = fs::canonicalize(&self.dir)
             .map_err(|_| "动作目录不可访问".to_string())?;
         let (canonical_file, _) = validate_vrma_file(&path, &canonical_dir)?;
-        let bytes = fs::read(&canonical_file).map_err(|_| "无法读取动作文件".to_string())?;
+        // 校验和读取之间文件可能被换成大文件：最多只读上限多一个字节。
+        let mut bytes = Vec::new();
+        File::open(&canonical_file)
+            .and_then(|file| file.take(MAX_VRMA_FILE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|_| "无法读取动作文件".to_string())?;
         if bytes.len() as u64 > MAX_VRMA_FILE_BYTES {
             return Err("动作文件超出 10 MB 上限".into());
         }
@@ -684,6 +712,31 @@ mod tests {
         let (items_again, changed_again) = lib.scan_and_refresh().unwrap();
         assert_eq!(items_again, items);
         assert!(!changed_again);
+    }
+
+    #[test]
+    fn chinese_file_names_get_a_stable_id_and_keep_their_name_as_label() {
+        let tmp = TempDir::new("chinese");
+        let anim_dir = tmp.path.join("animations");
+        fs::create_dir_all(&anim_dir).unwrap();
+        fs::write(anim_dir.join("跳舞.vrma"), make_valid_glb(b"{}")).unwrap();
+        fs::write(anim_dir.join("挥手.vrma"), make_valid_glb(b"{}")).unwrap();
+        let lib = AnimationLibrary::new(anim_dir.clone());
+        let (items, _) = lib.scan_and_refresh().unwrap();
+        assert_eq!(items.len(), 2);
+        let dance = items.iter().find(|c| c.file_name == "跳舞.vrma").unwrap();
+        assert_eq!(dance.label, "跳舞");
+        assert!(is_valid_custom_id(&dance.id));
+        assert_eq!(Some(dance.id.clone()), fallback_id_from_stem("跳舞"));
+        assert_ne!(fallback_id_from_stem("跳舞"), fallback_id_from_stem("挥手"));
+        assert!(lib.read_bytes(&dance.id).is_ok());
+        // 有英文的名字仍按原规则（内置名照样拒绝），不走兜底
+        assert_eq!(fallback_id_from_stem("idle"), None);
+        assert_eq!(fallback_id_from_stem("跳舞2"), None);
+        fs::write(anim_dir.join("跳舞2.vrma"), make_valid_glb(b"{}")).unwrap();
+        let (items, _) = lib.scan_and_refresh().unwrap();
+        let second = items.iter().find(|c| c.file_name == "跳舞2.vrma").unwrap();
+        assert_eq!((second.id.as_str(), second.label.as_str()), ("2", "跳舞2"));
     }
 
     #[test]

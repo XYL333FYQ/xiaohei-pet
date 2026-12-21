@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
@@ -38,6 +38,14 @@ use uuid::Uuid;
 const CRUSH_VERSION: &str = "0.102.0";
 const OFFICE_CREDENTIAL: &str = "office-provider";
 const HISTORY_LIMIT: usize = 240;
+const MESSAGE_THROTTLE: Duration = Duration::from_millis(60);
+
+/// 办公窗口靠 revision 丢掉过期的推送。换一个办公助手进程后 revision 也必须接着涨，
+/// 不然重连同一个目录时，新进程从 0 数起的推送会全被当成旧的丢掉，界面卡在断开前的样子。
+fn next_revision() -> u64 {
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    REVISION.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 pub struct OfficeState {
     dir: PathBuf,
@@ -69,6 +77,7 @@ impl OfficeState {
         self.current().map_or_else(
             |_| OfficeView {
                 path: lock(&self.last_workspace).clone(),
+                revision: next_revision(),
                 ..Default::default()
             },
             |runtime| lock(&runtime.view).clone(),
@@ -133,6 +142,18 @@ impl Default for ProviderProfile {
             shared: true,
             base_url: "https://api.deepseek.com/v1".into(),
             model: "deepseek-flash".into(),
+        }
+    }
+}
+
+impl ProviderProfile {
+    /// 用户从网页复制的地址、模型 ID 常带首尾空格：Url::parse 会默默忽略，校验能过，
+    /// 但原样写进办公助手配置后它连不上。存之前先修整。
+    fn cleaned(shared: bool, base_url: &str, model: &str) -> Self {
+        Self {
+            shared,
+            base_url: base_url.trim().trim_end_matches('/').to_owned(),
+            model: model.trim().to_owned(),
         }
     }
 }
@@ -311,6 +332,10 @@ struct OfficeRuntime {
     run: Mutex<Option<String>>,
     view: Mutex<OfficeView>,
     last_message_broadcast: Mutex<Option<Instant>>,
+    /// 有一条消息更新因为节流还没推给办公窗口。
+    message_pending: AtomicBool,
+    /// 这次启动的日志，办公助手中途崩了要把最后几行带给用户。
+    log_path: PathBuf,
 }
 
 impl OfficeRuntime {
@@ -365,7 +390,7 @@ impl OfficeRuntime {
             .json(Method::GET, &self.route("/sessions"), None)
             .await?;
         let mut sessions = serde_json::from_value::<Option<Vec<OfficeSession>>>(result)
-            .map_err(|e| e.to_string())?
+            .map_err(|_| "办公助手的对话列表读不出来".to_string())?
             .unwrap_or_default();
         sessions.retain(|session| session.parent_session_id.is_empty());
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
@@ -509,9 +534,10 @@ fn refresh_tray(app: &AppHandle) {
 }
 
 fn broadcast(app: &AppHandle, runtime: &OfficeRuntime) {
+    runtime.message_pending.store(false, Ordering::Release);
     let snapshot = {
         let mut view = lock(&runtime.view);
-        view.revision = view.revision.wrapping_add(1);
+        view.revision = next_revision();
         view.clone()
     };
     let _ = app.emit_to("office", "office-update", snapshot);
@@ -663,9 +689,12 @@ async fn connect_workspace(
             path: Some(path.clone()),
             ambient_allowed,
             workspace_config_warning: config_warning,
+            revision: next_revision(),
             ..Default::default()
         }),
         last_message_broadcast: Mutex::new(None),
+        message_pending: AtomicBool::new(false),
+        log_path: log_path.clone(),
     });
     let mut ready = false;
     for _ in 0..200 {
@@ -737,8 +766,26 @@ async fn consume_stream(
     mut stream: Incoming,
 ) -> Result<(), String> {
     let mut frames = SseFrames::default();
-    while let Some(frame) = stream.frame().await {
-        let frame = frame.map_err(|e| e.to_string())?;
+    loop {
+        // 消息按 60ms 节流推送；节流掉的最后一段要补推，不然工具跑起来之前那几个字会一直不显示。
+        let next = if runtime.message_pending.load(Ordering::Acquire) {
+            match tokio::time::timeout(MESSAGE_THROTTLE, stream.frame()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    if runtime.closed.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    broadcast(app, runtime);
+                    continue;
+                }
+            }
+        } else {
+            stream.frame().await
+        };
+        let Some(frame) = next else {
+            break;
+        };
+        let frame = frame.map_err(|_| "和办公助手的连接断了，请重新发一次".to_string())?;
         if runtime.closed.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -764,11 +811,13 @@ async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: I
         }
         broadcast(&app, &runtime);
         let mut reconnected = None;
+        let mut exited = false;
         for _ in 0..8 {
             if runtime.closed.load(Ordering::Acquire) {
                 return;
             }
             if !matches!(lock(&runtime.child).try_wait(), Ok(None)) {
+                exited = true;
                 break;
             }
             sleep(Duration::from_millis(250)).await;
@@ -800,7 +849,9 @@ async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: I
                 view.completed = false;
                 view.permissions.clear();
                 view.questions.clear();
-                view.problem = Some("办公连接中断。重新连接可继续之前的会话。".into());
+                view.problem = Some(crash_message(
+                    exited.then(|| read_log_tail(&runtime.log_path, 4)).as_deref(),
+                ));
             }
             broadcast(&app, &runtime);
             notify_companion(&app, "failed");
@@ -877,7 +928,8 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
     if let Some(status) = status {
         if event_type == Some("message") {
             let mut last = lock(&runtime.last_message_broadcast);
-            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(60)) {
+            if last.is_some_and(|t| t.elapsed() < MESSAGE_THROTTLE) {
+                runtime.message_pending.store(true, Ordering::Release);
                 return;
             }
             *last = Some(Instant::now());
@@ -886,6 +938,14 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
         if !status.is_empty() {
             notify_companion(app, status);
         }
+    }
+}
+
+/// 连接断了重连不上时给用户的话；办公助手进程自己退出了就附上日志最后几行，方便排查。
+fn crash_message(log_tail: Option<&str>) -> String {
+    match log_tail.map(str::trim).filter(|tail| !tail.is_empty()) {
+        Some(tail) => format!("办公助手意外退出了，重新连接可继续之前的会话。最后的日志：{tail}"),
+        None => "办公连接中断。重新连接可继续之前的会话。".into(),
     }
 }
 
@@ -1018,17 +1078,11 @@ pub async fn office_test_provider(
         (shared_office_base_url(&chat_base), k)
     } else {
         let current = lock(&state.profile).clone();
-        let prof = ProviderProfile {
-            shared: false,
-            base_url: base_url
-                .as_deref()
-                .map(|s| s.trim_end_matches('/').to_owned())
-                .unwrap_or(current.base_url),
-            model: model
-                .as_deref()
-                .map(|s| s.trim().to_owned())
-                .unwrap_or(current.model),
-        };
+        let prof = ProviderProfile::cleaned(
+            false,
+            base_url.as_deref().unwrap_or(&current.base_url),
+            model.as_deref().unwrap_or(&current.model),
+        );
         validate_provider(&prof)?;
         let secret = match key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(k) => k.to_owned(),
@@ -1104,11 +1158,7 @@ pub async fn office_save_provider(
     if state.current().is_ok_and(|runtime| runtime.working()) {
         return Err("任务结束后再更换办公模型".into());
     }
-    let profile = ProviderProfile {
-        shared,
-        base_url: base_url.trim_end_matches('/').to_owned(),
-        model,
-    };
+    let profile = ProviderProfile::cleaned(shared, &base_url, &model);
     validate_provider(&profile)?;
     if !shared {
         if let Some(raw_key) = key.as_deref().map(str::trim) {
@@ -1389,6 +1439,7 @@ pub async fn office_set_trust(
         {
             runtime.stop();
             lock(&runtime.view).connected = false;
+            broadcast(window.app_handle(), &runtime);
         }
         return Err(error);
     }
@@ -1417,6 +1468,9 @@ pub async fn office_approve(
         .find(|p| p["id"].as_str() == Some(&id))
         .cloned()
         .ok_or("该审批已经结束")?;
+    if action == "allow_session" && transport::dangerous_permission(&permission) {
+        return Err("这一步有风险，每次都要你单独确认".into());
+    }
     runtime
         .transport
         .json(
@@ -1520,6 +1574,30 @@ mod tray_tests {
             Some("completed")
         );
         assert_eq!(view.tray_status(), OfficeTrayStatus::Completed);
+    }
+
+    #[test]
+    fn provider_address_and_model_are_trimmed_before_saving() {
+        let profile = ProviderProfile::cleaned(false, "  https://api.example.com/v1/ \n", " gpt-x ");
+        assert_eq!(profile.base_url, "https://api.example.com/v1");
+        assert_eq!(profile.model, "gpt-x");
+        assert!(validate_provider(&profile).is_ok());
+    }
+
+    #[test]
+    fn crash_message_carries_the_log_tail_only_when_there_is_one() {
+        assert!(crash_message(None).starts_with("办公连接中断"));
+        assert!(crash_message(Some("  ")).starts_with("办公连接中断"));
+        let message = crash_message(Some("panic: provider not found"));
+        assert!(message.starts_with("办公助手意外退出了"));
+        assert!(message.ends_with("panic: provider not found"));
+    }
+
+    #[test]
+    fn revisions_keep_growing_across_runtimes() {
+        let first = next_revision();
+        let second = next_revision();
+        assert!(second > first);
     }
 
     #[test]

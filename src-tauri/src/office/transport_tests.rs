@@ -62,3 +62,24 @@ fn detects_windows_pipe_busy_errors() {
     assert!(is_pipe_busy(&std::io::Error::from_raw_os_error(231)));
     assert!(!is_pipe_busy(&std::io::Error::from_raw_os_error(2)));
 }
+
+#[test]
+fn pipe_errors_are_plain_chinese_without_os_codes() {
+    for code in [2, 5, 231, 1450] {
+        let message = pipe_error(&std::io::Error::from_raw_os_error(code));
+        assert!(!message.contains("os error"), "{message}");
+        assert!(message.contains("办公助手"), "{message}");
+    }
+}
+
+#[test]
+fn dangerous_permissions_match_the_approval_card() {
+    assert!(dangerous_permission(&json!({"tool_name": "bash", "action": "execute"})));
+    assert!(dangerous_permission(&json!({"tool_name": "Edit", "action": "Delete file"})));
+    assert!(dangerous_permission(&json!({"tool_name": "write", "danger": "会覆盖文件"})));
+    assert!(dangerous_permission(&json!({"tool_name": "PowerShell"})));
+    assert!(!dangerous_permission(&json!({"tool_name": "view", "action": "read", "danger": "  "})));
+    // 跟 \b 一样按词判断：rm_file、confirm 不算
+    assert!(!dangerous_permission(&json!({"tool_name": "rm_file"})));
+    assert!(!dangerous_permission(&json!({"tool_name": "confirm"})));
+}

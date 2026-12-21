@@ -78,6 +78,10 @@ impl Target {
     fn live(&self) -> bool {
         crate::sensors::external_window(HWND(self.raw as *mut _)) == Some(self.pid)
     }
+    /// 窗口没关（最小化、暂时隐藏都算没关）。
+    fn alive(&self) -> bool {
+        crate::sensors::window_alive(HWND(self.raw as *mut _), self.pid)
+    }
 }
 
 #[derive(Default)]
@@ -100,6 +104,11 @@ fn frame_allowed(executable: &str, live_title: Option<&str>) -> bool {
     live_title.is_some_and(|title| !crate::sensors::is_sensitive_window(executable, title))
 }
 const PRIVATE_REASON: &str = "隐私页面，暂时不看";
+const HIDDEN_REASON: &str = "窗口最小化了，恢复后接着看";
+const LOCKED_REASON: &str = "屏幕已锁定";
+const PET_HIDDEN_REASON: &str = "小黑已隐藏";
+const FOCUS_REASON: &str = "专注中";
+const FOCUS_OVER_REASON: &str = "专注结束了，点「继续」接着看";
 
 fn lock(app: &AppHandle) -> std::sync::MutexGuard<'_, Session> {
     app.state::<Presence>()
@@ -148,7 +157,69 @@ impl Session {
             Focus::Normal => false,
         };
         if self.status.quiet {
-            self.pause("专注中");
+            self.pause(FOCUS_REASON);
+        } else if self.status.watch == Watch::Paused && self.status.reason == FOCUS_REASON {
+            // 手动专注期间暂停的陪看：专注结束后不再显示「专注中」，等用户自己点继续。
+            self.status.reason = FOCUS_OVER_REASON.into();
+        }
+    }
+    /// 用户亲手开始/继续陪看前的检查。自动专注只是小黑自己安静下来，不能挡住用户开的陪看；
+    /// 只有手动选了「一直专注」或小黑被藏起来时才拦。
+    fn watch_blocker(&self) -> Option<&'static str> {
+        if self.boss {
+            Some("小黑现在藏起来了，请先让小黑回到桌面再陪看")
+        } else if self.status.focus == Focus::Quiet {
+            Some("现在是「一直专注」，请先把专注模式改成「自动」或「不专注」再陪看")
+        } else {
+            None
+        }
+    }
+    fn activate(&mut self) {
+        self.invalidate();
+        self.status.watch = Watch::Active;
+        self.status.reason.clear();
+        // 自动专注遇到陪看要让路（focus() 里陪看时 auto 恒为 false），这里立刻退出，不用等下一秒。
+        if self.status.focus == Focus::Auto {
+            self.status.quiet = false;
+        }
+    }
+    /// 「锁定窗口」：窗口真关了才结束陪看；只是最小化或暂时隐藏就先不截（watch_current 会拦），
+    /// 恢复后接着看。以前一最小化就把整个陪看停掉了。
+    fn track_window(&mut self, alive: bool, visible: bool) {
+        if self.status.watch == Watch::Off || self.target.is_none() {
+            return;
+        }
+        if !alive {
+            self.stop();
+            return;
+        }
+        if !visible {
+            if self.status.watch == Watch::Active && self.status.reason.is_empty() {
+                self.status.reason = HIDDEN_REASON.into();
+            }
+        } else if self.status.reason == HIDDEN_REASON {
+            self.status.reason.clear();
+        }
+    }
+    /// 锁屏、藏起小黑这种系统原因暂停的陪看，原因消失后自动接着看（用户没让它停）。
+    /// 用户手动暂停的不会被这里动到。
+    fn resume_after(&mut self, reason: &str) {
+        if self.status.watch == Watch::Paused
+            && self.status.reason == reason
+            && !self.locked
+            && self.watch_blocker().is_none()
+        {
+            self.activate();
+        }
+    }
+    /// 「跟随前台」时前台不能看。前台是别的程序（隐私窗口、读不到标题）就放下旧目标；
+    /// 只是切到了小黑自己的窗口或桌面（比如打开聊天点「在对话中继续聊」），旧目标留着，
+    /// 反正前台不是它就不会截图（watch_current 会拦）。
+    fn foreground_unwatchable(&mut self, other_app_in_front: bool) {
+        if other_app_in_front && self.target.is_some() {
+            self.invalidate();
+            self.target = None;
+            self.status.target.clear();
         }
     }
     fn stop(&mut self) {
@@ -264,7 +335,9 @@ pub fn set_boss(app: &AppHandle, hidden: bool) {
     let mut s = lock(app);
     s.boss = hidden;
     if hidden {
-        s.pause("小黑已隐藏");
+        s.pause(PET_HIDDEN_REASON);
+    } else {
+        s.resume_after(PET_HIDDEN_REASON);
     }
     let status = s.status.clone();
     drop(s);
@@ -300,13 +373,20 @@ pub fn tick(app: &AppHandle) {
     let before = s.status.clone();
     s.locked = locked;
     if locked {
-        s.pause("屏幕已锁定");
+        s.pause(LOCKED_REASON);
+    } else {
+        s.resume_after(LOCKED_REASON);
     }
     s.focus(raw, idle, Instant::now());
+    if s.status.scope == Scope::Window {
+        let window = s.target.as_ref().map(|t| (t.alive(), t.live()));
+        if let Some((alive, visible)) = window {
+            s.track_window(alive, visible);
+        }
+    }
     if s.status.watch == Watch::Active {
         let current = s.target.clone();
         match s.status.scope {
-            Scope::Window if current.as_ref().is_some_and(|t| !t.live()) => s.stop(),
             Scope::Foreground | Scope::App => {
                 let candidate = external.and_then(|(h, p)| Target::new(h, p));
                 let by_app = s.status.scope == Scope::App;
@@ -326,13 +406,11 @@ pub fn tick(app: &AppHandle) {
                     });
                     if let Some(t) = next {
                         s.choose(t)
-                    } else {
+                    } else if !current.as_ref().is_some_and(Target::alive) {
                         s.pause("所选应用没有可用窗口");
                     }
-                } else if !by_app && s.target.is_some() {
-                    s.invalidate();
-                    s.target = None;
-                    s.status.target.clear();
+                } else if !by_app {
+                    s.foreground_unwatchable(external.is_some());
                 }
             }
             _ => {}
@@ -416,8 +494,11 @@ fn control(
     let mut s = lock(app);
     match action {
         "start" | "resume" => {
-            if s.boss || s.status.quiet || !unlocked() {
-                return Err("请先恢复桌面并退出专注模式".into());
+            if let Some(reason) = s.watch_blocker() {
+                return Err(reason.into());
+            }
+            if !unlocked() {
+                return Err("屏幕锁着，解锁后再陪看".into());
             }
             if action == "resume" && s.status.watch != Watch::Paused {
                 return Err("陪看未暂停".into());
@@ -435,13 +516,11 @@ fn control(
                 s.status.scope = scope;
                 s.choose(target);
             } else if s.status.scope == Scope::Window
-                && !s.target.as_ref().is_some_and(Target::live)
+                && !s.target.as_ref().is_some_and(Target::alive)
             {
                 return Err("原窗口已经关闭".into());
             }
-            s.invalidate();
-            s.status.watch = Watch::Active;
-            s.status.reason.clear();
+            s.activate();
         }
         "pause" => s.pause("手动暂停"),
         "stop" => s.stop(),
@@ -564,6 +643,112 @@ mod tests {
         s.focus(Some(3), 3, now + Duration::from_secs(165));
         assert!(s.status.quiet);
         assert_eq!(s.status.watch, Watch::Paused);
+    }
+    #[test]
+    fn auto_focus_never_blocks_a_watch_the_user_starts_or_resumes() {
+        let mut s = Session::default();
+        let now = Instant::now();
+        // 自动专注已经开启（一直在打字）
+        s.focus(Some(3), 2, now);
+        s.focus(Some(3), 3, now + Duration::from_secs(45));
+        assert!(s.status.quiet);
+        assert_eq!(s.watch_blocker(), None);
+        s.activate();
+        assert!(!s.status.quiet);
+        assert_eq!(s.status.watch, Watch::Active);
+        s.focus(Some(3), 3, now + Duration::from_secs(46));
+        assert!(!s.status.quiet);
+        assert_eq!(s.status.watch, Watch::Active);
+
+        // 暂停中的陪看被自动专注盖住后，也能直接继续
+        s.pause("手动暂停");
+        s.focus(Some(3), 3, now + Duration::from_secs(47));
+        assert!(s.status.quiet);
+        assert_eq!(s.watch_blocker(), None);
+
+        // 手动「一直专注」和藏起来才拦
+        s.status.focus = Focus::Quiet;
+        assert!(s.watch_blocker().is_some());
+        s.status.focus = Focus::Auto;
+        s.boss = true;
+        assert!(s.watch_blocker().is_some());
+    }
+    #[test]
+    fn minimizing_the_locked_window_waits_instead_of_ending_the_watch() {
+        let mut s = Session::default();
+        s.status.scope = Scope::Window;
+        s.choose(target("B站 - 番剧"));
+        s.activate();
+        s.track_window(true, false);
+        assert_eq!(s.status.watch, Watch::Active);
+        assert_eq!(s.status.reason, HIDDEN_REASON);
+        assert!(s.target.is_some());
+        s.track_window(true, true);
+        assert!(s.status.reason.is_empty());
+        // 暂停时原因不被覆盖；窗口真关了才结束
+        s.pause("手动暂停");
+        s.track_window(true, false);
+        assert_eq!(s.status.reason, "手动暂停");
+        s.track_window(false, false);
+        assert_eq!(s.status.watch, Watch::Off);
+        assert!(s.target.is_none());
+    }
+    #[test]
+    fn system_pauses_resume_by_themselves_but_manual_ones_do_not() {
+        let mut s = Session::default();
+        s.choose(target("B站"));
+        s.activate();
+        // 锁屏暂停，解锁后自动接着看
+        s.locked = true;
+        s.pause(LOCKED_REASON);
+        s.resume_after(LOCKED_REASON);
+        assert_eq!(s.status.watch, Watch::Paused);
+        s.locked = false;
+        s.resume_after(LOCKED_REASON);
+        assert_eq!(s.status.watch, Watch::Active);
+        assert!(s.status.reason.is_empty());
+        // 藏起小黑同理；但如果期间改成了「一直专注」就不自动恢复
+        s.boss = true;
+        s.pause(PET_HIDDEN_REASON);
+        s.boss = false;
+        s.status.focus = Focus::Quiet;
+        s.resume_after(PET_HIDDEN_REASON);
+        assert_eq!(s.status.watch, Watch::Paused);
+        s.status.focus = Focus::Auto;
+        s.resume_after(PET_HIDDEN_REASON);
+        assert_eq!(s.status.watch, Watch::Active);
+        // 手动暂停不会被解锁带起来
+        s.pause("手动暂停");
+        s.resume_after(LOCKED_REASON);
+        assert_eq!(s.status.watch, Watch::Paused);
+        // 手动专注结束后，原因不再停在「专注中」
+        let now = Instant::now();
+        s.activate();
+        s.status.focus = Focus::Quiet;
+        s.focus(Some(1), 0, now);
+        assert_eq!(s.status.reason, FOCUS_REASON);
+        s.status.focus = Focus::Normal;
+        s.focus(Some(1), 0, now);
+        assert_eq!(s.status.watch, Watch::Paused);
+        assert_eq!(s.status.reason, FOCUS_OVER_REASON);
+    }
+    #[test]
+    fn following_foreground_keeps_target_while_xiaohei_itself_is_in_front() {
+        let mut s = Session::default();
+        s.status.scope = Scope::Foreground;
+        s.choose(target("B站 - 番剧"));
+        s.activate();
+        let epoch = s.status.epoch;
+        // 切到小黑的聊天窗口：目标和标题都留着
+        s.foreground_unwatchable(false);
+        assert!(s.target.is_some());
+        assert_eq!(s.status.target, "B站 - 番剧");
+        assert_eq!(s.status.epoch, epoch);
+        // 切到不能看的别的程序：放下
+        s.foreground_unwatchable(true);
+        assert!(s.target.is_none());
+        assert!(s.status.target.is_empty());
+        assert!(s.status.epoch > epoch);
     }
     fn target(title: &str) -> Target {
         Target {

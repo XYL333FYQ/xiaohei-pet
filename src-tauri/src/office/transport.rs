@@ -13,6 +13,19 @@ use tokio::time::timeout;
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 const IPC_TIMEOUT: Duration = Duration::from_secs(15);
+const BROKEN: &str = "和办公助手的连接断了，请稍后再试";
+
+/// 命名管道打不开时给用户看的话：不带系统错误码。
+#[cfg(any(windows, test))]
+pub(super) fn pipe_error(err: &std::io::Error) -> String {
+    match err.raw_os_error() {
+        // ERROR_FILE_NOT_FOUND：办公助手还没起来或者已经退出
+        Some(2) => "办公助手还没准备好，或者已经退出了".into(),
+        // ERROR_ACCESS_DENIED
+        Some(5) => "没有权限连接办公助手，请重启小黑再试".into(),
+        _ => "连不上办公助手，请稍后再试".into(),
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Transport {
@@ -40,12 +53,12 @@ impl Transport {
                     Err(e) if is_pipe_busy(&e) => {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                    Err(e) => return Err(format!("连不上办公助手：{e}")),
+                    Err(e) => return Err(pipe_error(&e)),
                 }
             };
             let (mut send, connection) = http1::handshake(TokioIo::new(client))
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|_| BROKEN.to_string())?;
             tokio::spawn(async move {
                 let _ = connection.await;
             });
@@ -67,11 +80,11 @@ impl Transport {
                         .map(|x| Bytes::from(x.to_string()))
                         .unwrap_or_default(),
                 ))
-                .map_err(|e| e.to_string())?;
+                .map_err(|_| "发给办公助手的请求格式不对".to_string())?;
             let response = send
                 .send_request(request)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|_| BROKEN.to_string())?;
             if response.status().is_success() {
                 return Ok(response.into_body());
             }
@@ -112,7 +125,7 @@ impl Transport {
         let collected = timeout(IPC_TIMEOUT, Limited::new(body, MAX_RESPONSE).collect())
             .await
             .map_err(|_| "等办公助手回复超时了")?
-            .map_err(|e| e.to_string())?
+            .map_err(|_| "办公助手的回复太大或者中途断了".to_string())?
             .to_bytes();
         if collected.is_empty() {
             return Ok(Value::Null);
@@ -219,6 +232,22 @@ pub(super) fn message(raw: &Value) -> Option<DisplayMessage> {
         text: truncate(&text, 32_000),
         tools,
     })
+}
+
+/// 跟办公窗口审批卡同一套判断：带 danger 说明，或工具名/动作里有 bash、rm、delete 之类的词，
+/// 就是高危步骤，只能「这次允许」，不能「这次对话里都允许」。
+pub(super) fn dangerous_permission(raw: &Value) -> bool {
+    const WORDS: &[&str] = &[
+        "bash", "shell", "exec", "cmd", "powershell", "delete", "remove", "rm", "unlink", "rmdir",
+    ];
+    if raw["danger"].as_str().is_some_and(|d| !d.trim().is_empty()) {
+        return true;
+    }
+    [raw["tool_name"].as_str(), raw["action"].as_str()]
+        .into_iter()
+        .flatten()
+        .flat_map(|text| text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
+        .any(|word| WORDS.iter().any(|w| word.eq_ignore_ascii_case(w)))
 }
 
 fn truncate(text: &str, chars: usize) -> String {

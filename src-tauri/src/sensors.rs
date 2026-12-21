@@ -61,53 +61,7 @@ pub fn stop() {
     RUNNING.store(false, Ordering::Release);
 }
 
-pub fn is_sensitive_window(app_or_exe: &str, title: &str) -> bool {
-    let app_lower = app_or_exe.to_ascii_lowercase();
-    let title_lower = title.to_ascii_lowercase();
-    const SENSITIVE_APPS: &[&str] = &[
-        "1password",
-        "bitwarden",
-        "keepass",
-        "keepassxc",
-        "enpass",
-        "lastpass",
-        "dashlane",
-        "authy",
-        "roboform",
-        "nordpass",
-        "protonpass",
-    ];
-    if SENSITIVE_APPS.iter().any(|name| app_lower.contains(name)) {
-        return true;
-    }
-    const SENSITIVE_TITLES: &[&str] = &[
-        "inprivate",
-        "incognito",
-        "无痕",
-        "隐私浏览",
-        "私人浏览",
-        "密码管理器",
-        "凭据管理器",
-        "credential manager",
-        "1password",
-        "bitwarden",
-        "keepass",
-        "网上银行",
-        "网银",
-        "internet banking",
-        "online banking",
-        // 英文版 Firefox 的私密窗口、中文版 Firefox 的私密浏览
-        "private browsing",
-        "私密浏览",
-        "支付宝",
-        "alipay",
-        "微信支付",
-        "paypal",
-    ];
-    SENSITIVE_TITLES
-        .iter()
-        .any(|kw| title_lower.contains(kw))
-}
+pub use crate::privacy::is_sensitive_window;
 
 fn context_changed_significantly(prev: &DesktopContext, next: &DesktopContext) -> bool {
     prev.app_name != next.app_name
@@ -162,7 +116,8 @@ pub fn cmd_read_clipboard(window: tauri::WebviewWindow) -> Result<String, String
 
 #[cfg(windows)]
 pub(crate) use platform::{
-    capture_window, current_external, executable_path, external_window, window_title,
+    capture_window, current_external, executable_path, external_window, window_alive,
+    window_title,
 };
 
 #[cfg(windows)]
@@ -178,7 +133,10 @@ mod platform {
         Win32::{
             Foundation::{CloseHandle, HGLOBAL, HWND},
             System::{
-                DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+                DataExchange::{
+                    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+                    RegisterClipboardFormatW,
+                },
                 Memory::{GlobalLock, GlobalSize, GlobalUnlock},
                 Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
                 SystemInformation::GetTickCount64,
@@ -224,6 +182,16 @@ mod platform {
             return None;
         }
         Some(pid)
+    }
+
+    /// 窗口还在、还属于同一个进程（最小化或暂时隐藏也算在）。
+    pub(crate) fn window_alive(hwnd: HWND, pid: u32) -> bool {
+        if hwnd.is_invalid() || !unsafe { IsWindow(hwnd) }.as_bool() {
+            return false;
+        }
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        owner != 0 && owner == pid
     }
 
     pub(crate) fn current_external() -> Option<(HWND, u32)> {
@@ -396,6 +364,36 @@ mod platform {
             });
     }
 
+    /// 密码管理器（1Password、KeePass、Bitwarden 等）复制密码时会给剪贴板打上
+    /// 「别被剪贴板监视/历史记录读走」的标记，小黑也照这个约定不读。调用前要先打开剪贴板。
+    fn clipboard_marked_private() -> bool {
+        use windows::core::w;
+        // 微软文档里约定的两个格式；「Clipboard Viewer Ignore」剪贴板工具自己也会打，不算。
+        let exclude =
+            unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+        if exclude != 0 && unsafe { IsClipboardFormatAvailable(exclude) }.is_ok() {
+            return true;
+        }
+        let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
+        if history == 0 || unsafe { IsClipboardFormatAvailable(history) }.is_err() {
+            return false;
+        }
+        let Ok(handle) = (unsafe { GetClipboardData(history) }) else {
+            return false;
+        };
+        let handle = HGLOBAL(handle.0);
+        if unsafe { GlobalSize(handle) } < std::mem::size_of::<u32>() {
+            return false;
+        }
+        let ptr = unsafe { GlobalLock(handle) }.cast::<u32>();
+        if ptr.is_null() {
+            return false;
+        }
+        let allowed = unsafe { ptr.read_unaligned() };
+        let _ = unsafe { GlobalUnlock(handle) };
+        allowed == 0
+    }
+
     pub fn clipboard_text() -> Result<String, String> {
         struct Clipboard;
         impl Drop for Clipboard {
@@ -408,6 +406,9 @@ mod platform {
         const MAX_CLIPBOARD_BYTES: usize = 16_000;
         unsafe { OpenClipboard(None) }.map_err(|_| "剪贴板忙，请重试".to_string())?;
         let _clipboard = Clipboard;
+        if clipboard_marked_private() {
+            return Err(super::PRIVATE_CLIPBOARD.into());
+        }
         let handle = match unsafe { GetClipboardData(CF_UNICODETEXT) } {
             Ok(handle) => HGLOBAL(handle.0),
             Err(_) => return Ok(String::new()),
@@ -431,6 +432,9 @@ mod platform {
         Ok(text[..end].to_owned())
     }
 }
+
+#[cfg(windows)]
+const PRIVATE_CLIPBOARD: &str = "剪贴板里是密码管理器复制的内容，小黑不读；需要的话请手动粘贴";
 
 pub(crate) fn clipboard_text_internal() -> Result<String, String> {
     #[cfg(windows)]
@@ -457,29 +461,3 @@ mod platform {
 }
 
 pub(crate) use platform::idle_seconds as input_idle;
-
-#[cfg(test)]
-mod tests {
-    use super::is_sensitive_window;
-
-    #[test]
-    fn redacts_password_managers_private_browsers_and_banking_windows() {
-        assert!(is_sensitive_window("1Password.exe", "Vault"));
-        assert!(is_sensitive_window("Bitwarden", "Unlocked"));
-        assert!(is_sensitive_window("KeePassXC.exe", "Passwords.kdbx"));
-        assert!(is_sensitive_window("msedge.exe", "新建 InPrivate 标签页 - Microsoft Edge"));
-        assert!(is_sensitive_window("chrome.exe", "无痕浏览窗口"));
-        assert!(is_sensitive_window("explorer.exe", "Windows 凭据管理器"));
-        assert!(is_sensitive_window("chrome.exe", "某银行个人网上银行登录"));
-        assert!(is_sensitive_window("firefox.exe", "Mozilla Firefox Private Browsing"));
-        assert!(is_sensitive_window("firefox.exe", "新标签页 — Mozilla Firefox 私密浏览"));
-        assert!(is_sensitive_window("chrome.exe", "支付宝 - 网上支付 安全快速！"));
-        assert!(is_sensitive_window("msedge.exe", "Log in to your PayPal account"));
-    }
-
-    #[test]
-    fn allows_ordinary_workspace_and_coding_windows() {
-        assert!(!is_sensitive_window("Code.exe", "petDirector.ts - xiaohei-pet - Visual Studio Code"));
-        assert!(!is_sensitive_window("explorer.exe", "工作区文件管理器"));
-    }
-}
