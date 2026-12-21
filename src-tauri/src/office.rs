@@ -146,6 +146,18 @@ impl Default for ProviderProfile {
     }
 }
 
+impl ProviderProfile {
+    /// 用户从网页复制的地址、模型 ID 常带首尾空格：Url::parse 会默默忽略，校验能过，
+    /// 但原样写进办公助手配置后它连不上。存之前先修整。
+    fn cleaned(shared: bool, base_url: &str, model: &str) -> Self {
+        Self {
+            shared,
+            base_url: base_url.trim().trim_end_matches('/').to_owned(),
+            model: model.trim().to_owned(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderView {
@@ -1051,17 +1063,11 @@ pub async fn office_test_provider(
         (shared_office_base_url(&chat_base), k)
     } else {
         let current = lock(&state.profile).clone();
-        let prof = ProviderProfile {
-            shared: false,
-            base_url: base_url
-                .as_deref()
-                .map(|s| s.trim_end_matches('/').to_owned())
-                .unwrap_or(current.base_url),
-            model: model
-                .as_deref()
-                .map(|s| s.trim().to_owned())
-                .unwrap_or(current.model),
-        };
+        let prof = ProviderProfile::cleaned(
+            false,
+            base_url.as_deref().unwrap_or(&current.base_url),
+            model.as_deref().unwrap_or(&current.model),
+        );
         validate_provider(&prof)?;
         let secret = match key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(k) => k.to_owned(),
@@ -1137,11 +1143,7 @@ pub async fn office_save_provider(
     if state.current().is_ok_and(|runtime| runtime.working()) {
         return Err("任务结束后再更换办公模型".into());
     }
-    let profile = ProviderProfile {
-        shared,
-        base_url: base_url.trim_end_matches('/').to_owned(),
-        model,
-    };
+    let profile = ProviderProfile::cleaned(shared, &base_url, &model);
     validate_provider(&profile)?;
     if !shared {
         if let Some(raw_key) = key.as_deref().map(str::trim) {
@@ -1554,6 +1556,14 @@ mod tray_tests {
             Some("completed")
         );
         assert_eq!(view.tray_status(), OfficeTrayStatus::Completed);
+    }
+
+    #[test]
+    fn provider_address_and_model_are_trimmed_before_saving() {
+        let profile = ProviderProfile::cleaned(false, "  https://api.example.com/v1/ \n", " gpt-x ");
+        assert_eq!(profile.base_url, "https://api.example.com/v1");
+        assert_eq!(profile.model, "gpt-x");
+        assert!(validate_provider(&profile).is_ok());
     }
 
     #[test]
