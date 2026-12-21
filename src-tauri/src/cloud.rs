@@ -418,29 +418,7 @@ pub fn cmd_save_chat_memory(
     let text = check_memory(&memory.text)?.to_string();
     let db = state.db()?;
     if let Some(id) = memory.id {
-        let count = db
-            .execute(
-                "UPDATE memories SET text=?1,origin='manual',updated_at=unixepoch() WHERE id=?2",
-                params![text, id],
-            )
-            .map_err(db_error)?;
-        if count == 0 {
-            return Err("这条记忆已经不存在".into());
-        }
-        db.query_row(
-            "SELECT id,text,category,importance,hit_count FROM memories WHERE id=?1",
-            [id],
-            |r| {
-                Ok(Memory {
-                    id: r.get(0)?,
-                    text: r.get(1)?,
-                    category: r.get(2)?,
-                    importance: r.get(3)?,
-                    hit_count: r.get(4)?,
-                })
-            },
-        )
-        .map_err(db_error)
+        update_memory_text(&db, id, &text)
     } else {
         store_memory_with_meta(
             &db,

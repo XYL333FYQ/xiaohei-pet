@@ -6,7 +6,7 @@ use windows::{
 
 fn startup_command() -> Result<Vec<u16>, String> {
     use std::os::windows::ffi::OsStrExt;
-    let path = std::env::current_exe().map_err(|e| e.to_string())?;
+    let path = std::env::current_exe().map_err(|e| format!("找不到小黑的程序位置：{e}"))?;
     Ok(std::iter::once(34)
         .chain(path.as_os_str().encode_wide())
         .chain([34, 0])
@@ -34,7 +34,9 @@ pub fn cmd_get_autostart(window: WebviewWindow) -> Result<bool, String> {
     if result == ERROR_FILE_NOT_FOUND {
         return Ok(false);
     }
-    result.ok().map_err(|e| e.to_string())?;
+    result
+        .ok()
+        .map_err(|e| format!("读不到开机启动设置：{}", e.message()))?;
     Ok(buffer.get(..bytes as usize / 2) == Some(expected.as_slice()))
 }
 #[tauri::command]
@@ -60,7 +62,9 @@ pub fn cmd_set_autostart(window: WebviewWindow, enabled: bool) -> Result<bool, S
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, subkey, name) }
     };
     if result != ERROR_FILE_NOT_FOUND || enabled {
-        result.ok().map_err(|e| e.to_string())?;
+        result
+            .ok()
+            .map_err(|e| format!("开机启动没改成功：{}", e.message()))?;
     }
     cmd_get_autostart(window)
 }

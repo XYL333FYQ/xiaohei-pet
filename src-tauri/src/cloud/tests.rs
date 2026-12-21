@@ -626,3 +626,39 @@ fn parse_reply_gracefully_recovers_preambled_json_truncated_speech_and_plain_tex
     // 5. 毫无可读文本的结构残片仍清晰提示重发
     assert!(parse_reply(r#"{"action":{"steps":[{"#, ReplyContext::default()).is_err());
 }
+
+#[test]
+fn repeated_memories_at_full_capacity_do_not_evict_anything() {
+    let mut db = Connection::open_in_memory().unwrap();
+    init_db(&db).unwrap();
+    for i in 0..MAX_STORED_MEMORIES {
+        store_memory_with_meta(&db, &format!("已满的记忆 {i:03}"), None, Some(2)).unwrap();
+    }
+    // 模型在一轮里把已经记过的话又报了一遍（还重复两次），不该挤掉任何旧记忆
+    let repeat = vec!["已满的记忆 007".to_string(), "已满的记忆 007".to_string()];
+    let (_, _, _, added) = save_turn(&mut db, None, "你好", "嗨", &repeat, false).unwrap();
+    assert!(added.is_empty());
+    assert_eq!(list_memories(&db).unwrap().len(), MAX_STORED_MEMORIES);
+    assert!(list_memories(&db).unwrap().iter().any(|m| m.text == "已满的记忆 000"));
+
+    // 一新一旧：只给新的那条腾一个位置
+    let mixed = vec!["已满的记忆 008".to_string(), "全新的一条记忆".to_string()];
+    let (_, _, _, added) = save_turn(&mut db, None, "再聊", "好", &mixed, false).unwrap();
+    assert_eq!(added.len(), 1);
+    let all = list_memories(&db).unwrap();
+    assert_eq!(all.len(), MAX_STORED_MEMORIES);
+    assert!(all.iter().any(|m| m.text == "已满的记忆 008"));
+}
+
+#[test]
+fn editing_a_memory_into_an_existing_one_says_so() {
+    let db = Connection::open_in_memory().unwrap();
+    init_db(&db).unwrap();
+    let a = store_memory_with_meta(&db, "喜欢喝乌龙茶", None, None).unwrap();
+    let b = store_memory_with_meta(&db, "周末常去爬山", None, None).unwrap();
+    let err = update_memory_text(&db, b.id, "喜欢喝乌龙茶").err().unwrap();
+    assert_eq!(err, "已经有一条一模一样的记忆了");
+    assert_eq!(update_memory_text(&db, a.id, "喜欢喝乌龙茶").unwrap().id, a.id);
+    assert_eq!(update_memory_text(&db, b.id, "周末常去海边").unwrap().text, "周末常去海边");
+    assert_eq!(update_memory_text(&db, 9999, "不存在").err().unwrap(), "这条记忆已经不存在");
+}

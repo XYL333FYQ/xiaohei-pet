@@ -108,20 +108,42 @@ fn resolve_workspace_root(
     state: &OfficeState,
     workspace_path: Option<String>,
 ) -> Result<PathBuf, String> {
-    let candidate = workspace_path
-        .map(|s| s.trim().to_owned())
+    // 已授权的工作目录：当前连着的那个，以及上次用户亲自选过并连上的那个
+    let authorised: Vec<String> = lock(&state.active)
+        .as_ref()
+        .map(|runtime| runtime.path.clone())
+        .into_iter()
+        .chain(lock(&state.last_workspace).clone())
+        .collect();
+    pick_authorised_root(workspace_path.as_deref(), &authorised)
+}
+
+/// 前端传来的目录必须就是已授权的工作目录之一（按真实路径比较），
+/// 不能借这几个本地工具去读、去搬任意别的文件夹。
+fn pick_authorised_root(requested: Option<&str>, authorised: &[String]) -> Result<PathBuf, String> {
+    let Some(first) = authorised.first() else {
+        return Err("请先选择一个工作目录".into());
+    };
+    let candidate = requested
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            lock(&state.active)
-                .as_ref()
-                .map(|runtime| runtime.path.clone())
-        })
-        .or_else(|| lock(&state.last_workspace).clone())
-        .ok_or_else(|| "请先选择一个工作目录".to_string())?;
-    let canonical = fs::canonicalize(Path::new(&candidate))
-        .map_err(|e| format!("无法访问工作目录：{e}"))?;
+        .unwrap_or(first);
+    let canonical = fs::canonicalize(Path::new(candidate)).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            "工作目录找不到了，可能被移动或删除，请重新选择".to_string()
+        } else {
+            format!("无法访问工作目录：{e}")
+        }
+    })?;
     if !canonical.is_dir() {
         return Err("工作目录路径无效".into());
+    }
+    let allowed = authorised
+        .iter()
+        .filter_map(|p| fs::canonicalize(Path::new(p)).ok())
+        .any(|p| p == canonical);
+    if !allowed {
+        return Err("只能在已连接的工作目录里使用这些工具".into());
     }
     Ok(canonical)
 }
@@ -165,7 +187,8 @@ fn resolve_confined_new_dest(root: &Path, rel: &str) -> Result<PathBuf, String> 
     for (idx, part) in parts.iter().enumerate() {
         current.push(part.as_os_str());
         let is_last = idx + 1 == parts.len();
-        if current.exists() {
+        // 用 symlink_metadata：断掉的链接 exists() 是 false，但改名过去会把它顶掉
+        if fs::symlink_metadata(&current).is_ok() {
             if is_last {
                 return Err(format!("目标文件已存在，已跳过：{}", clean.display()));
             }
@@ -447,6 +470,28 @@ fn search_workspace(
     Ok(matches)
 }
 
+/// 归档文件夹里已经有同名文件时，依次试 `名字 (2).扩展名`、`名字 (3).扩展名`……，绝不覆盖。
+fn numbered_candidates(name: &str) -> impl Iterator<Item = String> + '_ {
+    let (stem, ext) = match name.rfind('.') {
+        Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
+        _ => (name, ""),
+    };
+    std::iter::once(name.to_owned()).chain((2..=99).map(move |n| format!("{stem} ({n}){ext}")))
+}
+
+/// 归档目标只能是第一层的 `整理归档-…` 文件夹里的一个文件，不能借“整理”把文件挪进别处。
+fn is_archive_target(to_rel: &str) -> bool {
+    let Ok(clean) = validate_clean_relative(to_rel) else {
+        return false;
+    };
+    let parts: Vec<_> = clean.components().collect();
+    parts.len() == 2
+        && parts[0]
+            .as_os_str()
+            .to_str()
+            .is_some_and(|folder| folder.starts_with("整理归档-"))
+}
+
 fn preview_organize(root: &Path) -> Result<Vec<OrganizeMove>, String> {
     let mut plan = Vec::new();
     let entries = fs::read_dir(root).map_err(|e| format!("读取目录失败：{e}"))?;
@@ -477,10 +522,12 @@ fn preview_organize(root: &Path) -> Result<Vec<OrganizeMove>, String> {
             continue;
         }
         let target_folder = format!("整理归档-{category}");
-        let to_rel = format!("{target_folder}/{name_str}");
-        if resolve_confined_new_dest(root, &to_rel).is_err() {
+        let Some(to_rel) = numbered_candidates(&name_str)
+            .map(|name| format!("{target_folder}/{name}"))
+            .find(|to_rel| resolve_confined_new_dest(root, to_rel).is_ok())
+        else {
             continue;
-        }
+        };
         plan.push(OrganizeMove {
             from_rel: name_str.into_owned(),
             to_rel,
@@ -509,6 +556,10 @@ fn apply_organize(root: &Path, moves: &[OrganizeMove]) -> Result<OrganizeApplyRe
                 continue;
             }
         };
+        if !is_archive_target(&item.to_rel) {
+            skipped.push(format!("{}（只能归档到“整理归档-”文件夹里）", item.from_rel));
+            continue;
+        }
         let dest = match resolve_confined_new_dest(root, &item.to_rel) {
             Ok(p) => p,
             Err(err) => {
@@ -627,6 +678,84 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn second_organize_numbers_same_named_files_instead_of_skipping() {
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        fs::create_dir_all(root.join("整理归档-文档")).unwrap();
+        fs::write(root.join("整理归档-文档/note.md"), "old").unwrap();
+        fs::write(root.join("整理归档-文档/note (2).md"), "older").unwrap();
+        fs::write(root.join("note.md"), "new").unwrap();
+        fs::write(root.join("README"), "no ext").unwrap();
+        let plan = preview_organize(&root).unwrap();
+        let note = plan.iter().find(|m| m.from_rel == "note.md").unwrap();
+        assert_eq!(note.to_rel, "整理归档-文档/note (3).md");
+        let res = apply_organize(&root, &plan).unwrap();
+        assert!(res.skipped.is_empty(), "{:?}", res.skipped);
+        assert_eq!(fs::read_to_string(root.join("整理归档-文档/note.md")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(root.join("整理归档-文档/note (3).md")).unwrap(), "new");
+        assert_eq!(
+            numbered_candidates(".env").nth(1).as_deref(),
+            Some(".env (2)"),
+            "点开头的文件名不能被当成扩展名"
+        );
+    }
+
+    #[test]
+    fn apply_only_moves_into_top_level_archive_folders() {
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        fs::write(root.join("a.txt"), "a").unwrap();
+        let res = apply_organize(
+            &root,
+            &[
+                OrganizeMove {
+                    from_rel: "a.txt".into(),
+                    to_rel: ".git/hooks/pre-commit".into(),
+                    category: "文档".into(),
+                },
+                OrganizeMove {
+                    from_rel: "a.txt".into(),
+                    to_rel: "整理归档-文档/sub/a.txt".into(),
+                    category: "文档".into(),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(res.moved, 0);
+        assert_eq!(res.skipped.len(), 2);
+        assert!(root.join("a.txt").exists());
+    }
+
+    #[test]
+    fn local_tools_refuse_folders_that_were_never_authorised() {
+        let workspace = TempDir::new();
+        let other = TempDir::new();
+        let authorised = vec![workspace.0.to_string_lossy().into_owned()];
+        let root = fs::canonicalize(&workspace.0).unwrap();
+        assert_eq!(pick_authorised_root(None, &authorised).unwrap(), root);
+        let with_dot = workspace.0.join(".");
+        assert_eq!(
+            pick_authorised_root(Some(with_dot.to_str().unwrap()), &authorised).unwrap(),
+            root
+        );
+        assert!(pick_authorised_root(Some(other.0.to_str().unwrap()), &authorised).is_err());
+        assert!(pick_authorised_root(Some(other.0.to_str().unwrap()), &[]).is_err());
+        let gone = workspace.0.join("missing");
+        let err = pick_authorised_root(Some(gone.to_str().unwrap()), &authorised).unwrap_err();
+        assert!(err.contains("找不到"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_link_at_destination_counts_as_taken() {
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        fs::create_dir_all(root.join("整理归档-文档")).unwrap();
+        std::os::unix::fs::symlink(root.join("nowhere"), root.join("整理归档-文档/x.md")).unwrap();
+        assert!(resolve_confined_new_dest(&root, "整理归档-文档/x.md").is_err());
     }
 
     #[test]

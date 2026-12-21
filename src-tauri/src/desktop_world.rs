@@ -98,6 +98,24 @@ pub enum SurfaceKind {
     Icon,
 }
 
+/// 帧间隔来自系统计时，休眠唤醒或时钟跳变时可能是 NaN/无穷/负数；一帧最多推进 50ms。
+fn safe_dt(dt: f64) -> f64 {
+    if dt.is_finite() {
+        dt.clamp(0.0, 0.05)
+    } else {
+        0.0
+    }
+}
+
+/// DPI 缩放取不到或异常（0、负数、NaN）时按 100% 算，避免除零把坐标算成 NaN 后再也回不来。
+fn safe_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Surface {
     pub id: String,
@@ -510,6 +528,12 @@ impl World {
     /// 带帧间隔的拖拽：在 `drag_to` 之外顺便估计指针速度，供松手时“抛出去”。
     /// 鼠标停住后速度会在约 0.1s 内衰减到 0，所以按住不动再松手仍是原地下落。
     pub fn drag_move(&mut self, x: f64, y: f64, dt: f64, scale: f64) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        // 速度估计要用真实帧间隔（不按 step 的 50ms 钳位），只挡掉 NaN/无穷
+        let dt = if dt.is_finite() { dt } else { 0.0 };
+        let scale = safe_scale(scale);
         let continuing = self.phase == Phase::Drag;
         let (px, py) = (self.x, self.y);
         self.drag_to(x, y);
@@ -525,6 +549,9 @@ impl World {
     }
 
     pub fn drag_to(&mut self, x: f64, y: f64) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
         self.finish(Outcome::Cancelled);
         self.support = None;
         self.vx = 0.0;
@@ -654,8 +681,8 @@ impl World {
         if self.phase == Phase::Drag || surfaces.is_empty() {
             return;
         }
+        let (dt, scale) = (safe_dt(dt), safe_scale(scale));
         self.visual_scale = scale;
-        let dt = dt.clamp(0.0, 0.05);
         if let Some(support) = self.support.as_mut() {
             let retained = surfaces
                 .iter()
@@ -729,6 +756,13 @@ impl World {
                     Action::Portal if route.elapsed >= route.duration * 0.5 => {
                         self.x = aim_x;
                         self.y = f64::from(target.y);
+                        // 中点已经站到目标窗沿上：挂靠也一起换过去，否则下一帧旧窗沿
+                        // 够不着新坐标，会被当成“落脚点丢了”，传送半途判失败掉下去
+                        self.support = Some(Support {
+                            kind: target.kind,
+                            id: target.id.clone(),
+                            left: target.origin_left,
+                        });
                     }
                     Action::Jump if self.jump_windup > 0.0 => {
                         // 还在下蹲蓄力，不往前走，也不算进飞行时间
@@ -870,6 +904,7 @@ impl World {
     }
 
     pub fn patrol(&mut self, surfaces: &[Surface], dt: f64, scale: f64) {
+        let (dt, scale) = (safe_dt(dt), safe_scale(scale));
         if matches!(self.phase, Phase::Observe | Phase::Sit | Phase::Rise) {
             self.timer -= dt;
             if self.timer > 0.0 {
@@ -1265,6 +1300,59 @@ mod tests {
         assert_eq!(result.id, id);
         assert!(result.ok);
         assert_eq!(result.outcome, Outcome::Arrived);
+    }
+
+    #[test]
+    fn portal_between_two_windows_lands_on_the_far_window_and_reports_arrived() {
+        // 从一扇窗传送到另一扇不相连的窗：中点换坐标后，旧窗沿不再“丢失”而判失败
+        let floor = floor();
+        let from = Surface::window("window-a".into(), 100, 600, 500, "A".into());
+        let to = Surface::window("window-b".into(), 1000, 1500, 300, "B".into());
+        let surfaces = [from.clone(), to.clone(), floor];
+        let mut world = World::new(300.0, &from);
+        let id = world.action(Action::Portal, &to, Some(1200.0), 1.0).unwrap();
+        for _ in 0..6 {
+            world.step(&surfaces, 0.04, 1.0);
+        }
+        assert_eq!(world.phase, Phase::Portal, "传送特效没播完就被打断了");
+        assert!((world.x - 1200.0).abs() < 1e-6);
+        assert!((world.y - 300.0).abs() < 1e-6);
+        for _ in 0..6 {
+            world.step(&surfaces, 0.04, 1.0);
+        }
+        let result = world.event().result.expect("应产出 Portal 结果");
+        assert_eq!(result.id, id);
+        assert_eq!(result.outcome, Outcome::Arrived);
+        assert_eq!(world.support_id(), Some("window-b"));
+        assert!((world.y - 300.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn invalid_frame_timing_or_scale_never_poisons_the_position() {
+        let floor = floor();
+        let surfaces = [floor.clone()];
+        let mut world = World::new(400.0, &floor);
+        world.drag_to(400.0, 300.0);
+        world.release();
+        for (dt, scale) in [
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+            (1.0 / 60.0, f64::NAN),
+            (1.0 / 60.0, 0.0),
+            (1.0 / 60.0, -2.0),
+        ] {
+            world.step(&surfaces, dt, scale);
+            world.patrol(&surfaces, dt, scale);
+            assert!(world.x.is_finite() && world.y.is_finite(), "dt={dt} scale={scale}");
+            assert!(world.vx.is_finite() && world.vy.is_finite());
+        }
+        advance(&mut world, &surfaces, 240);
+        assert!((world.y - 900.0).abs() < 1e-6);
+        world.drag_move(500.0, 400.0, 1.0 / 60.0, 1.0);
+        world.drag_move(520.0, 400.0, f64::NAN, f64::NAN);
+        world.release();
+        advance(&mut world, &surfaces, 240);
+        assert!(world.x.is_finite() && (world.y - 900.0).abs() < 1e-6);
     }
 
     fn drag_path(world: &mut World, points: &[(f64, f64)]) {

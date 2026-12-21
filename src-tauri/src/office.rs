@@ -109,13 +109,13 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    fs::create_dir_all(path.parent().ok_or("找不到办公设置目录")?).map_err(|e| e.to_string())?;
+    let saving = |e: &dyn std::fmt::Display| format!("办公设置没保存上：{e}");
+    fs::create_dir_all(path.parent().ok_or("找不到办公设置目录")?).map_err(|e| saving(&e))?;
     let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
-    fs::write(&temp, serde_json::to_vec(value).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    fs::write(&temp, serde_json::to_vec(value).map_err(|e| saving(&e))?).map_err(|e| saving(&e))?;
     fs::rename(&temp, path).map_err(|e| {
         let _ = fs::remove_file(temp);
-        e.to_string()
+        saving(&e)
     })
 }
 
@@ -563,7 +563,7 @@ fn workspace_data(dir: &Path, path: &str) -> Result<PathBuf, String> {
     identifier(&id)?;
     write_json(&dir.join("workspace-ids.json"), &registry)?;
     let result = dir.join("workspaces").join(id);
-    fs::create_dir_all(&result).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&result).map_err(|e| format!("无法创建办公数据目录：{e}"))?;
     Ok(result)
 }
 
@@ -576,8 +576,10 @@ fn launch_crush(
     pipe_name: &str,
     key: &str,
 ) -> Result<Child, String> {
-    let log = File::create(log).map_err(|e| e.to_string())?;
-    let stderr = log.try_clone().map_err(|e| e.to_string())?;
+    let log = File::create(log).map_err(|e| format!("无法创建办公助手日志：{e}"))?;
+    let stderr = log
+        .try_clone()
+        .map_err(|e| format!("无法创建办公助手日志：{e}"))?;
     Command::new(executable)
         .args(["server", "--host", &format!("npipe:////./pipe/{pipe_name}")])
         .current_dir(dir)

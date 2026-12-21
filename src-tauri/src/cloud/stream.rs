@@ -206,6 +206,25 @@ pub(super) fn extract_salvaged_speech(raw: &str) -> Option<String> {
     None
 }
 
+/// 流里的 error 帧、或者服务端忽略 stream 直接回的错误 JSON，把对方给的原因带给用户。
+fn error_detail(value: &Value) -> Option<String> {
+    let error = value.get("error").filter(|e| !e.is_null())?;
+    let detail = error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str())
+        .map(|s| sanitize_prompt_field(s, 120))
+        .unwrap_or_default();
+    Some(if detail.is_empty() {
+        "云端生成中断，请重试".into()
+    } else {
+        format!("云端模型报错：{detail}")
+    })
+}
+
+/// 不像 SSE 的正文最多留这么多，用来兜底“服务端不支持流式、直接回整段 JSON”
+const MAX_PLAIN_BYTES: usize = 256 * 1024;
+
 #[derive(Default)]
 struct Sse {
     line: Vec<u8>,
@@ -217,6 +236,10 @@ struct Sse {
     stopped: bool,
     done: bool,
     wire_bytes: usize,
+    /// 收到过 `data:` 行，说明对方确实在按 SSE 回
+    seen_data: bool,
+    /// 还没见到 `data:` 之前的普通正文（可能是一整段 JSON）
+    plain: String,
 }
 
 impl Sse {
@@ -230,19 +253,69 @@ impl Sse {
                 self.line.push(b);
                 continue;
             }
-            let line = std::str::from_utf8(&self.line)
-                .map_err(|_| "云端回复编码无效")?
-                .trim_end_matches('\r');
-            if line.is_empty() {
-                if !self.event.is_empty() {
-                    let data = std::mem::take(&mut self.event);
-                    self.frame(data.trim_end(), emit)?;
-                }
-            } else if let Some(data) = line.strip_prefix("data:") {
-                self.event.push_str(data.strip_prefix(' ').unwrap_or(data));
-                self.event.push('\n');
+            self.take_line(emit)?;
+        }
+        Ok(())
+    }
+
+    fn take_line(&mut self, emit: &mut impl FnMut(DeltaKind, &str)) -> Result<(), String> {
+        let bytes = std::mem::take(&mut self.line);
+        let line = std::str::from_utf8(&bytes)
+            .map_err(|_| "云端回复编码无效")?
+            .trim_end_matches('\r');
+        if line.is_empty() {
+            if !self.event.is_empty() {
+                let data = std::mem::take(&mut self.event);
+                self.frame(data.trim_end(), emit)?;
             }
-            self.line.clear();
+        } else if let Some(data) = line.strip_prefix("data:") {
+            self.seen_data = true;
+            self.event.push_str(data.strip_prefix(' ').unwrap_or(data));
+            self.event.push('\n');
+        } else if !self.seen_data
+            && !line.starts_with(':')
+            && self.plain.len() + line.len() < MAX_PLAIN_BYTES
+        {
+            self.plain.push_str(line);
+            self.plain.push('\n');
+        }
+        self.line = bytes;
+        self.line.clear();
+        Ok(())
+    }
+
+    /// 连接结束：把没有换行收尾的最后一行、没有空行收尾的最后一帧补处理掉；
+    /// 对方根本没按 SSE 回时，试着把整段正文当普通（非流式）回复解析。
+    fn end(&mut self, emit: &mut impl FnMut(DeltaKind, &str)) -> Result<(), String> {
+        if !self.line.is_empty() {
+            self.take_line(emit)?;
+        }
+        if !self.event.is_empty() {
+            let data = std::mem::take(&mut self.event);
+            self.frame(data.trim_end(), emit)?;
+        }
+        if self.seen_data || self.plain.trim().is_empty() {
+            return Ok(());
+        }
+        let Ok(value) = serde_json::from_str::<Value>(self.plain.trim()) else {
+            return Ok(());
+        };
+        if let Some(err) = error_detail(&value) {
+            return Err(err);
+        }
+        let choice = &value["choices"][0];
+        if let Some(content) = choice["message"]["content"].as_str() {
+            if content.len() > MAX_REPLY_BYTES {
+                return Err("云端回复太大".into());
+            }
+            self.raw = content.to_owned();
+            let speech = self.speech.update(&self.raw);
+            if !speech.is_empty() {
+                self.speech_acc.push_str(&speech);
+                emit(DeltaKind::Speech, &speech);
+            }
+            self.stopped = matches!(choice["finish_reason"].as_str(), None | Some("stop"));
+            self.done = true;
         }
         Ok(())
     }
@@ -256,8 +329,8 @@ impl Sse {
             return Ok(());
         }
         let value: Value = serde_json::from_str(data).map_err(|_| "云端流式回复格式无效")?;
-        if value.get("error").is_some() {
-            return Err("云端生成中断，请重试".into());
+        if let Some(err) = error_detail(&value) {
+            return Err(err);
         }
         let choice = &value["choices"][0];
         let delta = &choice["delta"];
@@ -311,7 +384,9 @@ pub(super) async fn receive(
         };
         sse.push(&chunk, &mut emit)?;
     }
-    if !sse.done || !sse.stopped {
+    sse.end(&mut emit)?;
+    // 收到 finish_reason 就算生成完整；有的兼容服务不发 [DONE] 直接断开
+    if !sse.stopped {
         return Err("云端回复中断，请重试".into());
     }
     match parse_reply(&sse.raw, context) {
@@ -376,6 +451,46 @@ mod tests {
             assert_eq!(reply.speech.as_deref(), Some("你好呀，这里是小黑！"));
             assert!(reply.action.is_none());
         });
+    }
+
+    fn run(body: &str) -> Result<CompanionReply, String> {
+        let body = body.to_owned();
+        tauri::async_runtime::block_on(async move {
+            let response = reqwest::Response::from(hyper::Response::new(body));
+            receive(response, ReplyContext::default(), |_, _| {}).await
+        })
+    }
+
+    #[test]
+    fn finished_stream_without_done_marker_or_trailing_blank_line_is_accepted() {
+        // 有些兼容 OpenAI 的服务发完 finish_reason 就直接断开，不发 [DONE]，最后一行也可能没有空行
+        let c1 = json!({"choices":[{"delta":{"content":"{\"speech\":\"好的\"}"}}]});
+        let c2 = json!({"choices":[{"delta":{},"finish_reason":"stop"}]});
+        let reply = run(&format!("data: {c1}\n\ndata: {c2}")).unwrap();
+        assert_eq!(reply.speech.as_deref(), Some("好的"));
+        // 没有 finish_reason 就断开仍然算中断
+        assert!(run(&format!("data: {c1}\n\n")).is_err());
+    }
+
+    #[test]
+    fn null_error_field_is_ignored_and_real_stream_errors_keep_the_reason() {
+        let c1 = json!({"error":null,"choices":[{"delta":{"content":"{\"speech\":\"嗨\"}"},"finish_reason":"stop"}]});
+        assert_eq!(run(&format!("data: {c1}\n\ndata: [DONE]\n\n")).unwrap().speech.as_deref(), Some("嗨"));
+        let bad = json!({"error":{"message":"Rate limit reached for model"}});
+        let err = run(&format!("data: {bad}\n\n")).err().unwrap();
+        assert!(err.contains("Rate limit reached"), "{err}");
+    }
+
+    #[test]
+    fn provider_that_ignores_stream_flag_still_gets_answered() {
+        // 服务端不支持流式、直接回一整段 JSON（或 200 状态码里装着错误）时不要只报“中断”
+        let whole = json!({"choices":[{"message":{"content":"{\"speech\":\"整段回复\"}"},"finish_reason":"stop"}]});
+        assert_eq!(run(&whole.to_string()).unwrap().speech.as_deref(), Some("整段回复"));
+        let pretty = serde_json::to_string_pretty(&whole).unwrap();
+        assert_eq!(run(&pretty).unwrap().speech.as_deref(), Some("整段回复"));
+        let error = json!({"error":{"message":"model not found: deepseek-chatt"}});
+        let err = run(&error.to_string()).err().unwrap();
+        assert!(err.contains("model not found"), "{err}");
     }
 
     #[test]
