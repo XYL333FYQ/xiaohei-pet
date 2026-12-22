@@ -1,4 +1,6 @@
-use crate::desktop_world::{Action, MotionEvent, PatrolConfig, Surface, SurfaceKind, World};
+use crate::desktop_world::{
+    Action, DragGrip, MotionEvent, PatrolConfig, Screen, Surface, SurfaceKind, World,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -31,6 +33,8 @@ struct Runtime {
     paused: bool,
     autonomy_disabled: bool,
     surfaces: Vec<Surface>,
+    screens: Vec<Screen>,
+    grip: Option<DragGrip>,
     windows: HashMap<isize, WindowIdentity>,
     next_window_id: u64,
 }
@@ -86,6 +90,18 @@ impl DesktopState {
         };
         let pet_scale = self.guard().pet_scale;
         let mut floors = Vec::new();
+        let screens = monitors
+            .iter()
+            .map(|monitor| {
+                let (at, size) = (monitor.position(), monitor.size());
+                Screen {
+                    left: at.x,
+                    top: at.y,
+                    right: at.x.saturating_add(size.width as i32),
+                    bottom: at.y.saturating_add(size.height as i32),
+                }
+            })
+            .collect::<Vec<_>>();
         for monitor in monitors {
             let rect = *monitor.work_area();
             let left = rect.position.x;
@@ -114,6 +130,7 @@ impl DesktopState {
             });
         let half_width = 180.0 * window.scale_factor().unwrap_or(1.0);
         let mut state = self.guard();
+        state.screens = screens;
         if state.world.is_none() {
             if let Some(floor) = current
                 .and_then(|(left, top)| {
@@ -182,6 +199,29 @@ impl DesktopState {
                 .take(28),
         );
         state.surfaces = surfaces;
+    }
+
+    /// 拖拽中这一帧小黑脚底该在哪里（物理像素）。`anchor` 是按下时指针在窗口里的逻辑坐标。
+    pub fn drag_feet(
+        &self,
+        anchor: (f64, f64),
+        cursor: (f64, f64),
+        size: (f64, f64),
+        scale: f64,
+    ) -> (f64, f64) {
+        let mut state = self.guard();
+        let Runtime { screens, grip, .. } = &mut *state;
+        let mut current = grip
+            .filter(|grip| grip.anchor() == anchor)
+            .unwrap_or_else(|| DragGrip::new(anchor));
+        let feet = current.feet(cursor, size, scale, screens);
+        *grip = Some(current);
+        feet
+    }
+
+    /// 松手后忘掉抓握点，下次按下重新算
+    pub fn end_drag(&self) {
+        self.guard().grip = None;
     }
 
     pub fn frame(
@@ -560,5 +600,26 @@ mod tests {
             exposed_spans(&rect(-250, 200, 410, 700), &[], &screens),
             [(-250, 410)]
         );
+    }
+
+    #[test]
+    fn a_window_across_two_screens_is_checked_against_each_screen_separately() {
+        // 左屏 100%（顶上要留 248px），右屏 150%（要留 372px）、整体低 200px；左屏在负坐标
+        let screens = [
+            (Surface::floor("left".into(), -1920, 0, 1032, 0), 248),
+            (Surface::floor("right".into(), 0, 2880, 1928, 200), 372),
+        ];
+        // 左半边够高、右半边头会顶出屏幕：只能站左半边
+        assert_eq!(
+            exposed_spans(&rect(-400, 400, 600, 900), &[], &screens),
+            [(-400, 0)]
+        );
+        // 往下挪以后两边都能站，但仍按屏幕分成两段
+        assert_eq!(
+            exposed_spans(&rect(-400, 600, 600, 900), &[], &screens),
+            [(-400, 0), (0, 600)]
+        );
+        // 最大化窗口顶着屏幕上沿，哪边都站不下
+        assert!(exposed_spans(&rect(0, 200, 2880, 1928), &[], &screens).is_empty());
     }
 }
