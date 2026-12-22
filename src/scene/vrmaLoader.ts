@@ -347,3 +347,40 @@ export function clearVrmaCache(): void {
   urlAnimationCache.clear();
   customAnimationCache.clear();
 }
+
+const FROZEN_EPS = 1e-6;
+
+function isFrozenTrack(track: THREE.KeyframeTrack): boolean {
+  const size = track.getValueSize();
+  const values = track.values;
+  if (values.length <= size) return true;
+  for (let k = size; k < values.length; k += size) {
+    let same = true;
+    let negated = size === 4;
+    for (let i = 0; i < size; i++) {
+      if (Math.abs(values[k + i] - values[i]) > FROZEN_EPS) same = false;
+      if (Math.abs(values[k + i] + values[i]) > FROZEN_EPS) negated = false;
+    }
+    if (!same && !negated) return false;
+  }
+  return true;
+}
+
+/**
+ * 去掉「整段一动不动」的骨骼轨道（只限 nodeNames 里那些每帧都会先被重置回待机基姿的骨骼）。
+ *
+ * three.js 的 PropertyMixer 只在混合结果和上一帧不一样时才写回骨骼。我们每帧先把这些骨骼
+ * 重置成待机基姿再跑 mixer，于是常量轨道平时根本写不进去（实际显示的是待机基姿），
+ * 只有片段开头和每次循环回绕的那一两帧数值有细微变化才写进去——
+ * 表现为每 6 秒 idle 循环一次时双脚往里一缩再弹回、手腕抖一下，以及每个动作开头闪一帧。
+ * 直接去掉这些常量轨道，让它们始终是平时看到的待机基姿，接缝就没了，平时的样子不变。
+ */
+export function dropFrozenTracks(clip: THREE.AnimationClip, nodeNames: ReadonlySet<string>): THREE.AnimationClip {
+  clip.tracks = clip.tracks.filter(track => {
+    const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(track.name);
+    if (!nodeNames.has(nodeName)) return true;
+    if (propertyName !== 'quaternion' && propertyName !== 'position') return true;
+    return !isFrozenTrack(track);
+  });
+  return clip;
+}

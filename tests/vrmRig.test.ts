@@ -529,7 +529,10 @@ describe('loadVrmRig', () => {
 
     // Verify happy_squint closes Blink morph target [0] without triggering mouth A [1]
     adapter.applyPose(createPose({ eye: 'happy_squint' }));
+    // 眼皮约 0.2 秒眯上（不再一帧之内啪地闭上）
     adapter.update(0.016);
+    expect(mesh.morphTargetInfluences![0]).toBeLessThan(0.8);
+    for (let i = 0; i < 18; i++) adapter.update(1 / 60);
     expect(mesh.morphTargetInfluences![0]).toBeGreaterThanOrEqual(0.8);
     expect(mesh.morphTargetInfluences![1]).toBe(0);
 
@@ -642,10 +645,13 @@ describe('loadVrmRig', () => {
     expect(upperLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
     expect(lowerLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
 
-    // Sleep must bow head and set blink = 1.0
+    // Sleep must bow head and close the eyes: first drowsy half-closed, fully shut within ~2.5 s
     adapter.setBaseAnim('sleep');
     for (let i = 0; i < 30; i++) adapter.update(1 / 60);
     expect(head.quaternion.angleTo(identity)).toBeGreaterThan(0.15);
+    expect(mesh.morphTargetInfluences![0]).toBeGreaterThan(0.4);
+    expect(mesh.morphTargetInfluences![0]).toBeLessThan(0.75);
+    for (let i = 0; i < 150; i++) adapter.update(1 / 60);
     expect(mesh.morphTargetInfluences![0]).toBe(1);
 
     // Walk / stretch stay finite and grounded
@@ -896,7 +902,7 @@ describe('loadVrmRig', () => {
       expect(lowerLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
 
       adapter.setBaseAnim('sleep');
-      adapter.update(0.016);
+      for (let i = 0; i < 180; i++) adapter.update(1 / 60);
       expect(faceMesh.morphTargetInfluences![0]).toBe(1);
 
       // Ears & tail update matrices even with matrixAutoUpdate=false on SpringBone joints

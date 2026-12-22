@@ -44,6 +44,11 @@ export function blinkShape(t: number): number {
 export interface BlinkScheduler {
   /** 推进时间并返回当前自动眨眼权重 0..1。 */
   update(dt: number): number;
+  /**
+   * 在 delaySec 秒后插一次眨眼（double 为连眨两下），之后照常随机。
+   * 正在眨的那一下不会被打断；刚醒来、视线大幅跳开时用。
+   */
+  trigger(delaySec?: number, double?: boolean): void;
 }
 
 /**
@@ -68,6 +73,75 @@ export function createBlinkScheduler(rng: Rng = Math.random): BlinkScheduler {
       let weight = 0;
       for (const start of starts) weight = Math.max(weight, blinkShape(clock - start));
       return weight;
+    },
+    trigger(delaySec = 0, double = false): void {
+      const at = clock + (Number.isFinite(delaySec) && delaySec > 0 ? delaySec : 0);
+      // 眼睛正闭着 / 正在眨：不再插一下，免得一次眨眼被拉长
+      const current = starts.filter(start => clock >= start && clock < start + BLINK_SEC);
+      if (current.length && at < current[current.length - 1] + BLINK_SEC) return;
+      starts = [...current, at];
+      if (double) starts.push(at + BLINK_SEC + DOUBLE_BLINK_GAP_SEC);
+      nextStart = starts[starts.length - 1] + BLINK_SEC + range(rng, 2.2, 5.6);
+    },
+  };
+}
+
+/**
+ * 说话时的嘴型节奏：一个个长短、开合大小都不一样的「音节」，
+ * 每说 3～7 个音节停顿一下（像词与词、句读之间换气），而不是固定频率的正弦开合。
+ * 只输出 0..1 的目标开口度；平滑、上限和说完闭嘴由调用方处理。
+ */
+export interface SpeechMouth {
+  /** speaking=false 时立刻回到 0，下次开口从新的一个词开始。 */
+  update(dt: number, speaking: boolean): number;
+}
+
+export function createSpeechMouth(rng: Rng = Math.random): SpeechMouth {
+  let t = 0;
+  let syllableSec = 0;
+  let peak = 0;
+  let pause = false;
+  let untilPause = 0;
+
+  const nextSyllable = () => {
+    if (untilPause <= 0) {
+      // 停顿：嘴合上一小会儿
+      pause = true;
+      syllableSec = range(rng, 0.12, 0.3);
+      peak = 0;
+      untilPause = 3 + Math.floor(rng() * 5);
+      return;
+    }
+    pause = false;
+    untilPause -= 1;
+    syllableSec = range(rng, 0.14, 0.26);
+    // 大多数音节中等开口，偶尔张大（a/o 一类），偶尔只是轻轻一动
+    const r = rng();
+    peak = r < 0.18 ? range(rng, 0.22, 0.38) : r > 0.85 ? range(rng, 0.8, 1) : range(rng, 0.45, 0.75);
+  };
+
+  const begin = () => {
+    t = 0;
+    untilPause = 2 + Math.floor(rng() * 4);
+    nextSyllable();
+  };
+  begin();
+
+  return {
+    update(dt: number, speaking: boolean): number {
+      if (!speaking) {
+        begin();
+        return 0;
+      }
+      if (dt > 0 && Number.isFinite(dt)) t += dt;
+      while (t >= syllableSec) {
+        t -= syllableSec;
+        nextSyllable();
+      }
+      if (pause) return 0;
+      // 张嘴快、合嘴稍慢：sin 曲线前半段抬得更早
+      const u = t / syllableSec;
+      return peak * Math.sin(Math.PI * Math.pow(u, 0.8));
     },
   };
 }
@@ -123,5 +197,26 @@ export function createEarFlickScheduler(rng: Rng = Math.random): EarFlickSchedul
       }
       return state;
     },
+  };
+}
+
+export interface IdleDrift {
+  headRoll: number;
+  headYaw: number;
+  headPitch: number;
+  spineRoll: number;
+}
+
+/**
+ * 待机时叠在动捕上的「发呆漂移」（弧度）：脑袋偶尔歪一点、转一点，上身重心左右慢慢挪。
+ * idle.vrma 本身是左右完全对称的 6 秒循环，脑袋一直正对正前方，看久了像定格；
+ * 这里用几条频率互不成整数比的慢正弦叠加，永远不会出现循环接缝，幅度只有 1～3 度，安静不抽动。
+ */
+export function idleDrift(t: number): IdleDrift {
+  return {
+    headRoll: 0.034 * Math.sin(0.31 * t + 0.4) + 0.016 * Math.sin(0.73 * t + 1.9),
+    headYaw: 0.038 * Math.sin(0.23 * t + 2.2) + 0.014 * Math.sin(0.61 * t + 0.3),
+    headPitch: 0.012 * Math.sin(0.41 * t + 0.7),
+    spineRoll: 0.013 * Math.sin(0.19 * t + 1.1) + 0.006 * Math.sin(0.47 * t + 2.6),
   };
 }
