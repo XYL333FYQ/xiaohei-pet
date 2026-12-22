@@ -227,14 +227,14 @@ export const AppleSwitch: React.FC<AppleSwitchProps> = ({
           className="peer sr-only"
         />
         <span
-          className="h-full w-full rounded-full transition-colors duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent)]"
+          className="apple-switch-track h-full w-full rounded-full transition-colors duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent)]"
           style={{
             background: checked ? 'var(--accent)' : 'var(--switch-off)',
           }}
         />
         <span
           style={{ boxShadow: '0 1px 3px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.06)' }}
-          className={`pointer-events-none absolute left-[2px] h-[18px] w-[18px] rounded-full bg-white transition-transform duration-200 ${
+          className={`apple-switch-thumb pointer-events-none absolute left-[2px] h-[18px] w-[18px] rounded-full bg-white transition-transform duration-200 ${
             checked ? 'translate-x-[16px]' : 'translate-x-0'
           }`}
         />
@@ -359,7 +359,7 @@ export const StatusDot: React.FC<{
           style={{ background: colorMap[tone] }}
         />
       )}
-      <span className="relative inline-flex h-2 w-2 rounded-full" style={{ background: colorMap[tone] }} />
+      <span className="apple-dot relative inline-flex h-2 w-2 rounded-full" style={{ background: colorMap[tone] }} />
     </span>
   );
 };
@@ -396,6 +396,7 @@ export function AppleSelect<T extends string = string>({
   const [focusedIdx, setFocusedIdx] = useState(0);
   const focusedIdxRef = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const listboxId = useId();
 
   const selectedIndex = Math.max(
@@ -410,10 +411,19 @@ export function AppleSelect<T extends string = string>({
     setFocusedIdx(resolved);
   };
 
+  /** 只在键盘移动和刚打开时滚；鼠标移上去时不滚，免得列表自己跑 */
+  const revealOption = (idx: number): void => {
+    const option = listRef.current?.children[idx] as HTMLElement | undefined;
+    option?.scrollIntoView?.({ block: 'nearest' });
+  };
+
   useEffect(() => {
     if (!open) return;
     focusedIdxRef.current = selectedIndex;
     setFocusedIdx(selectedIndex);
+    // 下拉菜单靠近面板底部时会落在看不见的地方：打开后把它滚进来，并停在已选的那一项
+    listRef.current?.scrollIntoView?.({ block: 'nearest' });
+    revealOption(selectedIndex);
   }, [open, selectedIndex]);
 
   useEffect(() => {
@@ -428,6 +438,7 @@ export function AppleSelect<T extends string = string>({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        return;
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         updateFocusedIdx((prev) => (options.length ? (prev + 1) % options.length : 0));
@@ -449,7 +460,12 @@ export function AppleSelect<T extends string = string>({
           onChange(picked.value);
           setOpen(false);
         }
+        return;
+      } else {
+        return;
       }
+      // 列表比框高时，方向键选到的那一项要跟着滚出来
+      revealOption(focusedIdxRef.current);
     };
     window.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -487,6 +503,7 @@ export function AppleSelect<T extends string = string>({
 
       {open && (
         <ul
+          ref={listRef}
           id={listboxId}
           role="listbox"
           aria-label={ariaLabel}
@@ -504,7 +521,11 @@ export function AppleSelect<T extends string = string>({
                 key={`${opt.value}-${idx}`}
                 role="option"
                 aria-selected={active}
-                onMouseEnter={() => updateFocusedIdx(idx)}
+                data-highlighted={highlighted ? 'true' : undefined}
+                // 用 move 不用 enter：键盘滚动列表时，停着不动的鼠标会触发 enter，把选中项抢走
+                onMouseMove={() => {
+                  if (idx !== focusedIdxRef.current) updateFocusedIdx(idx);
+                }}
                 onClick={() => {
                   onChange(opt.value);
                   setOpen(false);
@@ -512,7 +533,7 @@ export function AppleSelect<T extends string = string>({
                 className="flex cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-[13px] transition-colors"
                 // macOS 菜单：鼠标所在那一项整块变成强调色、白字；选中的项打勾
                 style={{
-                  background: highlighted ? 'var(--accent)' : 'transparent',
+                  background: highlighted ? 'var(--accent-fill)' : 'transparent',
                   color: highlighted ? '#ffffff' : 'var(--text-primary)',
                   fontWeight: active ? 600 : 400,
                 }}
@@ -523,7 +544,7 @@ export function AppleSelect<T extends string = string>({
                     <div
                       className="truncate text-[11px]"
                       style={{
-                        color: highlighted ? 'rgba(255, 255, 255, 0.82)' : 'var(--text-secondary)',
+                        color: highlighted ? '#ffffff' : 'var(--text-secondary)',
                         fontWeight: 400,
                       }}
                     >
@@ -535,7 +556,7 @@ export function AppleSelect<T extends string = string>({
                   <Check
                     className="h-3.5 w-3.5 shrink-0"
                     strokeWidth={2.5}
-                    style={{ color: highlighted ? '#ffffff' : 'var(--accent)' }}
+                    style={{ color: highlighted ? '#ffffff' : 'var(--accent-text)' }}
                   />
                 )}
               </li>

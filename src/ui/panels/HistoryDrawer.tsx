@@ -219,7 +219,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                         onClick={() => onSelect(c.id)}
                         className="flex min-w-0 flex-1 items-center justify-between rounded-[12px] px-3 py-2 text-left text-[13px] transition-colors"
                         style={{
-                          color: current ? 'var(--accent)' : 'var(--text-primary)',
+                          color: current ? 'var(--accent-text)' : 'var(--text-primary)',
                           fontWeight: current ? 600 : 400,
                         }}
                       >
@@ -234,7 +234,8 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                               disabled={busyId === c.id}
                               onClick={() => void commitDelete(c.id)}
                               className="rounded-[8px] px-2 py-1 text-[11px] font-medium"
-                              style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                              // 当前对话那一行本来就有浅蓝底，再叠浅红会发脏、字也看不清，用实色底
+                              style={{ background: 'var(--bg-card)', color: 'var(--danger)', boxShadow: 'var(--shadow-sm)' }}
                             >
                               确认删除
                             </button>

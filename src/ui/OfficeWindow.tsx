@@ -207,7 +207,7 @@ const CollapsibleToolOutput: React.FC<{ msg: OfficeMessage }> = ({ msg }) => {
         ) : (
           <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
         )}
-        <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+        <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-text)' }} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2 text-[12px] font-medium">
             <span className="truncate">{titleLabel}</span>
@@ -241,11 +241,11 @@ const CollapsibleToolOutput: React.FC<{ msg: OfficeMessage }> = ({ msg }) => {
               {msg.tools.map((tool, i) => (
                 <span
                   key={`${msg.id}-t-${i}`}
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono"
+                  className="inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono"
                   style={{ background: 'var(--bg-canvas)', color: 'var(--text-secondary)' }}
                 >
-                  <Terminal className="h-3 w-3" />
-                  <span>{tool}</span>
+                  <Terminal className="h-3 w-3 shrink-0" />
+                  <span className="min-w-0 truncate" title={tool}>{tool}</span>
                 </span>
               ))}
             </div>
@@ -443,7 +443,7 @@ const QuestionCard: React.FC<{
       <div className="flex min-w-0 items-start gap-2.5">
         <div
           className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
-          style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+          style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
         >
           <HelpCircle className="h-4 w-4" />
         </div>
@@ -476,7 +476,7 @@ const QuestionCard: React.FC<{
             key={item.id}
             className="apple-card flex flex-col gap-2 p-3"
           >
-            <legend className="px-1 text-[13px] font-medium">{item.question}</legend>
+            <legend className="max-w-full px-1 text-[13px] font-medium [overflow-wrap:anywhere]">{item.question}</legend>
             {item.description && (
               <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
                 {item.description}
@@ -503,9 +503,9 @@ const QuestionCard: React.FC<{
                         required={!multi}
                         checked={checked}
                         onChange={() => toggleChoice(item.id, choice.id, multi)}
-                        className="accent-[var(--accent)]"
+                        className="shrink-0 accent-[var(--accent)]"
                       />
-                      <span>{choice.label}</span>
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{choice.label}</span>
                     </label>
                   );
                 })}
@@ -867,7 +867,7 @@ const OfficeWindowApp: React.FC<{
         <div className="flex items-center gap-2.5">
           <div
             className="flex h-7 w-7 items-center justify-center rounded-[8px]"
-            style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
           >
             <Briefcase className="h-4 w-4" />
           </div>
@@ -890,7 +890,9 @@ const OfficeWindowApp: React.FC<{
           <button
             type="button"
             onClick={() => {
-              reviewRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+              // 系统设了“减少动画”就直接跳过去，不滑动
+              const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+              reviewRef.current?.scrollIntoView({ block: 'nearest', behavior: still ? 'auto' : 'smooth' });
               reviewRef.current?.querySelector<HTMLElement>('button, input, textarea')?.focus();
             }}
             className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
@@ -903,10 +905,14 @@ const OfficeWindowApp: React.FC<{
       </header>
 
       {/* -------- 双栏主体 -------- */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
-        {/* ---- 左侧边栏 ---- */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden sm:flex-row">
+        {/*
+          ---- 左侧边栏 ----
+          窗口最窄能缩到 720px，断点要比它小，否则左栏会叠到上面、把右边的对话区整个挤出窗口。
+          系统文字放大后更窄时才上下排，这时左栏最多占一小半，自己滚动。
+        */}
         <aside
-          className="apple-scroll xoffice-sidebar flex shrink-0 flex-col gap-3.5 overflow-y-auto border-b p-3.5 md:w-[276px] md:border-r md:border-b-0"
+          className="apple-scroll xoffice-sidebar flex max-h-[42%] shrink-0 flex-col gap-3.5 overflow-y-auto border-b p-3.5 sm:max-h-none sm:w-[260px] sm:border-r sm:border-b-0 md:w-[276px]"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
         >
           {/* 工作目录 */}
@@ -1139,7 +1145,7 @@ const OfficeWindowApp: React.FC<{
                       className="w-full truncate rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors disabled:opacity-50"
                       style={{
                         background: active ? 'var(--accent-soft)' : 'transparent',
-                        color: active ? 'var(--accent)' : 'var(--text-primary)',
+                        color: active ? 'var(--accent-text)' : 'var(--text-primary)',
                         fontWeight: active ? 600 : 400,
                       }}
                     >
@@ -1242,7 +1248,7 @@ const OfficeWindowApp: React.FC<{
                   {officeKeyState(provider.hasKey, sourceShared)}
                 </p>
                 {providerNotice && (
-                  <p className="text-[12px]" style={{ color: 'var(--accent)' }}>
+                  <p className="text-[12px]" style={{ color: 'var(--accent-text)' }}>
                     {providerNotice}
                   </p>
                 )}
@@ -1429,14 +1435,14 @@ const OfficeWindowApp: React.FC<{
                           {msg.tools.map((tool, i) => (
                             <span
                               key={`${msg.id}-t-${i}`}
-                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono"
+                              className="inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono"
                               style={{
-                                background: isUser ? 'rgba(255,255,255,0.18)' : 'var(--bg-canvas)',
+                                background: isUser ? 'rgba(0,0,0,0.18)' : 'var(--bg-canvas)',
                                 color: isUser ? '#fff' : 'var(--text-secondary)',
                               }}
                             >
-                              <Terminal className="h-3 w-3" />
-                              <span>{tool}</span>
+                              <Terminal className="h-3 w-3 shrink-0" />
+                              <span className="min-w-0 truncate" title={tool}>{tool}</span>
                             </span>
                           ))}
                         </div>
@@ -1586,11 +1592,11 @@ const OfficeWindowApp: React.FC<{
                   {promptTooLong}
                 </p>
               )}
-              <div className="xoffice-actions mt-1.5 flex items-center justify-between gap-2">
+              <div className="xoffice-actions mt-1.5 flex flex-wrap items-center justify-between gap-2">
                 <span className="xoffice-keyhint text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
                   Enter 发送 · Shift+Enter 换行
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="ml-auto flex items-center gap-2 whitespace-nowrap">
                   <button
                     type="button"
                     disabled={pending || !view.busy || !view.connected}

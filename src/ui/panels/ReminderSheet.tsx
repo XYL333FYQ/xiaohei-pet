@@ -104,7 +104,7 @@ export const ReminderSheet: React.FC<ReminderSheetProps> = ({ open, onClose }) =
                 className="rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors"
                 style={
                   minutes === String(m)
-                    ? { background: 'var(--accent)', color: '#fff' }
+                    ? { background: 'var(--accent-fill)', color: '#fff' }
                     : { background: 'var(--fill-control)', color: 'var(--text-primary)' }
                 }
               >

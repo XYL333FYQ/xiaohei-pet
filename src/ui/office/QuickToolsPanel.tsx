@@ -131,7 +131,7 @@ export const QuickToolsPanel: React.FC<{
         className="flex w-full items-center justify-between px-3 py-2.5 text-[13px] font-semibold"
       >
         <span className="inline-flex items-center gap-1.5">
-          <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+          <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent-text)' }} />
           <span>离线小工具（不用联网）</span>
         </span>
         {open ? (
@@ -177,7 +177,7 @@ export const QuickToolsPanel: React.FC<{
                 className="flex-1 rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors"
                 style={{
                   background: tab === key ? 'var(--accent-soft)' : 'var(--fill-control)',
-                  color: tab === key ? 'var(--accent)' : 'var(--text-secondary)',
+                  color: tab === key ? 'var(--accent-text)' : 'var(--text-secondary)',
                 }}
               >
                 {label}
@@ -239,7 +239,7 @@ export const QuickToolsPanel: React.FC<{
                           type="button"
                           onClick={() => revealItem(f.relPath)}
                           className="truncate text-left text-[11px] font-mono underline-offset-2 hover:underline"
-                          style={{ color: 'var(--accent)' }}
+                          style={{ color: 'var(--accent-text)' }}
                         >
                           {f.relPath} ({formatBytes(f.bytes)})
                         </button>
@@ -306,7 +306,7 @@ export const QuickToolsPanel: React.FC<{
                       onClick={() => revealItem(m.relPath)}
                       className="flex flex-col rounded-[8px] px-1.5 py-1 text-left hover:bg-[var(--bg-surface)]"
                     >
-                      <span className="truncate text-[11px] font-mono" style={{ color: 'var(--accent)' }}>
+                      <span className="truncate text-[11px] font-mono" style={{ color: 'var(--accent-text)' }}>
                         {m.relPath}:{m.line}
                       </span>
                       <span className="truncate text-[11px]" style={{ color: 'var(--text-secondary)' }}>

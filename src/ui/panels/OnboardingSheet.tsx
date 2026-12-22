@@ -48,7 +48,7 @@ export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
           <span
             data-field="step"
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
-            style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
           >
             <StepIcon className="h-3 w-3" aria-hidden="true" />
             <span>{`${step + 1} / ${GUIDE_STEPS.length}`}</span>
@@ -57,7 +57,7 @@ export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
             {GUIDE_STEPS.map((_, idx) => (
               <span
                 key={idx}
-                className="h-1.5 rounded-full transition-all duration-150"
+                className="apple-dot h-1.5 rounded-full transition-all duration-150"
                 style={{
                   width: idx === step ? '18px' : '6px',
                   background: idx === step ? 'var(--accent)' : 'var(--border-strong)',

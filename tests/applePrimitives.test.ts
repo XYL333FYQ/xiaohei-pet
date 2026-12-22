@@ -62,7 +62,7 @@ describe('ApplePrimitives', () => {
     // 悬停到第 3 项后按 Enter，校验 focusedIdxRef 同步生效
     React.act(() => {
       optionNodes[2].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-      optionNodes[2].dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      optionNodes[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
     });
     React.act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));

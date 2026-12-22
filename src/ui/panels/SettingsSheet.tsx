@@ -505,7 +505,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             >
               <div className="flex items-center justify-between text-[13px] font-medium">
                 <span>角色大小</span>
-                <output data-field="scale-value" className="tabular-nums" style={{ color: 'var(--accent)' }}>
+                <output data-field="scale-value" className="tabular-nums" style={{ color: 'var(--accent-text)' }}>
                   {Math.round(scaleDraft * 100)}%
                 </output>
               </div>
@@ -579,7 +579,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                         >
                           <span
                             className="text-[12px] font-semibold"
-                            style={{ color: active ? 'var(--accent)' : 'var(--text-primary)' }}
+                            style={{ color: active ? 'var(--accent-text)' : 'var(--text-primary)' }}
                           >
                             {preset.title}
                           </span>
@@ -597,7 +597,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     aria-expanded={customVisible}
                     onClick={() => setCustomBehaviorOpen((open) => !open)}
                     className="inline-flex items-center gap-1 self-start text-[12px] font-medium"
-                    style={{ color: currentPreset === 'custom' ? 'var(--accent)' : 'var(--text-secondary)' }}
+                    style={{ color: currentPreset === 'custom' ? 'var(--accent-text)' : 'var(--text-secondary)' }}
                   >
                     {customVisible ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                     <span>{currentPreset === 'custom' ? '自定义（正在使用）' : '自定义'}</span>
@@ -664,7 +664,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 ]}
               />
               {presence.quiet && (
-                <p data-field="focus-state" className="text-[12px]" style={{ color: 'var(--accent)' }}>
+                <p data-field="focus-state" className="text-[12px]" style={{ color: 'var(--accent-text)' }}>
                   专注中：小黑不走动、不主动说话
                 </p>
               )}
@@ -772,7 +772,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                       <button
                         type="submit"
                         disabled={shortcutBusyKey === action}
-                        className="apple-btn-secondary rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
+                        className="apple-btn-secondary shrink-0 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
                       >
                         保存
                       </button>
@@ -835,16 +835,16 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                             void emit('evt_preview_animation', { clipId: item.id }).catch(() => undefined);
                             setStatusMsg(`小黑正在试跳「${item.label}」`);
                           }}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] transition-colors hover:opacity-80"
+                          className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] transition-colors hover:opacity-80"
                           style={{
                             borderColor: 'var(--border-subtle)',
                             background: 'var(--bg-elevated)',
                             color: 'var(--text-primary)',
                           }}
                         >
-                          <Play className="h-2.5 w-2.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                          <span>{item.label}</span>
-                          <code className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          <Play className="h-2.5 w-2.5 shrink-0" style={{ color: 'var(--accent-text)' }} />
+                          <span className="min-w-0 truncate">{item.label}</span>
+                          <code className="min-w-0 truncate font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                             {item.id}
                           </code>
                         </button>
@@ -973,7 +973,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           className="rounded-full px-2.5 py-0.5 text-[12px] font-normal transition-colors"
                           style={{
                             background: modelInput === preset ? 'var(--accent-soft)' : 'var(--bg-subtle)',
-                            color: modelInput === preset ? 'var(--accent)' : 'var(--text-secondary)',
+                            color: modelInput === preset ? 'var(--accent-text)' : 'var(--text-secondary)',
                           }}
                         >
                           {preset}
@@ -1224,7 +1224,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                       data-field="memory-full-warning"
                       role="status"
                       className="rounded-[12px] px-3 py-2 text-[13px] leading-relaxed"
-                      style={{ background: 'var(--warning-soft)', color: 'var(--text-secondary)' }}
+                      style={{ background: 'var(--warning-soft)', color: 'var(--text-primary)' }}
                     >
                       {capacity.warning}
                     </p>
