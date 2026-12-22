@@ -118,4 +118,26 @@ describe('第 5 轮：真模型上的小动作', () => {
     expect(eye!.quaternion.angleTo(cursorGaze)).toBeLessThan(0.035);
     rig.dispose();
   });
+
+  it('nods the head slightly along with speech and comes back up after', async () => {
+    stubImageLoader();
+    vi.spyOn(Math, 'random').mockReturnValue(0.999);
+    const rig = await loadVrmRig(readPublic('models/xiaohei-black.vrm'), 'black');
+    const head = rig.root.getObjectByName('head') ?? rig.root.getObjectByName('Head');
+    expect(head).toBeTruthy();
+    for (let i = 0; i < 30; i++) rig.update(1 / 60);
+    const quiet = head!.quaternion.clone();
+    rig.setSpeechActive(true);
+    let maxDip = 0;
+    for (let i = 0; i < 120; i++) {
+      rig.update(1 / 60);
+      maxDip = Math.max(maxDip, head!.quaternion.angleTo(quiet));
+    }
+    expect(maxDip).toBeGreaterThan(THREE.MathUtils.degToRad(1.2));
+    expect(maxDip).toBeLessThan(THREE.MathUtils.degToRad(6));
+    rig.setSpeechActive(false);
+    for (let i = 0; i < 90; i++) rig.update(1 / 60);
+    expect(head!.quaternion.angleTo(quiet)).toBeLessThan(THREE.MathUtils.degToRad(1.5));
+    rig.dispose();
+  });
 });

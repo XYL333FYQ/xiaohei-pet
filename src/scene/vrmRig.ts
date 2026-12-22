@@ -63,6 +63,9 @@ const PONDER_SPOTS: readonly (readonly [number, number])[] = [
 ];
 const PONDER_FIRST_GLANCE_SEC = 0.45;
 const ZERO_GAZE = { x: 0, y: 0 } as const;
+/** 说话点头：嘴型包络满时低头约 3°；包络跟随速度（1/秒） */
+const TALK_NOD_RAD = THREE.MathUtils.degToRad(3);
+const TALK_NOD_RATE = 6;
 const PONDER_HOLD_MIN_SEC = 1.4;
 const PONDER_HOLD_RANGE_SEC = 2.2;
 /** 椅子比屁股早多久开始长出来（秒） */
@@ -630,6 +633,8 @@ function createVrmRigAdapter(
   // 固定种子：同一时刻两套外观（以及测试里的两条路径）眼睛跳得一模一样
   const microSaccades = createMicroSaccades(seededRng(0x5eed));
   let microGaze = microSaccades.update(0);
+  /** 说话点头的包络（嘴型权重的慢跟随） */
+  let talkNod = 0;
   /** 待机发呆漂移的淡入权重 0..1 */
   let idleDriftWeight = 0;
   let disposed = false;
@@ -829,7 +834,8 @@ function createVrmRigAdapter(
     const walkLookYaw = -WALK_LOOK_YAW * walkLook * (motion.facing >= 0 ? 1 : -1);
     const yawRad = THREE.MathUtils.degToRad(currentPose.head_yaw) + walkLookYaw * 0.62;
     const nodAngle = currentPose.nod * (0.5 - 0.5 * Math.cos(animTime * 4.6));
-    const pitchRad = THREE.MathUtils.degToRad(currentPose.head_pitch + nodAngle);
+    // 说话时脑袋跟着语句轻轻一点一点（随嘴型的慢包络，停顿时抬回来），不是只有嘴在动
+    const pitchRad = THREE.MathUtils.degToRad(currentPose.head_pitch + nodAngle) + talkNod * TALK_NOD_RAD;
     const rollRad = THREE.MathUtils.degToRad(currentPose.head_roll);
     // 待机发呆漂移：歪头、转头、重心挪动（只在纯待机时淡入）
     const drift = idleDriftWeight > 0 ? idleDrift(animTime) : null;
@@ -1533,6 +1539,8 @@ function createVrmRigAdapter(
       earFlickState = earFlicks.update(safeDt);
       updatePonderGaze(safeDt);
       microGaze = currentAnim === 'sleep' ? ZERO_GAZE : microSaccades.update(safeDt);
+      talkNod = THREE.MathUtils.damp(talkNod, expressions.getMouthWeight(), TALK_NOD_RATE, safeDt);
+      if (talkNod < 1e-4) talkNod = 0;
 
       walkPosition = THREE.MathUtils.damp(walkPosition, walkTarget, 24, safeDt);
       const response = currentAnim === 'sit' ? 23 : currentAnim === 'stumble' ? 19 : 13;

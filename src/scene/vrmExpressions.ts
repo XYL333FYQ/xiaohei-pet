@@ -66,6 +66,8 @@ export interface VrmExpressionDriver {
   setExternalMouthWeight(weight?: number): void;
   /** 视线大幅跳开时顺带眨一下眼（真人扫视大角度时常这样） */
   triggerBlink(delaySec?: number): void;
+  /** 当前嘴张开的程度 0..0.85（给说话时的轻微点头用） */
+  getMouthWeight(): number;
   apply(safeDt: number, currentAnim: BaseAnimType, eye: EyeStyleType): void;
   reset(): void;
 }
@@ -98,6 +100,9 @@ export function createVrmExpressionDriver(vrm: VRM, rng?: Rng): VrmExpressionDri
     },
     triggerBlink(delaySec = 0): void {
       blinkScheduler.trigger(delaySec);
+    },
+    getMouthWeight(): number {
+      return mouthWeight;
     },
     apply(safeDt: number, currentAnim: BaseAnimType, eye: EyeStyleType): void {
       const dt = safeDt > 0 && Number.isFinite(safeDt) ? safeDt : 0;
