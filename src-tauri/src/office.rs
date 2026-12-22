@@ -978,6 +978,7 @@ pub fn open_office(app: &AppHandle) -> Result<(), String> {
     .title("小黑 · 整理文件")
     .inner_size(1020., 710.)
     .min_inner_size(720., 500.)
+    .background_color(crate::ui_windows::window_backdrop(app))
     .build()
     .map_err(|e| e.to_string())?;
     let handle = office.clone();
