@@ -91,6 +91,20 @@ export function diagnoseChatError(raw: string): ChatErrorDiagnosis {
   const msg = raw.trim();
   const lower = msg.toLowerCase();
 
+  // 下面几句是后端（prompt.rs、stream.rs）自己写的，已经说清楚该怎么办，不用再猜是哪一类
+  const known: Array<[string, string, string, boolean]> = [
+    ['看不了图', '这个模型看不了图', '去掉图片再发一次，或者到「设置 → 模型 → 高级」换一个能看图的模型。', true],
+    ['打开的是一个网页', '接口地址不对', '到「设置 → 模型 → 高级」检查接口地址，很多服务要以 /v1 结尾。', true],
+    ['所在的地区', '这家模型在你这里用不了', '到「设置 → 模型 → 高级」换一家能用的模型。', true],
+    ['安全检查', '这句话被拦下了', '模型那边的安全检查没让它通过，换个说法再发一次。', false],
+    ['想得太久', '小黑想得太久了', '关掉「深度思考」再发一次，或者把问题拆小一点。', false],
+    ['太忙了', '模型那边现在太忙了', '不是你这边的问题，过一两分钟再点「重新发送」。', false],
+    ['出了故障', '模型那边出了故障', '不是你这边的问题，过一会儿再点「重新发送」。', false],
+    ['内容太大', '发过去的内容太大了', '换张小一点的图，或者少写几个字再发。', false],
+  ];
+  const hit = known.find(([key]) => msg.includes(key));
+  if (hit) return { title: hit[1], hint: hit[2], openCloudSettings: hit[3] };
+
   if (
     lower.includes('401') ||
     lower.includes('unauthorized') ||
@@ -445,6 +459,18 @@ const ChatWindowApp: React.FC<{
     });
   }, [say]);
 
+  /** 读一次剪贴板放进输入栏；读不到时说明原因（空的、密码管理器复制的内容、剪贴板正忙） */
+  const readClipboard = useCallback(async () => {
+    try {
+      const text = await invoke<string>('cmd_read_clipboard');
+      if (disposedRef.current) return;
+      if (text) pasteText(text);
+      else say('剪贴板里没有文字。');
+    } catch (error) {
+      say(error);
+    }
+  }, [pasteText, say]);
+
   const saveDraft = useCallback(() => {
     const convId = conversationIdRef.current;
     putDraft(convId, draftTextRef.current);
@@ -696,7 +722,11 @@ const ChatWindowApp: React.FC<{
       const pending = await invoke<PendingChatInput[]>('cmd_take_chat_input');
       if (disposedRef.current || cancelled || !Array.isArray(pending)) return;
       for (const item of pending) {
-        if (item.kind === 'clipboard') pasteText(item.text);
+        if (item.kind === 'clipboard') {
+          if (item.text) pasteText(item.text);
+          // 快捷键那边没读到东西：在这里再读一次，把原因说出来，不然按了像没反应
+          else void readClipboard();
+        }
         else if (item.kind === 'attachment') setImage(item);
         // 还没连模型时，从托盘或整理文件窗口点「设置」直接落在「模型」页：那是新用户第一件要做的事
         else if (item.kind === 'settings' && !cloudConfiguredRef.current) showPanel('settings', 'cloud');
@@ -769,6 +799,7 @@ const ChatWindowApp: React.FC<{
     chooseConversation,
     handlePresenceUpdate,
     pasteText,
+    readClipboard,
     refreshConversations,
     say,
     scrollFeedToBottom,
@@ -1740,7 +1771,7 @@ const ChatWindowApp: React.FC<{
                         title={shortcuts.clipboard || '剪贴板'}
                         onClick={() => {
                           setToolsOpen(false);
-                          void invoke<string>('cmd_read_clipboard').then(pasteText).catch(say);
+                          void readClipboard();
                         }}
                         className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--bg-subtle)]"
                       >

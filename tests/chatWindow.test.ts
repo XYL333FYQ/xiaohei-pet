@@ -795,6 +795,41 @@ describe('React ChatWindow', () => {
     expect(diagnoseChatError('模型调用频率过高，请稍后再试').title).toBe('发得太快了，模型那边暂时不接');
     expect(diagnoseChatError('连不上模型，请检查网络').title).toBe('连不上模型，可能是网络不通');
     expect(diagnoseChatError('模型回复超时了，请重试').title).toBe('连不上模型，可能是网络不通');
+
+    // prompt.rs / stream.rs 里已经说清原因的几句，不能再笼统地说“遇到了问题”
+    for (const [raw, title, settings] of [
+      ['这个模型看不了图。可以去掉图片再发，或者到「设置 → 模型」换一个能看图的模型', '这个模型看不了图', true],
+      ['接口地址不对：打开的是一个网页。很多服务的地址要以 /v1 结尾', '接口地址不对', true],
+      ['找不到这个模型，请到「设置 → 模型」检查模型名称和接口地址', '模型名称或接口地址不匹配', true],
+      ['这家模型不支持你所在的地区，请换一家再试', '这家模型在你这里用不了', true],
+      ['这句话被模型那边的安全检查拦下了，换个说法试试', '这句话被拦下了', false],
+      ['小黑想得太久，还没来得及回答。可以关掉「深度思考」再发一次', '小黑想得太久了', false],
+      ['模型那边现在太忙了，请过一会儿再试', '模型那边现在太忙了', false],
+      ['模型那边出了故障，请过一会儿再试（错误码 500）', '模型那边出了故障', false],
+      ['发过去的内容太大了，换张小一点的图，或者少写几个字再试', '发过去的内容太大了', false],
+    ] as const) {
+      expect(diagnoseChatError(raw), raw).toMatchObject({ title, openCloudSettings: settings });
+    }
+  });
+
+  it.each([
+    ['密码管理器复制的内容', () => Promise.reject('剪贴板里是密码管理器复制的内容，小黑不读；需要的话请手动粘贴'), '小黑不读'],
+    ['空剪贴板', () => Promise.resolve(''), '剪贴板里没有文字'],
+  ])('clipboard shortcut explains why nothing was pasted: %s', async (_name, read, expected) => {
+    tauri.invoke.mockImplementation(async (command: string) => {
+      if (command === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
+      if (command === 'cmd_chat_conversations') return [];
+      // 快捷键那边没读到东西时，Rust 送来的文字是空的
+      if (command === 'cmd_take_chat_input') return [{ kind: 'clipboard', text: '' }];
+      if (command === 'cmd_read_clipboard') return read();
+      return { conversation_id: null, messages: [] };
+    });
+    const container = document.body.appendChild(document.createElement('div'));
+    const unmount = mountChatWindow(container);
+    await vi.waitFor(() => expect(container.textContent).toContain(expected));
+    expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="给小黑的消息"]')?.value).toBe('');
+    unmount();
+    container.remove();
   });
 
   it('opens cloud settings sheet when clicking error-open-cloud on a 401 failure', async () => {
