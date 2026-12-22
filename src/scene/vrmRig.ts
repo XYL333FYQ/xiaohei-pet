@@ -889,8 +889,8 @@ function createVrmRigAdapter(
       : 0;
 
     const anim = currentAnim === 'sit' && !supported ? 'idle' : currentAnim;
-    // 发呆漂移只在站着纯待机（没有点播动作、没坐下）时淡入，约 1 秒淡入淡出，切走时不跳
-    const driftTarget = anim === 'idle' && !overrideClipId && seatBlend <= 0.01 ? 1 : 0;
+    // 发呆漂移只在纯待机（站着，或坐好了的 sit；没有点播动作）时淡入，约 1 秒淡入淡出，切走时不跳
+    const driftTarget = !overrideClipId && ((anim === 'idle' && seatBlend <= 0.01) || anim === 'sit') ? 1 : 0;
     idleDriftWeight = dt > 0 ? THREE.MathUtils.damp(idleDriftWeight, driftTarget, 2.5, dt) : idleDriftWeight;
     walkLook = dt > 0 ? THREE.MathUtils.damp(walkLook, anim === 'walk' ? 1 : 0, 6, dt) : anim === 'walk' ? 1 : 0;
     const physicsLocked = PHYSICS_LOCKED_ANIMS.has(anim) || seatBlend > 0.01;
