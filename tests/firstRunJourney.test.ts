@@ -2,7 +2,7 @@
 // 用真实的窗口组件挂载，只把 Tauri 的 invoke / emit / listen 换成假的，后端状态在这里模拟。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountChatWindow } from '../src/ui/ChatWindow';
-import { mountOfficeWindow, officeEmptyHint, officeKeyState, type OfficeView } from '../src/ui/OfficeWindow';
+import { mountOfficeWindow, officeEmptyHint, officeKeyState, problemNeedsKey, type OfficeView } from '../src/ui/OfficeWindow';
 import { cloudSavedMessage } from '../src/ui/panels/SettingsSheet';
 import { guideSteps } from '../src/ui/panels/shared';
 import { tabbableWithin } from '../src/ui/components/ApplePrimitives';
@@ -156,12 +156,13 @@ describe('第二步：入门引导', () => {
     const titles: string[] = [];
     const texts: string[] = [];
     for (let i = 0; i < 4; i += 1) {
+      expect(sheet.querySelector('[data-field="step"]')!.textContent).toBe(`${i + 1} / 4`);
       titles.push(sheet.querySelector('[data-field="guide-title"]')!.textContent!);
       texts.push(sheet.querySelector('[data-field="guide-text"]')!.textContent!);
       expect(sheet.querySelector('[data-field="step"]')!.textContent).toBe(`${i + 1} / 4`);
       if (i < 3) {
         sheet.querySelector<HTMLButtonElement>('[data-field="next"]')!.click();
-        await tick(0);
+        await vi.waitFor(() => expect(sheet.querySelector('[data-field="step"]')!.textContent).toBe(`${i + 2} / 4`));
       }
     }
     // 先认识小黑（点、摸、拖），再聊天，最后告诉你更多功能在哪
@@ -240,6 +241,8 @@ describe('第三步：双击打开聊天，还没连模型', () => {
     const key = await vi.waitFor(() => {
       const el = $<HTMLInputElement>('[data-field="key"]');
       expect(el).not.toBeNull();
+      // 光标进到输入框，说明面板打开时的初始化已经做完
+      expect(document.activeElement).toBe(el);
       return el!;
     });
     setValue(key, '  sk-test-123  ');
@@ -278,6 +281,8 @@ describe('第三步：双击打开聊天，还没连模型', () => {
     const key = await vi.waitFor(() => {
       const el = $<HTMLInputElement>('[data-field="key"]');
       expect(el).not.toBeNull();
+      // 光标进到输入框，说明面板打开时的初始化已经做完
+      expect(document.activeElement).toBe(el);
       return el!;
     });
     key.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -418,6 +423,61 @@ describe('第五步：第一次打开「让小黑整理文件」，没选文件�
     expect(tauri.invoke).not.toHaveBeenCalledWith('office_connect', expect.anything());
     close();
     root.remove();
+  });
+
+  it('没填 API Key 就选了文件夹：红色提示里叫人去「设置 → 模型」，旁边有按钮直接过去（单独设置时展开这里的模型栏）', async () => {
+    let shared = true;
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'office_get_provider')
+        return { shared, baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', hasKey: false };
+      if (cmd === 'office_status') return emptyView;
+      if (cmd === 'office_check_binary_status') return { ready: true };
+      if (cmd === 'office_pick_folder') return 'D:/下载';
+      if (cmd === 'office_connect') throw '还没填 API Key，请先在「设置 → 模型」填好';
+      return null;
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountOfficeWindow(root);
+    const pick = await vi.waitFor(() => {
+      const el = root.querySelector<HTMLButtonElement>('[data-action="empty-pick-folder"]');
+      expect(el?.disabled).toBe(false);
+      return el!;
+    });
+    pick.click();
+    const goKey = await vi.waitFor(() => {
+      const el = root.querySelector<HTMLButtonElement>('[role="alert"] [data-action="problem-open-key"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(root.querySelector('[role="alert"]')!.textContent).toContain('还没填 API Key');
+    goKey.click();
+    await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith('cmd_open_preferences'));
+    close();
+    root.remove();
+
+    // 单独设置：API Key 填在整理文件窗口自己的模型栏里，按钮把它展开
+    shared = false;
+    tauri.invoke.mockClear();
+    const root2 = document.body.appendChild(document.createElement('div'));
+    const close2 = mountOfficeWindow(root2);
+    await vi.waitFor(() => expect(root2.querySelector('[data-ui="office-key-state"]')).not.toBeNull());
+    root2.querySelector<HTMLButtonElement>('[data-action="toggle-office-model"]')!.click();
+    await vi.waitFor(() => expect(root2.querySelector('[data-ui="office-key-state"]')).toBeNull());
+    root2.querySelector<HTMLButtonElement>('[data-action="empty-pick-folder"]')!.click();
+    const goKey2 = await vi.waitFor(() => {
+      const el = root2.querySelector<HTMLButtonElement>('[data-action="problem-open-key"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    goKey2.click();
+    await vi.waitFor(() => expect(root2.querySelector('[data-ui="office-key-state"]')).not.toBeNull());
+    expect(tauri.invoke).not.toHaveBeenCalledWith('cmd_open_preferences');
+    close2();
+    root2.remove();
+
+    expect(problemNeedsKey('还没填 API Key，请先在「设置 → 模型」填好')).toBe(true);
+    expect(problemNeedsKey('整理文件功能刚启动就停了，请检查「设置 → 模型」里的 API Key。')).toBe(true);
+    expect(problemNeedsKey('网络不通')).toBe(false);
   });
 
   it('选好文件夹但还没连上时的说明，指向真的存在的地方', () => {

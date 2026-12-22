@@ -1467,6 +1467,24 @@ const OfficeWindowApp: React.FC<{
             >
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{displayedProblem}</span>
+              {/* 报错叫用户去「设置 → 模型」，可整理文件窗口里没有这个页：给一个直接过去的按钮 */}
+              {problemNeedsKey(displayedProblem) && (
+                <button
+                  type="button"
+                  data-action="problem-open-key"
+                  onClick={() => {
+                    if (!provider.shared) {
+                      setModelOpen(true);
+                      return;
+                    }
+                    void invoke('cmd_open_preferences').catch((err) => setProblem(formatError(err)));
+                  }}
+                  className="shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[12px] font-medium"
+                  style={{ background: 'var(--bg-surface)', color: 'var(--danger)' }}
+                >
+                  去填 API Key
+                </button>
+              )}
               <button
                 type="button"
                 data-action="dismiss-problem"
@@ -1615,4 +1633,9 @@ export function officeKeyState(hasKey: boolean, shared: boolean): string {
   return shared
     ? '还没填 API Key。点下面的「小黑设置」，在「模型」页填好；或者选「单独设置」在这里填。'
     : '还没填 API Key，填在上面的输入框里再点「保存模型」。';
+}
+
+/** 报错是不是在叫用户去填或检查 API Key */
+export function problemNeedsKey(problem: string | null | undefined): boolean {
+  return Boolean(problem && problem.includes('API Key') && problem.includes('设置 → 模型'));
 }

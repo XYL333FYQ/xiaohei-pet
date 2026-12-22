@@ -31,8 +31,10 @@ export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
   const [step, setStep] = useState(0);
   const GUIDE_STEPS = guideSteps(shortcuts, cloudReady);
 
+  // 关上时回到第一步（下次打开从头看）。以前是打开时才归零：那个副作用比第一次点击晚到时，
+  // 刚点的「下一步」会被它冲回第 1 步
   useEffect(() => {
-    if (open) setStep(0);
+    if (!open) setStep(0);
   }, [open]);
 
   const current = GUIDE_STEPS[step];
