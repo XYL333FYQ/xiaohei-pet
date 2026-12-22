@@ -36,7 +36,7 @@ pub fn open_chat(app: &AppHandle) -> Result<(), String> {
     let window = if let Some(window) = app.get_webview_window("chat") {
         window
     } else {
-        WebviewWindowBuilder::new(
+        let window = WebviewWindowBuilder::new(
             app,
             "chat",
             WebviewUrl::App("index.html?window=chat".into()),
@@ -46,10 +46,58 @@ pub fn open_chat(app: &AppHandle) -> Result<(), String> {
         .min_inner_size(400.0, 500.0)
         .visible(false)
         .build()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        fit_beside_pet(app, &window, (550.0, 740.0));
+        window
     };
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
+}
+
+/// 新开的窗口放进屏幕里需要的大小（逻辑像素）和左上角（物理像素）。
+///
+/// 1080p 笔记本常用 150% 缩放，屏幕只剩 720 高，按 740 高打开时底部的输入框会被任务栏挡住。
+/// `area` 是工作区（物理像素），已经不含任务栏。
+fn fit_in_work_area(
+    want: (f64, f64),
+    area: tauri::PhysicalRect<i32, u32>,
+    scale: f64,
+) -> ((f64, f64), (i32, i32)) {
+    /// 标题栏和边框占的地方（逻辑像素，内容大小不含它们）
+    const FRAME: (f64, f64) = (16.0, 40.0);
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let room = (
+        f64::from(area.size.width) / scale - FRAME.0,
+        f64::from(area.size.height) / scale - FRAME.1,
+    );
+    let size = (want.0.min(room.0).max(1.0), want.1.min(room.1).max(1.0));
+    let start = |at: i32, room: f64, size: f64| at + ((room - size) * 0.5 * scale).max(0.0) as i32;
+    (
+        size,
+        (
+            start(area.position.x, room.0, size.0),
+            start(area.position.y, room.1, size.1),
+        ),
+    )
+}
+
+/// 聊天、整理文件窗口第一次打开时，放在小黑所在那块屏的中间，放不下就缩小到放得下。
+pub fn fit_beside_pet(app: &AppHandle, window: &WebviewWindow, want: (f64, f64)) {
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|pet| pet.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let (size, at) = fit_in_work_area(want, *monitor.work_area(), monitor.scale_factor());
+    // 先挪到那块屏再定大小；大小用逻辑像素，换屏时缩放跟着变也不会错
+    let _ = window.set_position(tauri::PhysicalPosition::new(at.0, at.1));
+    let _ = window.set_size(tauri::LogicalSize::new(size.0, size.1));
 }
 
 fn push_chat_input(app: &AppHandle, input: Input) -> Result<(), String> {
@@ -104,7 +152,15 @@ pub fn open_capture(app: &AppHandle) -> Result<(), String> {
         .set_position(*monitor.position())
         .and_then(|_| window.set_size(*monitor.size()))
         .and_then(|_| window.show())
-        .and_then(|_| window.set_focus());
+        .and_then(|_| {
+            // 主屏和这块屏缩放不同时，窗口显示出来那一下系统会按新缩放再改一次大小：
+            // 对不上就改回整块屏，免得有一条边框选不到
+            if window.inner_size()? != *monitor.size() {
+                window.set_position(*monitor.position())?;
+                window.set_size(*monitor.size())?;
+            }
+            window.set_focus()
+        });
     if result.is_err() {
         let _ = window.destroy();
     }
@@ -263,6 +319,38 @@ mod tests {
         mark_welcome_shown_at(&path).unwrap();
         assert!(!welcome_pending_at(&path));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn new_windows_fit_inside_the_work_area_of_any_screen() {
+        let area = |x, y, width, height| tauri::PhysicalRect {
+            position: tauri::PhysicalPosition::new(x, y),
+            size: tauri::PhysicalSize::new(width, height),
+        };
+        for (work, scale) in [
+            (area(0, 0, 1920, 1032), 1.0),
+            // 1080p 笔记本开 150%：工作区只有 672 高（逻辑像素）
+            (area(0, 0, 1920, 1008), 1.5),
+            (area(0, 0, 1366, 728), 1.0),
+            // 左边的竖屏、上面的高分屏，坐标是负的
+            (area(-1080, -400, 1080, 1872), 1.25),
+            (area(0, -2160, 3840, 2088), 2.0),
+        ] {
+            for want in [(550.0, 740.0), (1020.0, 710.0)] {
+                let ((width, height), (x, y)) = fit_in_work_area(want, work, scale);
+                assert!(width <= want.0 && height <= want.1);
+                let right = f64::from(x) + (width + 16.0) * scale;
+                let bottom = f64::from(y) + (height + 40.0) * scale;
+                assert!(x >= work.position.x && y >= work.position.y);
+                assert!(right <= f64::from(work.position.x + work.size.width as i32) + 0.5);
+                assert!(bottom <= f64::from(work.position.y + work.size.height as i32) + 0.5);
+            }
+        }
+        // 放得下时大小不变、居中
+        assert_eq!(
+            fit_in_work_area((550.0, 740.0), area(0, 0, 1920, 1040), 1.0),
+            ((550.0, 740.0), (677, 130))
+        );
     }
 
     #[test]

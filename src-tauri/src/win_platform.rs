@@ -576,17 +576,19 @@ pub fn start_platform_loop(
                         let drag = policy.drag_anchor.and_then(|(x, y)| {
                             cursor.map(|(px, py)| {
                                 dragging = primary_button_pressed();
-                                (
-                                    f64::from(px) - x * scale + width * 0.5,
-                                    f64::from(py) - y * scale + height * 0.86,
-                                    dragging,
-                                )
+                                let (x, y) = desktop.drag_feet(
+                                    (x, y),
+                                    (f64::from(px), f64::from(py)),
+                                    (width, height),
+                                    scale,
+                                );
+                                (x, y, dragging)
                             })
                         });
                         if let Some((x, y, event)) = desktop.frame(dt, scale, drag, cursor) {
                             let position = tauri::PhysicalPosition::new(
                                 (x - width * 0.5).round() as i32,
-                                (y - height * 0.86).round() as i32,
+                                (y - height * crate::desktop_world::FEET_RATIO).round() as i32,
                             );
                             if last_position != Some(position)
                                 && window.set_position(position).is_ok()
@@ -604,6 +606,7 @@ pub fn start_platform_loop(
                     desktop.suppress();
                 }
                 if policy.drag_anchor.is_some() && !dragging {
+                    desktop.end_drag();
                     state.policy().drag_anchor = None;
                 }
                 let sample = if shown && visible {

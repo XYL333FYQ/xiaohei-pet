@@ -1,9 +1,10 @@
+import { invoke } from '@tauri-apps/api/core';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../src/ui/CaptureWindow.css', () => ({}));
 
-import { selectionToDesktopRegion } from '../src/ui/CaptureWindow';
+import { mountCaptureWindow, selectionToDesktopRegion } from '../src/ui/CaptureWindow';
 
 describe('selectionToDesktopRegion', () => {
   it('maps a selection on a 150% screen to physical pixels', () => {
@@ -38,5 +39,42 @@ describe('selectionToDesktopRegion', () => {
     expect(region.y).toBe(0);
     expect(region.width).toBe(1500);
     expect(region.height).toBe(1000);
+  });
+});
+
+describe('框选窗口', () => {
+  it('打开后又被系统按副屏缩放改过大小，也按松手那一刻的尺寸换算', async () => {
+    // 左边的副屏：物理 1920×1080、150% 缩放，页面里是 1280×720
+    vi.stubGlobal('innerWidth', 1280);
+    vi.stubGlobal('innerHeight', 720);
+    let geometry = { x: -1920, y: 0, width: 1280, height: 720 };
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'cmd_capture_geometry') return geometry;
+      if (cmd === 'cmd_capture_desktop') return { image: 'data:image/jpeg;base64,', ...geometry };
+      return undefined;
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    root.setPointerCapture = vi.fn();
+    await mountCaptureWindow(root);
+    geometry = { x: -1920, y: 0, width: 1920, height: 1080 };
+
+    const send = (type: string, clientX: number, clientY: number) => {
+      const event = new MouseEvent(type, { button: 0, clientX, clientY });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      root.dispatchEvent(event);
+    };
+    send('pointerdown', 100, 100);
+    send('pointermove', 300, 200);
+    send('pointerup', 300, 200);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('cmd_capture_desktop', {
+        target: { kind: 'region', x: -1770, y: 150, width: 300, height: 150 },
+      })
+    );
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('cmd_finish_capture', expect.anything())
+    );
+    vi.unstubAllGlobals();
+    root.remove();
   });
 });

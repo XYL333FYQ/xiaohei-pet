@@ -641,6 +641,12 @@ export class PetDirector {
     return this.resting;
   }
 
+  /** 坐下/起身的唯一入口：托盘那一项（“坐下休息”/“起来走走”）跟着真实状态写，被拖走、被隐藏而起身时也一样。 */
+  private setResting(resting: boolean): void {
+    this.resting = resting;
+    void invoke('cmd_tray_rest', { resting }).catch(() => undefined);
+  }
+
   bubbleHitbox(): HitboxRect | null {
     return this.bubble.style.display === 'none' ? null : this.cachedBubbleHitbox;
   }

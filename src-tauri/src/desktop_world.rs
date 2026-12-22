@@ -242,6 +242,93 @@ pub struct MotionEvent {
     pub result: Option<ActionResult>,
 }
 
+/// 拖拽时“手抓在小黑身上哪里”。
+///
+/// 两块屏幕缩放不同时，窗口过到另一块屏会跟着变大或变小。抓握点如果立刻按新缩放换算，
+/// 窗口中心会被推回原来那块屏，系统又把窗口缩回去，于是在交界处一大一小来回闪。
+/// 这里规定：换算后窗口中心仍留在同一块屏里才换，否则先保持窗口中心不动。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragGrip {
+    anchor: (f64, f64),
+    scale: Option<f64>,
+}
+
+impl DragGrip {
+    /// `anchor` 是按下时指针在窗口里的位置（逻辑像素）。
+    pub fn new(anchor: (f64, f64)) -> Self {
+        Self {
+            anchor,
+            scale: None,
+        }
+    }
+
+    pub fn anchor(&self) -> (f64, f64) {
+        self.anchor
+    }
+
+    /// 指针和窗口大小都是物理像素，返回小黑脚底该在的位置（物理像素）。
+    pub fn feet(
+        &mut self,
+        cursor: (f64, f64),
+        size: (f64, f64),
+        scale: f64,
+        screens: &[Screen],
+    ) -> (f64, f64) {
+        let scale = safe_scale(scale);
+        let center = |grip: f64| {
+            (
+                cursor.0 + (size.0 * 0.5 / scale - self.anchor.0) * grip,
+                cursor.1 + (size.1 * 0.5 / scale - self.anchor.1) * grip,
+            )
+        };
+        let held = self.scale.unwrap_or(scale);
+        let mut grip = held;
+        if held != scale {
+            let (now, next) = (center(held), center(scale));
+            let on = |point| nearest(screens, point, |s| *s);
+            if on(now) == on(next) {
+                grip = scale;
+            }
+        }
+        let (x, y) = center(grip);
+        self.scale = Some(grip);
+        (x, y + size.1 * (FEET_RATIO - 0.5))
+    }
+}
+
+/// 小黑脚底在窗口高度里的位置（从上往下的比例）
+pub const FEET_RATIO: f64 = 0.86;
+
+/// 一块屏幕的完整范围（含任务栏，物理像素，可以是负坐标）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screen {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// 离这个点最近的那一块；右边和下边不算在内，正好落在接缝上时归右边/下边那块。
+fn nearest<T>(items: &[T], (x, y): (f64, f64), rect: impl Fn(&T) -> Screen) -> Option<&T> {
+    let outside = |v: f64, lo: i32, hi: i32| {
+        let (lo, hi) = (f64::from(lo), f64::from(hi));
+        if v < lo {
+            lo - v
+        } else if v >= hi {
+            v - hi + 1e-6
+        } else {
+            0.0
+        }
+    };
+    let distance = |item: &T| {
+        let r = rect(item);
+        outside(x, r.left, r.right).hypot(outside(y, r.top, r.bottom))
+    };
+    items
+        .iter()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+}
+
 struct Support {
     kind: SurfaceKind,
     id: String,
@@ -610,14 +697,25 @@ impl World {
 
     /// 被抛出后的水平飞行：空气阻力减速，撞到屏幕左右边缘时轻轻弹回。
     fn fly_sideways(&mut self, surfaces: &[Surface], dt: f64, scale: f64) {
+        let before = self.x;
         self.x += self.vx * dt;
         self.vx *= (-FLING_AIR_DRAG * dt).exp();
         if self.vx.abs() < 8.0 * scale {
             self.vx = 0.0;
         }
-        // “墙”取地面上能站的最左/最右位置，落地时就不会再被吸回去一截
+        // “墙”取地面上能站的最左/最右位置，落地时就不会再被吸回去一截。
+        // 几块屏上下错开时只算脚下还有地面的那几块：上面的宽屏比下面的窄屏多出来的那一截，
+        // 对下面的小黑来说是谁也看不见的空地，不能飞进去。
+        let below = |s: &&Surface| s.kind == SurfaceKind::Floor && f64::from(s.y) >= self.y;
+        let edges = || surfaces.iter().filter(below);
+        // 本来就在这几块屏外面时（比如刚拔掉显示器）按全部屏幕算，免得横向瞬移
+        let inside = edges().any(|s| f64::from(s.left) <= before)
+            && edges().any(|s| f64::from(s.right) >= before);
         let (mut left, mut right) = (f64::MAX, f64::MIN);
-        for floor in surfaces.iter().filter(|s| s.kind == SurfaceKind::Floor) {
+        for floor in surfaces
+            .iter()
+            .filter(|s| s.kind == SurfaceKind::Floor && (!inside || below(s)))
+        {
             if let (Some(l), Some(r)) = (
                 floor.closest(f64::NEG_INFINITY),
                 floor.closest(f64::INFINITY),
@@ -678,7 +776,8 @@ impl World {
     }
 
     pub fn step(&mut self, surfaces: &[Surface], dt: f64, scale: f64) {
-        if self.phase == Phase::Drag || surfaces.is_empty() {
+        // 显示器睡眠、拔插的一瞬间系统可能报“一块屏都没有”：原地等着，别当成地板没了往下掉
+        if self.phase == Phase::Drag || !surfaces.iter().any(|s| s.kind == SurfaceKind::Floor) {
             return;
         }
         let (dt, scale) = (safe_dt(dt), safe_scale(scale));
@@ -836,22 +935,24 @@ impl World {
                 if self.phase == Phase::Fall && self.route.is_none() {
                     self.stop_at_ceiling(surfaces, scale);
                 }
-                let bottom = surfaces
+                // 掉到脚下这块屏的底边以下就接回来。先看脚下这一列的屏幕，再看离得最近的：
+                // 旁边那块屏更低时，以前要一直掉到它的底边才接，中间那段时间小黑是看不见的；
+                // 两块屏上下摆时，以前还可能被接到上面那块屏去。
+                let mut floors: Vec<&Surface> = surfaces
                     .iter()
                     .filter(|s| s.kind == SurfaceKind::Floor)
-                    .map(|s| s.y)
-                    .max();
-                if let Some(bottom) = bottom {
+                    .collect();
+                if floors.iter().any(|s| s.contains(self.x)) {
+                    floors.retain(|s| s.contains(self.x));
+                }
+                if let Some(bottom) = floors.iter().map(|s| s.y).max() {
                     if self.y > f64::from(bottom) + 60.0 * scale {
-                        if let Some(floor) = surfaces
-                            .iter()
-                            .filter(|s| s.kind == SurfaceKind::Floor)
-                            .min_by(|a, b| {
-                                let da = a.closest(self.x).map_or(f64::MAX, |x| (x - self.x).abs());
-                                let db = b.closest(self.x).map_or(f64::MAX, |x| (x - self.x).abs());
-                                da.total_cmp(&db)
-                            })
-                        {
+                        if let Some(floor) = nearest(&floors, (self.x, self.y), |s| Screen {
+                            left: s.left,
+                            top: s.monitor_top,
+                            right: s.right,
+                            bottom: s.y,
+                        }) {
                             self.x = floor.closest(self.x).unwrap_or(self.x);
                             self.land(floor, 90);
                             self.finish(Outcome::Blocked);
@@ -1493,6 +1594,235 @@ mod tests {
             min_y >= 400.0 + PET_HEIGHT_PX - 0.5,
             "在右边那块较低的屏上，头不能高过它的屏幕顶：min_y={min_y}"
         );
+    }
+
+    fn monitor(left: i32, top: i32, width: i32, height: i32) -> Surface {
+        // 任务栏在底部、48px 高
+        Surface::floor(
+            format!("floor-{left}-{top}"),
+            left,
+            left + width,
+            top + height - 48,
+            top,
+        )
+    }
+
+    fn screen(left: i32, top: i32, width: i32, height: i32) -> Screen {
+        Screen {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+
+    #[test]
+    fn stands_on_secondary_monitors_left_of_or_above_the_main_one() {
+        // 主屏、左边一块竖屏（负 x）、上面一块（负 y）
+        let screens = [
+            monitor(0, 0, 1920, 1080),
+            monitor(-1080, -400, 1080, 1920),
+            monitor(0, -1440, 2560, 1440),
+        ];
+        for (x, y, id, floor_y) in [
+            (-500.0, 300.0, "floor--1080--400", 1472.0),
+            (900.0, -600.0, "floor-0--1440", -48.0),
+            (900.0, 300.0, "floor-0-0", 1032.0),
+        ] {
+            let mut world = World::new(900.0, &screens[0]);
+            world.drag_to(x, y);
+            world.release();
+            advance(&mut world, &screens, 120);
+            assert_eq!(world.support_id(), Some(id));
+            assert_eq!((world.x, world.y), (x, floor_y));
+        }
+    }
+
+    #[test]
+    fn dropped_on_the_taskbar_comes_back_to_the_same_screen_right_away() {
+        // 笔记本在下、外接屏在上（外接屏排在前面）：在笔记本任务栏上松手，不能跑到外接屏上
+        let external = monitor(0, -1440, 2560, 1440);
+        let laptop = monitor(0, 0, 1920, 1080);
+        let mut world = World::new(900.0, &laptop);
+        world.drag_to(900.0, 1100.0);
+        world.release();
+        advance(&mut world, &[external, laptop], 20);
+        assert_eq!(world.support_id(), Some("floor-0-0"));
+        assert_eq!(world.y, 1032.0);
+
+        // 旁边那块屏更低：不能一直掉到旁边那块的底边才接回来
+        let short = monitor(0, 0, 1920, 1080);
+        let tall = monitor(1920, 0, 1440, 2560);
+        let mut world = World::new(900.0, &short);
+        world.drag_to(900.0, 1060.0);
+        world.release();
+        let scene = [short, tall];
+        let mut lowest = world.y;
+        for _ in 0..60 {
+            world.step(&scene, 1.0 / 60.0, 1.0);
+            lowest = lowest.max(world.y);
+        }
+        assert_eq!(world.support_id(), Some("floor-0-0"));
+        assert!(lowest <= 1032.0 + 60.0, "掉出屏幕太多：{lowest}");
+    }
+
+    #[test]
+    fn throw_does_not_fly_into_the_gap_beside_a_narrower_lower_screen() {
+        // 上面的外接屏宽 2560，下面的笔记本宽 1920：x 在 1920..2560 的下半部分没有屏幕
+        let screens = [monitor(0, -1440, 2560, 1440), monitor(0, 0, 1920, 1080)];
+        let mut world = World::new(1500.0, &screens[1]);
+        let path: Vec<_> = (0..8)
+            .map(|i| (1500.0 + 40.0 * f64::from(i), 700.0 - 6.0 * f64::from(i)))
+            .collect();
+        drag_path(&mut world, &path);
+        world.release();
+        assert!(world.vx > 600.0);
+        for _ in 0..240 {
+            world.step(&screens, 1.0 / 60.0, 1.0);
+            assert!(world.x < 1920.0, "飞到没有屏幕的地方：x={}", world.x);
+        }
+        assert_eq!(world.support_id(), Some("floor-0-0"));
+    }
+
+    #[test]
+    fn throw_still_crosses_between_screens_side_by_side() {
+        // 右边那块的任务栏在左侧：两个工作区之间隔着 60px，照样能飞过去
+        let mut right = monitor(1980, 0, 1860, 1080);
+        right.monitor_top = 0;
+        let screens = [monitor(0, 0, 1920, 1080), right];
+        let mut world = World::new(1500.0, &screens[0]);
+        let path: Vec<_> = (0..8)
+            .map(|i| (1500.0 + 40.0 * f64::from(i), 500.0 - 12.0 * f64::from(i)))
+            .collect();
+        drag_path(&mut world, &path);
+        world.release();
+        advance(&mut world, &screens, 240);
+        assert_eq!(world.support_id(), Some("floor-1980-0"));
+    }
+
+    #[test]
+    fn unplugging_a_screen_or_shrinking_it_brings_the_pet_back_into_view() {
+        let main = monitor(0, 0, 1920, 1080);
+        let side = monitor(-2560, 0, 2560, 1440);
+        let mut world = World::new(-1500.0, &side);
+        // 拔掉副屏
+        advance(&mut world, std::slice::from_ref(&main), 90);
+        assert_eq!(world.support_id(), Some("floor-0-0"));
+        assert!((0.0..1920.0).contains(&world.x));
+        assert_eq!(world.y, 1032.0);
+        // 分辨率改小：右边和底边都缩了
+        let mut world = World::new(1700.0, &main);
+        advance(&mut world, &[monitor(0, 0, 1280, 720)], 10);
+        assert!((0.0..1280.0).contains(&world.x));
+        assert_eq!(world.y, 672.0);
+        // 任务栏从底部挪到顶部，再挪到左侧：始终站在新的底边上
+        let mut world = World::new(800.0, &main);
+        let top_bar = Surface::floor("floor-0-48".into(), 0, 1920, 1080, 48);
+        advance(&mut world, &[top_bar], 60);
+        assert_eq!((world.x, world.y), (800.0, 1080.0));
+        let left_bar = Surface::floor("floor-62-0".into(), 62, 1920, 1080, 0);
+        advance(&mut world, &[left_bar], 60);
+        assert_eq!((world.x, world.y), (800.0, 1080.0));
+        assert_eq!(world.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn losing_every_screen_for_a_moment_leaves_the_pet_in_place() {
+        // 睡眠唤醒时显示器列表可能短暂为空，桌面图标还在列表里
+        let main = monitor(0, 0, 1920, 1080);
+        let mut world = World::new(800.0, &main);
+        let mut icon = ledge(700, 500);
+        icon.kind = SurfaceKind::Icon;
+        advance(&mut world, &[icon], 300);
+        assert_eq!((world.x, world.y), (800.0, 1032.0));
+        assert_eq!(world.phase, Phase::Idle);
+        // 睡了一整晚：第一帧间隔是几小时，也只推进一小步
+        world.step(std::slice::from_ref(&main), 28_800.0, 1.0);
+        world.patrol(std::slice::from_ref(&main), 28_800.0, 1.0);
+        assert_eq!((world.x, world.y), (800.0, 1032.0));
+        assert_eq!(world.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn grip_keeps_the_grabbed_spot_under_the_pointer_on_one_screen() {
+        let screens = [screen(-2880, 0, 2880, 1800)];
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let size = (360.0 * scale, 440.0 * scale);
+            let mut grip = DragGrip::new((200.0, 150.0));
+            let (x, y) = grip.feet((-900.0, 700.0), size, scale, &screens);
+            // 窗口左上角 + 抓握点 = 指针
+            let (left, top) = (x - size.0 * 0.5, y - size.1 * FEET_RATIO);
+            assert!((left + 200.0 * scale + 900.0).abs() < 1e-9);
+            assert!((top + 150.0 * scale - 700.0).abs() < 1e-9);
+        }
+    }
+
+    /// 把窗口拖过两块缩放不同的屏幕：窗口中心在哪块屏，系统就按哪块屏的缩放改窗口大小。
+    fn drag_across(grip: &mut DragGrip, path: impl Iterator<Item = (f64, f64)>) -> usize {
+        let screens = [screen(0, 0, 1920, 1080), screen(1920, 0, 2880, 1800)];
+        let mut scale = 1.0;
+        let mut flips = 0;
+        for cursor in path {
+            // 指针停在同一个地方时也要稳定，所以每个位置多跑几帧
+            for _ in 0..4 {
+                let size = (360.0 * scale, 440.0 * scale);
+                let (x, _) = grip.feet(cursor, size, scale, &screens);
+                let next = if x < 1920.0 { 1.0 } else { 1.5 };
+                if next != scale {
+                    flips += 1;
+                    scale = next;
+                }
+            }
+        }
+        flips
+    }
+
+    #[test]
+    fn dragging_across_screens_with_different_scaling_never_flickers() {
+        for anchor_x in [20.0, 100.0, 180.0, 260.0, 340.0] {
+            let mut grip = DragGrip::new((anchor_x, 120.0));
+            let there = (1500..2500).map(|x| (f64::from(x), 500.0));
+            assert_eq!(drag_across(&mut grip, there), 1, "抓握点 {anchor_x}");
+            // 过去以后抓握点按新缩放换算回来，手还抓在原来的部位
+            let (x, _) = grip.feet(
+                (3000.0, 500.0),
+                (540.0, 660.0),
+                1.5,
+                &[screen(0, 0, 1920, 1080), screen(1920, 0, 2880, 1800)],
+            );
+            assert!((x - 270.0 + anchor_x * 1.5 - 3000.0).abs() < 1e-9);
+            // 慢慢拖过去再拖回来，也只变两次
+            let mut grip = DragGrip::new((anchor_x, 120.0));
+            let back = (1500..2500).chain((1500..2500).rev());
+            assert_eq!(
+                drag_across(&mut grip, back.map(|x| (f64::from(x), 500.0))),
+                2,
+                "抓握点 {anchor_x}"
+            );
+        }
+    }
+
+    #[test]
+    fn dragging_down_from_an_external_screen_to_a_laptop_never_flickers() {
+        // 外接屏在上（100%），笔记本在下（150%）；抓着头顶或脚都一样只变一次
+        let screens = [screen(0, -1440, 2560, 1440), screen(0, 0, 2880, 1800)];
+        for anchor_y in [30.0, 220.0, 400.0] {
+            let mut grip = DragGrip::new((180.0, anchor_y));
+            let (mut scale, mut flips) = (1.0, 0);
+            for y in -600..600 {
+                for _ in 0..4 {
+                    let size = (360.0 * scale, 440.0 * scale);
+                    let (_, feet) = grip.feet((900.0, f64::from(y)), size, scale, &screens);
+                    let center = feet - size.1 * (FEET_RATIO - 0.5);
+                    let next = if center < 0.0 { 1.0 } else { 1.5 };
+                    if next != scale {
+                        flips += 1;
+                        scale = next;
+                    }
+                }
+            }
+            assert_eq!(flips, 1, "抓握点 {anchor_y}");
+        }
     }
 
     #[test]
