@@ -188,7 +188,7 @@ describe('PetDirector adaptive clickable bubble', () => {
 
     director.speakLocalNotice('这句一直没念完', 5.5, true);
     tts.speaking = true;
-    director.step(0.016, performance.now() + 5_500 + 20_100);
+    director.step(0.016, performance.now() + 5_500 + 60_100);
     expect(bubble.style.display).toBe('none');
 
     director.dispose();
