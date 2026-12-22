@@ -41,7 +41,7 @@ const README_CONTENT: &str = "\
 
 1. 怎么加新动作
    把 .vrma 动作文件（每个不超过 10 MB）直接放进这个文件夹，
-   然后在小黑的「设置 → 桌面 → 动作库」里点「重新扫描」，不用重启就能用，聊天时也能让小黑跳。
+   然后在小黑的「设置 → 桌面」最下面展开「高级」，在「动作库」里点「重新扫描」，不用重启就能用，聊天时也能让小黑跳。
 
 2. 文件名怎么起
    - 文件名可以用小写英文字母、数字、下划线（_）和短横线（-），开头要是字母或数字，最多 64 个字符。
@@ -626,7 +626,9 @@ mod tests {
         let readme = anim_dir.join("README.txt");
         assert!(readme.is_file());
         let text = fs::read_to_string(&readme).unwrap();
-        assert!(text.contains("animations/"));
+        // 说明写给普通用户看：要讲清楚放什么文件、去哪里点重新扫描
+        assert!(text.contains(".vrma"));
+        assert!(text.contains("重新扫描"));
 
         fs::write(&readme, "用户自定义备注").unwrap();
         lib.scan_and_refresh().unwrap();
