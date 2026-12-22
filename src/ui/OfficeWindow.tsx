@@ -691,7 +691,7 @@ const OfficeWindowApp: React.FC<{
   /** 模型设置出过问题或在聊天窗口改过：办公那边还拿着旧的，下次发送前先换上新的 */
   const staleProviderRef = useRef(false);
   const providerRef = useRef<ProviderView | null>(null);
-  const deniedRef = useRef(false);
+  const deniedRef = useRef<'deny' | 'skip' | null>(null);
   const stopTimerRef = useRef(0);
   /** 上一次看到的“有没有 API Key”，用来发现用户刚在聊天窗口填好 */
   const hasKeyRef = useRef(false);
@@ -771,11 +771,15 @@ const OfficeWindowApp: React.FC<{
           const { kind } = explainOfficeProblem(next.problem);
           if (kind === 'key' || kind === 'model') staleProviderRef.current = true;
         } else if (deniedRef.current && next.messages[next.messages.length - 1]?.role !== 'assistant') {
-          setNotice('你拒绝了这一步，小黑就停在这里了。想换个做法，直接告诉她。');
+          setNotice(
+            deniedRef.current === 'skip'
+              ? '这个问题你先没回答，小黑就停在这里了。想接着做，直接告诉她怎么办。'
+              : '你拒绝了这一步，小黑就停在这里了。想换个做法，直接告诉她。',
+          );
         }
-        deniedRef.current = false;
+        deniedRef.current = null;
       } else if (!cur.busy && next.busy) {
-        deniedRef.current = false;
+        deniedRef.current = null;
         setNotice('');
       }
       viewRef.current = next;
@@ -1717,7 +1721,7 @@ const OfficeWindowApp: React.FC<{
                   onApprove={(id, action) => {
                     respondReview(id, async () => {
                       // 拒绝后那边马上就停，“做完了”的推送可能比这条命令先回来
-                      if (action === 'deny') deniedRef.current = true;
+                      if (action === 'deny') deniedRef.current = 'deny';
                       await invoke('office_approve', { id, action });
                     });
                   }}
@@ -1729,6 +1733,7 @@ const OfficeWindowApp: React.FC<{
                   question={q}
                   disabled={pending}
                   onSubmit={(id, responses) => {
+                    if (responses === null) deniedRef.current = 'skip';
                     respondReview(id, () => invoke('office_answer', { id, responses }));
                   }}
                 />
@@ -1802,7 +1807,7 @@ const OfficeWindowApp: React.FC<{
               style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
             >
               {stopStuck
-                ? '还没停下来。可以再点一次「停止任务」；一直停不下来，就从任务栏右下角的图标退出小黑，再打开。'
+                ? '还没停下来，再等几秒。还是停不下来的话会自动断开，到时候点「重新连接」就能接着用。'
                 : notice}
             </p>
           )}

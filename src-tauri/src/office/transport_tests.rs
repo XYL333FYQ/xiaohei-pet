@@ -109,23 +109,23 @@ fn files_outside_the_chosen_folder_are_recognised() {
 
 #[test]
 fn a_run_that_ends_on_a_tool_result_is_explained() {
-    let last = |role: &str, content: &str| {
+    let says = |role: &str, content: &str| {
         message(&json!({"id":"m","role":role,"parts":[
-            {"type":"tool_result","data":{"content":content}},
-            {"type":"text","data":{"text":if role == "assistant" { "弄好了" } else { "" }}}
+            {"type":"tool_result","data":{"content":content}}
         ]}))
         .unwrap()
     };
-    assert_eq!(stopped_halfway(&last("assistant", "")), None);
-    // 用户自己拒绝的，窗口里另有说明
-    assert_eq!(stopped_halfway(&last("tool", "User denied permission")), None);
-    assert!(stopped_halfway(&last(
-        "tool",
-        "the model ran out of output tokens before it finished writing this tool call"
-    ))
-    .unwrap()
-    .contains("太长"));
-    assert!(stopped_halfway(&last("tool", "- a.txt"))
-        .unwrap()
-        .contains("停在半路"));
+    let user = || says("user", "看看有什么");
+    let tool = |content: &str| says("tool", content);
+    assert!(stopped_halfway(&[]).is_none());
+    assert!(stopped_halfway(&[user(), tool("- a"), says("assistant", "弄好了")]).is_none());
+    // 用户自己拒绝或跳过的
+    assert!(stopped_halfway(&[user(), tool("User denied permission")]).is_none());
+    let cut = "the model ran out of output tokens before it finished writing this tool call";
+    assert!(stopped_halfway(&[user(), tool(cut)]).unwrap().contains("太长"));
+    let stuck = [user(), tool("- a"), tool("- a"), tool("- a")];
+    assert!(stopped_halfway(&stuck).unwrap().contains("重复同一步"));
+    // 上一次任务里的结果不算进来
+    let fresh = [user(), tool("- a"), tool("- a"), user(), tool("- a")];
+    assert!(stopped_halfway(&fresh).is_none());
 }

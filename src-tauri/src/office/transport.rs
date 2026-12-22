@@ -194,15 +194,24 @@ pub(super) struct DisplayMessage {
     tools: Vec<String>,
 }
 
-/// 最后一条是工具结果、后面小黑没再说话时，说清楚为什么停在这里。用户自己拒绝的不算。
-pub(super) fn stopped_halfway(last: &DisplayMessage) -> Option<&'static str> {
-    if last.role != "tool" || last.text.contains("User denied permission") {
-        None
-    } else if last.text.contains("ran out of output tokens") {
-        Some("这次要写的内容太长，写到一半停了，这一步没有做。让小黑分成几次写，再发一次。")
-    } else {
-        Some("小黑停在半路，没有说做完，多半是一直在重复同一步。看看上面做到哪了，再告诉她接着怎么做。")
+/// 最后停在工具结果上、小黑没再说话时，说清楚为什么停在这里。
+/// 用户自己拒绝或跳过的不算，窗口里另有说明。
+pub(super) fn stopped_halfway(messages: &[DisplayMessage]) -> Option<&'static str> {
+    let last = messages.last().filter(|last| last.role == "tool")?;
+    if last.text.contains("ran out of output tokens") {
+        return Some("这次要写的内容太长，写到一半停了，这一步没有做。让小黑分成几次写，再发一次。");
     }
+    // 连着三次拿到一模一样的结果，就是在原地打转，被 Crush 拦下来的
+    let same = messages
+        .iter()
+        .rev()
+        .take_while(|m| m.role != "user")
+        .filter(|m| m.role == "tool")
+        .take_while(|m| m.text == last.text)
+        .count();
+    (same >= 3).then_some(
+        "小黑一直在重复同一步，先停下来了，还没有做完。看看上面做到哪了，再告诉她换个做法。",
+    )
 }
 
 pub(super) fn message(raw: &Value) -> Option<DisplayMessage> {

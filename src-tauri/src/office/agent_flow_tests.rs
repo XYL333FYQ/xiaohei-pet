@@ -680,7 +680,8 @@ fn agent_survives_bad_tool_calls_big_files_and_loops() {
             let view = flow.finished("答完问题", 20).await?;
             eprintln!("OBS question end problem={:?} completed={}", view.problem, view.completed);
             eprintln!("OBS question results {:?}", model.agent_requests("QA-QUESTION-END").last().map(tool_results));
-            assert!(view.questions.is_empty());
+            eprintln!("OBS question last {:?}", view.messages.last());
+            assert!(view.questions.is_empty() && view.problem.is_none(), "{:?}", view.problem);
         }
 
         flow.send("LOOP").await?;
@@ -691,7 +692,7 @@ fn agent_survives_bad_tool_calls_big_files_and_loops() {
         eprintln!("OBS LOOP raw tail {:?}", &tail[tail.len() - 2..]);
         eprintln!("OBS LOOP rounds={} secs={:?} problem={:?} last={:?}", model.agent_requests("LOOP").len(), started.elapsed(), view.problem, view.messages.last());
         assert!(model.agent_requests("LOOP").len() < 30, "死循环没有被拦下来");
-        assert!(view.problem.as_deref().is_some_and(|p| p.contains("停在半路")), "{:?}", view.problem);
+        assert!(view.problem.as_deref().is_some_and(|p| p.contains("重复同一步")), "{:?}", view.problem);
         Ok(())
     });
 }

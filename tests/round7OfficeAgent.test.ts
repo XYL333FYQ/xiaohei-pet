@@ -142,6 +142,16 @@ describe('整理文件：从头走到尾', () => {
     expect(input().disabled).toBe(false);
   });
 
+  it('点「先不回答」后那边直接停下：说明停在哪，不当成出错', async () => {
+    await openConnected();
+    await send('整理照片');
+    office.question({ id: 'q9', questions: [{ id: 'z', type: 'yes_no', question: '要不要继续' }] });
+    await click('先不回答');
+    office.finish();
+    await until(() => expect($('[data-ui="office-notice"]')?.textContent).toContain('这个问题你先没回答'));
+    expect($('[role="alert"]')).toBeNull();
+  });
+
   it('危险步骤和文件夹外面的位置：醒目提醒，不能一次放行整个对话', async () => {
     await openConnected();
     await send('清理');

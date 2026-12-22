@@ -961,7 +961,7 @@ fn settle_run(view: &mut OfficeView) -> &'static str {
     if view.busy || !view.completed {
         return "";
     }
-    match view.messages.last().and_then(transport::stopped_halfway) {
+    match transport::stopped_halfway(&view.messages) {
         Some(problem) => {
             view.completed = false;
             view.problem = Some(problem.into());
@@ -989,10 +989,7 @@ fn apply_event(app: &AppHandle, runtime: &Arc<OfficeRuntime>, event: &Value) {
         }
         broadcast(app, runtime);
         let ended_on_tool = status == "completed"
-            && lock(&runtime.view)
-                .messages
-                .last()
-                .is_some_and(|last| transport::stopped_halfway(last).is_some());
+            && transport::stopped_halfway(&lock(&runtime.view).messages).is_some();
         if ended_on_tool {
             // 小黑最后那句话可能比“做完了”晚一点点到，等一下再下结论
             let (app, runtime) = (app.clone(), runtime.clone());
