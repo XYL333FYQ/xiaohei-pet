@@ -62,12 +62,12 @@ const PONDER_SPOTS: readonly (readonly [number, number])[] = [
   [0.2, 0.62],
 ];
 const PONDER_FIRST_GLANCE_SEC = 0.45;
+const PONDER_HOLD_MIN_SEC = 1.4;
+const PONDER_HOLD_RANGE_SEC = 2.2;
 const ZERO_GAZE = { x: 0, y: 0 } as const;
 /** 说话点头：嘴型包络满时低头约 3°；包络跟随速度（1/秒） */
 const TALK_NOD_RAD = THREE.MathUtils.degToRad(3);
 const TALK_NOD_RATE = 6;
-const PONDER_HOLD_MIN_SEC = 1.4;
-const PONDER_HOLD_RANGE_SEC = 2.2;
 /** 椅子比屁股早多久开始长出来（秒） */
 export const CHAIR_LEAD_SEC = 0.3;
 /** 椅子提前长出来的程度：坐下前 CHAIR_LEAD_SEC 秒从 0 涨到 1（untilSit = 离开始坐下还有几秒，负数表示已经在坐） */

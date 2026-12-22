@@ -120,18 +120,23 @@ export function createSpeechMouth(rng: Rng = Math.random): SpeechMouth {
     peak = r < 0.18 ? range(rng, 0.22, 0.38) : r > 0.85 ? range(rng, 0.8, 1) : range(rng, 0.45, 0.75);
   };
 
+  /** 下次开口时从一个新词开始（不说话时不每帧消耗随机数） */
+  let fresh = true;
   const begin = () => {
     t = 0;
     untilPause = 2 + Math.floor(rng() * 4);
     nextSyllable();
   };
-  begin();
 
   return {
     update(dt: number, speaking: boolean): number {
       if (!speaking) {
-        begin();
+        fresh = true;
         return 0;
+      }
+      if (fresh) {
+        fresh = false;
+        begin();
       }
       if (dt > 0 && Number.isFinite(dt)) t += dt;
       while (t >= syllableSec) {
