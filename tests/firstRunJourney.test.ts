@@ -298,17 +298,28 @@ describe('第三步：双击打开聊天，还没连模型', () => {
     expect(cloudSavedMessage(false, false)).toContain('还回不了消息');
   });
 
-  it('还没连模型时从托盘或整理文件窗口点「设置」：直接落在「模型」页，而不是「桌面」页', async () => {
+  it('还没连模型时从托盘、整理文件窗口或聊天窗口右上角点「设置」：直接落在「模型」页，而不是「桌面」页', async () => {
     backend.pending = [{ kind: 'settings' }];
     const { root, close } = await openChat();
     await vi.waitFor(() => expect($('[data-page="cloud"]')).not.toBeNull());
     close();
     root.remove();
 
+    // 聊天窗口右上角的「设置」也一样
+    const header = await openChat();
+    header.root.querySelector<HTMLButtonElement>('[data-ui="settings"]')!.click();
+    await vi.waitFor(() => expect($('[data-page="cloud"]')).not.toBeNull());
+    header.close();
+    header.root.remove();
+
     // 连好以后，点「设置」照常打开上次的页（默认「桌面」）
     backend.configured = true;
     backend.pending = [{ kind: 'settings' }];
     const again = await openChat();
+    await vi.waitFor(() => expect($('[data-page="general"]')).not.toBeNull());
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await vi.waitFor(() => expect($('[data-panel="settings"]')).toBeNull());
+    again.root.querySelector<HTMLButtonElement>('[data-ui="settings"]')!.click();
     await vi.waitFor(() => expect($('[data-page="general"]')).not.toBeNull());
     again.close();
     again.root.remove();

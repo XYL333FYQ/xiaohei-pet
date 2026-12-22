@@ -1143,7 +1143,8 @@ const ChatWindowApp: React.FC<{
           <button
             type="button"
             data-ui="settings"
-            onClick={() => showPanel('settings', 'general')}
+            // 还没连模型时先给「模型」页：新用户点设置多半就是来填 API Key 的
+            onClick={() => showPanel('settings', cloud.chat_configured ? 'general' : 'cloud')}
             aria-label="打开设置"
             title="设置"
             className="apple-btn-plain inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium"
