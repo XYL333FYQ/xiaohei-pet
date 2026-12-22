@@ -200,7 +200,7 @@ pub(super) async fn execute(app: &tauri::AppHandle, intent: Intent) -> Result<St
         Intent::Notice(s) => Ok(s),
         Intent::Office { workspace, text } => {
             crate::office::delegate_direct_file_task(app, &workspace, &text).await?;
-            Ok("好，已经交给整理文件那边了。".into())
+            Ok("好，已经交给整理文件那边了。要你点头的时候，小黑头顶会冒出提示，点一下就能过去。".into())
         }
         Intent::Open { id, title, focus } => {
             if !live_targets(app)

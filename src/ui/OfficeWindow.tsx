@@ -22,6 +22,8 @@ import {
 import { AppleSwitch, SegmentedControl, StatusDot } from './components/ApplePrimitives';
 import { MarkdownView } from './components/MarkdownView';
 import { readLocal, writeLocal } from './localPreferences';
+import { approvalDetails, isOutsideFolder, visibleText } from './office/approvalDetails';
+import { explainOfficeProblem, isCancelText } from './office/problemText';
 import { QuickToolsPanel, type BinaryStatus } from './office/QuickToolsPanel';
 import './styles/apple-ui.css';
 
@@ -258,22 +260,38 @@ const CollapsibleToolOutput: React.FC<{ msg: OfficeMessage }> = ({ msg }) => {
 
 /* ------------------ 高辨识度工具审批卡片 ------------------ */
 
+const DIFF_TONE = { '+': 'var(--success)', '-': 'var(--danger)', ' ': 'var(--text-secondary)' } as const;
+
 const ApprovalCard: React.FC<{
   request: PermissionRequest;
+  folder: string | null;
   disabled: boolean;
+  /** 刚处理完上一张：先锁一小会儿“允许”，免得连点落到下一张上 */
+  settling: boolean;
   onApprove: (id: string, action: ApprovalAction) => void;
-}> = ({ request, disabled, onApprove }) => {
+}> = ({ request, folder, disabled, settling, onApprove }) => {
+  const step = useMemo(() => approvalDetails(request), [request]);
+  /** 要动的东西不在选好的文件夹里 */
+  const outside = isOutsideFolder(step.file ?? request.path, folder);
   /** 删文件、跑命令这类工具 */
   const isRiskyTool = /\b(bash|shell|exec|cmd|powershell|delete|remove|rm|unlink|rmdir)\b/i.test(
     `${request.tool_name || ''} ${request.action || ''}`
   );
   /** 工具本身危险，或后端给了风险提示：都要展开详情、每次单独确认 */
-  const hasDanger = Boolean(request.danger?.trim()) || isRiskyTool;
-  const [showParams, setShowParams] = useState(hasDanger);
+  const hasDanger = Boolean(request.danger?.trim()) || isRiskyTool || outside;
+  const structured = Boolean(step.command || step.url || step.diff);
+  const [showParams, setShowParams] = useState(hasDanger && !structured);
+  const titleId = `approval-${request.id}`;
+  const title = step.kind
+    ? step.file
+      ? `${step.kind}：${step.file.split(/[\\/]/).pop()}`
+      : step.kind
+    : request.description || request.tool_name || '小黑想做的一步';
   const details = [
-    request.tool_name ? `工具：${request.tool_name}` : '',
-    request.action ? `操作：${request.action}` : '',
-    request.path ? `路径：${request.path}` : '',
+    // 认得出是哪类操作时标题已经说了，不再把英文工具名摆出来
+    request.tool_name && !step.kind ? `工具：${request.tool_name}` : '',
+    request.action && !step.kind ? `操作：${request.action}` : '',
+    step.file || request.path ? `路径：${visibleText(step.file ?? request.path ?? '')}` : '',
     request.danger ? `提示：${request.danger}` : '',
   ]
     .filter(Boolean)
@@ -281,6 +299,8 @@ const ApprovalCard: React.FC<{
 
   return (
     <article
+      tabIndex={-1}
+      aria-labelledby={titleId}
       className="xoffice-review-card apple-animate-sheet flex min-w-0 max-w-full flex-col gap-2.5 overflow-hidden rounded-[16px] border p-3.5"
       style={{
         background: 'var(--bg-surface)',
@@ -302,11 +322,54 @@ const ApprovalCard: React.FC<{
           <div className="text-[12px] font-semibold" style={{ color: hasDanger ? 'var(--danger)' : 'var(--warning)' }}>
             小黑想做这一步，要你点头
           </div>
-          <strong className="mt-0.5 block break-words [overflow-wrap:anywhere] text-[13px] font-semibold leading-snug">
-            {request.description || request.tool_name || '小黑想做的一步'}
+          <strong id={titleId} className="mt-0.5 block break-words [overflow-wrap:anywhere] text-[13px] font-semibold leading-snug">
+            {title}
           </strong>
+          {step.note && (
+            <p className="mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--text-secondary)' }}>
+              {step.note}
+            </p>
+          )}
         </div>
       </div>
+
+      {outside && (
+        <p data-ui="outside-folder" className="text-[12px] font-semibold" style={{ color: 'var(--danger)' }}>
+          注意：这个位置不在你选的文件夹里面。
+        </p>
+      )}
+
+      {(step.command || step.url) && (
+        <pre
+          data-ui="approval-command"
+          className="apple-scroll m-0 max-h-40 max-w-full overflow-auto whitespace-pre-wrap break-all rounded-[12px] border px-3 py-2 text-[12px] font-mono leading-relaxed"
+          style={{ background: 'var(--code-bg)', borderColor: 'var(--border-subtle)' }}
+        >
+          {step.command ?? step.url}
+        </pre>
+      )}
+
+      {step.diff && (
+        <div
+          data-ui="approval-diff"
+          role="group"
+          aria-label="会改成什么样"
+          tabIndex={0}
+          className="apple-scroll max-h-48 max-w-full overflow-auto rounded-[12px] border py-1.5 text-[12px] font-mono leading-relaxed"
+          style={{ background: 'var(--code-bg)', borderColor: 'var(--border-subtle)' }}
+        >
+          {step.diff.map((line, i) => (
+            <div key={i} className="whitespace-pre-wrap break-all px-3" style={{ color: DIFF_TONE[line.sign] }}>
+              {line.sign} {line.text}
+            </div>
+          ))}
+          {step.hiddenLines > 0 && (
+            <div className="px-3 pt-1" style={{ color: 'var(--text-tertiary)' }}>
+              还有 {step.hiddenLines} 行没显示，点「查看详细内容」能看到全部。
+            </div>
+          )}
+        </div>
+      )}
 
       {details && (
         <pre
@@ -352,8 +415,12 @@ const ApprovalCard: React.FC<{
       <div className="xoffice-actions flex flex-wrap items-center gap-2 pt-0.5">
         <button
           type="button"
-          disabled={disabled}
-          onClick={() => onApprove(request.id, 'allow')}
+          disabled={disabled || settling}
+          onClick={(e) => {
+            // 双击的第二下不算：第一下已经处理了上一张，这一下会落到用户还没看的这张上
+            if (e.detail > 1) return;
+            onApprove(request.id, 'allow');
+          }}
           className="apple-btn-primary inline-flex items-center gap-1.5 rounded-[12px] px-3 py-1.5 text-[13px] font-medium"
         >
           <Check className="h-3.5 w-3.5" />
@@ -362,9 +429,12 @@ const ApprovalCard: React.FC<{
         <button
           type="button"
           // 后端标了风险提示的也算高危：和删文件、跑命令一样，不能一次放行整个对话
-          disabled={disabled || hasDanger}
+          disabled={disabled || settling || hasDanger}
           title={hasDanger ? '这一步有风险，每次都要你单独确认' : undefined}
-          onClick={() => onApprove(request.id, 'allow_session')}
+          onClick={(e) => {
+            if (e.detail > 1) return;
+            onApprove(request.id, 'allow_session');
+          }}
           className="apple-btn-secondary rounded-[12px] px-3 py-1.5 text-[13px] font-medium disabled:opacity-40"
         >
           这次对话里都允许
@@ -433,6 +503,8 @@ const QuestionCard: React.FC<{
   return (
     <form
       onSubmit={handleSubmit}
+      tabIndex={-1}
+      aria-label={question.confirm_title || '小黑需要你补充信息'}
       className="xoffice-review-card apple-animate-sheet flex min-w-0 max-w-full flex-col gap-3 overflow-hidden rounded-[16px] border p-3.5"
       style={{
         background: 'var(--bg-surface)',
@@ -463,7 +535,7 @@ const QuestionCard: React.FC<{
         const groupName = `${question.id}-${idx}`;
         const isChoice =
           item.type === 'yes_no' || item.type === 'single_choice' || item.type === 'multi_choice';
-        const choices =
+        const choices: QuestionChoice[] =
           item.type === 'yes_no'
             ? [
                 { id: 'yes', label: '是' },
@@ -505,7 +577,14 @@ const QuestionCard: React.FC<{
                         onChange={() => toggleChoice(item.id, choice.id, multi)}
                         className="shrink-0 accent-[var(--accent)]"
                       />
-                      <span className="min-w-0 [overflow-wrap:anywhere]">{choice.label}</span>
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        {choice.label}
+                        {choice.description && (
+                          <span className="block text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                            {choice.description}
+                          </span>
+                        )}
+                      </span>
                     </label>
                   );
                 })}
@@ -592,7 +671,28 @@ const OfficeWindowApp: React.FC<{
   const [providerNotice, setProviderNotice] = useState('');
   const [binaryStatus, setBinaryStatus] = useState<BinaryStatus | null>(null);
 
+  /** 选了但没连上的文件夹：后台只记连上过的，这里不留着的话，填好 API Key 回来还得重选一遍 */
+  const [failedFolder, setFailedFolder] = useState<string | null>(null);
+  /** 刚点过审批，短时间内不接“允许” */
+  const [settling, setSettling] = useState(false);
+  /** 点过、后台也收下了的卡片：等推送来之前先收起来，免得再点一次报“已经确认过了” */
+  const [handledIds, setHandledIds] = useState<ReadonlySet<string>>(() => new Set());
+  /** 按了 Enter 却发不出去时说一句为什么 */
+  const [sendHint, setSendHint] = useState('');
+  /** 点了停止很久还没停下来 */
+  const [stopStuck, setStopStuck] = useState(false);
+  /** 灰字说明，不是出错 */
+  const [notice, setNotice] = useState('');
+
   const closedRef = useRef(false);
+  const failedFolderRef = useRef<string | null>(null);
+  /** 最近交出去、还没做完的那句话。没做成时放回输入框，不用重新打一遍 */
+  const sentRef = useRef<{ path: string | null; text: string; failed: boolean } | null>(null);
+  /** 模型设置出过问题或在聊天窗口改过：办公那边还拿着旧的，下次发送前先换上新的 */
+  const staleProviderRef = useRef(false);
+  const providerRef = useRef<ProviderView | null>(null);
+  const deniedRef = useRef(false);
+  const stopTimerRef = useRef(0);
   /** 上一次看到的“有没有 API Key”，用来发现用户刚在聊天窗口填好 */
   const hasKeyRef = useRef(false);
   /** 整理文件的组件装好了没有（没查到时当作装好了，和打开窗口时的判断一致） */
@@ -616,9 +716,14 @@ const OfficeWindowApp: React.FC<{
   }, []);
 
   const applyView = useCallback(
-    (next: OfficeView) => {
+    (incoming: OfficeView, pushed = false) => {
       if (closedRef.current) return;
       const cur = viewRef.current;
+      // 推送每条都有自己的编号：不比手上的新，就是迟到的（比如刚切了对话，旧对话的推送才到）
+      if (pushed && incoming.revision <= cur.revision) return;
+      // 用户自己点的停止，不当成出错
+      const next =
+        incoming.problem && isCancelText(incoming.problem) ? { ...incoming, problem: null } : incoming;
       if (cur.path === next.path && cur.connected === next.connected && next.revision < cur.revision) {
         return;
       }
@@ -629,6 +734,11 @@ const OfficeWindowApp: React.FC<{
       if (cur.path !== next.path || cur.session !== next.session) {
         storeDraftFor(cur.path, cur.session, promptRef.current);
         let restored = next.path && next.session ? readLocal(draftKey(next.path, next.session)) || '' : '';
+        // 同一个文件夹里，对话还没建好或正在重连：写了一半的字先留着，等对话有了再并进去
+        if (cur.path === next.path) {
+          if (!next.session) restored = promptRef.current;
+          else if (!cur.session) restored = mergeOfficePrompt(restored, promptRef.current);
+        }
         // 窗口刚打开时从聊天带进来的任务还没落到哪个对话里：以前这里读出空草稿把它冲掉了
         const prefill = pendingPrefillRef.current;
         if (prefill) {
@@ -641,6 +751,33 @@ const OfficeWindowApp: React.FC<{
         promptRef.current = restored;
         setPrompt(restored);
       }
+      if (cur.busy && !next.busy) {
+        window.clearTimeout(stopTimerRef.current);
+        setStopStuck(false);
+        setSendHint('');
+        const sent = sentRef.current;
+        const sameTask = sent && sent.path === next.path;
+        if (next.problem && sameTask) {
+          sent.failed = true;
+          if (!promptRef.current.trim()) {
+            promptRef.current = sent.text;
+            setPrompt(sent.text);
+            storeDraftFor(next.path, next.session, sent.text);
+          }
+        } else {
+          sentRef.current = null;
+        }
+        if (next.problem) {
+          const { kind } = explainOfficeProblem(next.problem);
+          if (kind === 'key' || kind === 'model') staleProviderRef.current = true;
+        } else if (deniedRef.current && next.messages[next.messages.length - 1]?.role !== 'assistant') {
+          setNotice('你拒绝了这一步，小黑就停在这里了。想换个做法，直接告诉她。');
+        }
+        deniedRef.current = false;
+      } else if (!cur.busy && next.busy) {
+        deniedRef.current = false;
+        setNotice('');
+      }
       viewRef.current = next;
       setView(next);
     },
@@ -649,6 +786,7 @@ const OfficeWindowApp: React.FC<{
 
   const applyProvider = useCallback((profile: ProviderView) => {
     hasKeyRef.current = profile.hasKey;
+    providerRef.current = profile;
     setProvider(profile);
     setSourceShared(profile.shared);
     setEndpointInput(profile.baseUrl);
@@ -677,15 +815,46 @@ const OfficeWindowApp: React.FC<{
 
   const connectPath = useCallback(
     async (path: string) => {
-      const latest = await invoke<OfficeView>('office_connect', { path });
-      applyView(latest);
+      try {
+        const latest = await invoke<OfficeView>('office_connect', { path });
+        failedFolderRef.current = null;
+        setFailedFolder(null);
+        applyView(latest);
+      } catch (err) {
+        failedFolderRef.current = path;
+        setFailedFolder(path);
+        // 换文件夹换到一半失败时，原来那个已经断开了，照实显示，别还写着“可以开始了”
+        const latest = await invoke<OfficeView>('office_status').catch(() => null);
+        if (latest && typeof latest === 'object' && 'revision' in latest) applyView(latest);
+        throw err;
+      }
     },
     [applyView]
+  );
+
+  /** 整理文件那边启动时就拿定了 API Key 和模型。重存一次设置让它停下，再连上，新的才会生效。 */
+  const reconnectWithFreshProvider = useCallback(
+    async (path: string) => {
+      const profile = providerRef.current ?? (await invoke<ProviderView>('office_get_provider'));
+      const keepPlan = viewRef.current.trust === 'plan';
+      await invoke<ProviderView>('office_save_provider', {
+        shared: profile.shared,
+        baseUrl: profile.baseUrl,
+        model: profile.model,
+        key: null,
+      });
+      await connectPath(path);
+      staleProviderRef.current = false;
+      // 重连后会回到「先问我」。选的是「只出主意」就换回去，别悄悄变成能动手
+      if (keepPlan) applyView(await invoke<OfficeView>('office_set_trust', { trust: 'plan' }));
+    },
+    [applyView, connectPath]
   );
 
   useEffect(() => {
     registerCleanup(() => {
       closedRef.current = true;
+      window.clearTimeout(stopTimerRef.current);
     });
   }, [registerCleanup]);
 
@@ -711,7 +880,12 @@ const OfficeWindowApp: React.FC<{
         if (!active || closedRef.current || pendingRef.current) return;
         const keyJustAdded = Boolean(latestProvider?.hasKey) && !hasKeyRef.current;
         if (latestProvider) {
+          const old = providerRef.current;
+          if (old && (old.model !== latestProvider.model || old.baseUrl !== latestProvider.baseUrl)) {
+            staleProviderRef.current = true;
+          }
           hasKeyRef.current = latestProvider.hasKey;
+          providerRef.current = latestProvider;
           setProvider(latestProvider);
         }
         if (latestView) applyView(latestView);
@@ -719,8 +893,8 @@ const OfficeWindowApp: React.FC<{
         // 选好的文件夹也像刚打开窗口时那样自己连上，不用再去找「重新连接」
         if (keyJustAdded) {
           setProblem((old) => (problemNeedsKey(old) ? null : old));
-          if (latestView?.path && !latestView.connected && binReadyRef.current) {
-            const path = latestView.path;
+          const path = failedFolderRef.current ?? latestView?.path;
+          if (path && !latestView?.connected && binReadyRef.current) {
             void runOperation(() => connectPath(path));
           }
         }
@@ -732,10 +906,12 @@ const OfficeWindowApp: React.FC<{
     void runOperation(async () => {
       const [unlistenUpdate, unlistenPrefill] = await Promise.all([
         listen<OfficeView>('office-update', ({ payload }) => {
-          if (active && !closedRef.current) applyView(payload);
+          if (active && !closedRef.current) applyView(payload, true);
         }),
         listen<{ prompt?: string }>('evt_office_prefill', ({ payload }) => {
           if (active && !closedRef.current && payload?.prompt?.trim()) {
+            // 已经收到了，留在存储里的那份要删掉，不然下次打开窗口又冒出来一遍
+            writeLocal('xiaohei.office.prefill', null);
             // 窗口开着时又带进来一条：接在已写的字后面，并记进当前对话的草稿
             const text = mergeOfficePrompt(promptRef.current, payload.prompt);
             promptRef.current = text;
@@ -790,7 +966,9 @@ const OfficeWindowApp: React.FC<{
     }
   }, [view.messages, view.session]);
 
-  const reviewCount = view.permissions.length + view.questions.length;
+  const permissions = view.permissions.filter((req) => !handledIds.has(req.id));
+  const questions = view.questions.filter((q) => !handledIds.has(q.id));
+  const reviewCount = permissions.length + questions.length;
   const blocked = pending || view.busy || reviewCount > 0;
   // 只要已连接目录，即使暂未显式切换会话也可直接输入（发送时后端会自动补建默认会话）
   const promptDisabled = !view.connected;
@@ -800,7 +978,9 @@ const OfficeWindowApp: React.FC<{
   const statusText =
     reviewCount > 0
       ? '等待确认'
-      : view.busy
+      : view.busy && !view.connected
+        ? '断开了，正在重连'
+        : view.busy
         ? '小黑正在处理'
         : pending
           ? '正在处理'
@@ -815,8 +995,15 @@ const OfficeWindowApp: React.FC<{
         : view.connected
           ? 'success'
           : 'neutral';
-  const displayedProblem =
+  const rawProblem =
     problem ?? (view.problem && view.problem !== dismissedViewProblem ? view.problem : null);
+  const problemInfo = useMemo(
+    () => (rawProblem ? explainOfficeProblem(rawProblem, provider.shared) : null),
+    [rawProblem, provider.shared]
+  );
+  const displayedProblem = problemInfo?.text ?? null;
+  const problemOpensSettings =
+    problemNeedsKey(displayedProblem) || (problemInfo?.detail != null && ['key', 'model'].includes(problemInfo.kind));
   // 后台问题消失过一次，下次同样的问题再出现时要重新提示
   useEffect(() => {
     if (!view.problem) setDismissedViewProblem(null);
@@ -837,9 +1024,42 @@ const OfficeWindowApp: React.FC<{
       applyProvider(nextProfile);
       const latest = await invoke<OfficeView>('office_status');
       applyView(latest);
-      if (nextProfile.hasKey && latest.path && !latest.connected) {
-        await connectPath(latest.path);
+      const path = failedFolderRef.current ?? latest.path;
+      if (nextProfile.hasKey && path && !latest.connected) {
+        await connectPath(path);
       }
+      staleProviderRef.current = false;
+    });
+  };
+
+  /**
+   * 处理完一张卡片：焦点还在卡片区里的话，移到下一张卡片本身（不是它的“允许”按钮，
+   * 免得按住 Enter 一路放行）；都处理完了就回到输入框。
+   */
+  const settleReview = (id: string) => {
+    setHandledIds((prev) => new Set(prev).add(id));
+    setSettling(true);
+    window.setTimeout(() => {
+      if (!closedRef.current) setSettling(false);
+    }, 450);
+    window.requestAnimationFrame(() => {
+      if (closedRef.current) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && !reviewRef.current?.contains(active)) return;
+      const next = reviewRef.current?.querySelector<HTMLElement>('.xoffice-review-card');
+      (next ?? promptInputRef.current)?.focus();
+    });
+  };
+
+  const respondReview = (id: string, op: () => Promise<unknown>) => {
+    void runOperation(async () => {
+      try {
+        await op();
+      } catch (err) {
+        // 点慢了一步，那边已经收到过了：不算出错，收起来就好
+        if (!/已经(确认|回答)过了/.test(formatError(err))) throw err;
+      }
+      settleReview(id);
     });
   };
 
@@ -847,9 +1067,15 @@ const OfficeWindowApp: React.FC<{
     e?.preventDefault();
     const text = prompt;
     if (!text.trim() || sendDisabled) return;
+    setSendHint('');
     void runOperation(async () => {
+      const path = viewRef.current.path;
+      if (staleProviderRef.current && path) await reconnectWithFreshProvider(path);
+      const sent = { path, text, failed: false };
+      sentRef.current = sent;
       await invoke('office_send', { text });
-      if (promptRef.current === text) {
+      // 失败的消息有时比“已收到”先到：那就把原话留在输入框里
+      if (promptRef.current === text && !sent.failed) {
         promptRef.current = '';
         setPrompt('');
         storeDraftFor(viewRef.current.path, viewRef.current.session, '');
@@ -893,7 +1119,8 @@ const OfficeWindowApp: React.FC<{
               // 系统设了“减少动画”就直接跳过去，不滑动
               const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
               reviewRef.current?.scrollIntoView({ block: 'nearest', behavior: still ? 'auto' : 'smooth' });
-              reviewRef.current?.querySelector<HTMLElement>('button, input, textarea')?.focus();
+              // 停在卡片上而不是“允许”按钮上：按着 Enter 过来时不会顺手放行
+              reviewRef.current?.querySelector<HTMLElement>('.xoffice-review-card')?.focus();
             }}
             className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
             style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}
@@ -948,7 +1175,7 @@ const OfficeWindowApp: React.FC<{
               {!view.connected && view.path && (
                 <button
                   type="button"
-                  disabled={pending}
+                  disabled={blocked}
                   onClick={() => {
                     if (view.path) void runOperation(() => connectPath(view.path!));
                   }}
@@ -959,6 +1186,23 @@ const OfficeWindowApp: React.FC<{
                 </button>
               )}
             </div>
+            {failedFolder && failedFolder !== view.path && (
+              <div data-ui="failed-folder" className="mt-2 flex items-center gap-2 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                <span className="min-w-0 flex-1 truncate" title={failedFolder}>
+                  还没连上：{failedFolder}
+                </span>
+                <button
+                  type="button"
+                  data-action="retry-folder"
+                  disabled={blocked}
+                  onClick={() => void runOperation(() => connectPath(failedFolder))}
+                  className="shrink-0 font-medium hover:underline disabled:opacity-45"
+                  style={{ color: 'var(--accent-text)' }}
+                >
+                  再连一次
+                </button>
+              </div>
+            )}
           </section>
 
           {/* 信任档位 */}
@@ -1013,7 +1257,7 @@ const OfficeWindowApp: React.FC<{
                   确定改成「不用问我」吗？
                 </p>
                 <p className="mt-1">
-                  改了以后，小黑会直接新建、修改、删除这个文件夹里的文件，还可能运行一些命令，动手前不再先问你。改错了不一定能撤回。只在你放心的文件夹里这样用。
+                  改了以后，小黑会直接新建、修改、删除这个文件夹里的文件，还可能运行一些命令，命令能碰到这个文件夹外面的东西，动手前不再先问你。改错了不一定能撤回。只在你放心的文件夹里这样用。
                 </p>
                 <div className="mt-2 flex justify-end gap-2">
                   <button
@@ -1134,7 +1378,7 @@ const OfficeWindowApp: React.FC<{
                     <button
                       key={s.id}
                       type="button"
-                      disabled={blocked}
+                      disabled={blocked || !view.connected}
                       aria-current={active ? 'true' : undefined}
                       title={s.title || '未命名对话'}
                       onClick={() => {
@@ -1290,6 +1534,8 @@ const OfficeWindowApp: React.FC<{
                           });
                           setKeyInput('');
                           applyProvider(nextProfile);
+                          // 清掉以后那边就断开了，窗口上也要跟着变
+                          applyView(await invoke<OfficeView>('office_status'));
                           setProviderNotice('已清除这里单独填的 API Key。');
                         });
                       }}
@@ -1461,27 +1707,29 @@ const OfficeWindowApp: React.FC<{
               className="apple-scroll xoffice-review flex max-h-[45%] shrink-0 flex-col gap-2.5 overflow-y-auto border-t px-4 py-3"
               style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
             >
-              {view.permissions.map((req) => (
+              {permissions.map((req) => (
                 <ApprovalCard
                   key={req.id}
                   request={req}
+                  folder={view.path}
                   disabled={pending}
+                  settling={settling}
                   onApprove={(id, action) => {
-                    void runOperation(async () => {
+                    respondReview(id, async () => {
+                      // 拒绝后那边马上就停，“做完了”的推送可能比这条命令先回来
+                      if (action === 'deny') deniedRef.current = true;
                       await invoke('office_approve', { id, action });
                     });
                   }}
                 />
               ))}
-              {view.questions.map((q) => (
+              {questions.map((q) => (
                 <QuestionCard
                   key={q.id}
                   question={q}
                   disabled={pending}
                   onSubmit={(id, responses) => {
-                    void runOperation(async () => {
-                      await invoke('office_answer', { id, responses });
-                    });
+                    respondReview(id, () => invoke('office_answer', { id, responses }));
                   }}
                 />
               ))}
@@ -1499,9 +1747,19 @@ const OfficeWindowApp: React.FC<{
               }}
             >
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{displayedProblem}</span>
+              <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+                {displayedProblem}
+                {problemInfo?.detail && (
+                  <details data-ui="problem-detail" className="mt-0.5 text-[11px]">
+                    <summary className="cursor-pointer">看原文</summary>
+                    <span className="block max-h-24 overflow-y-auto whitespace-pre-wrap font-mono">
+                      {problemInfo.detail}
+                    </span>
+                  </details>
+                )}
+              </span>
               {/* 报错叫用户去「设置 → 模型」，可整理文件窗口里没有这个页：给一个直接过去的按钮 */}
-              {problemNeedsKey(displayedProblem) && (
+              {problemOpensSettings && (
                 <button
                   type="button"
                   data-action="problem-open-key"
@@ -1515,7 +1773,7 @@ const OfficeWindowApp: React.FC<{
                   className="shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[12px] font-medium"
                   style={{ background: 'var(--bg-surface)', color: 'var(--danger)' }}
                 >
-                  去填 API Key
+                  {problemInfo?.kind === 'model' ? '去检查模型' : problemInfo?.detail ? '去换 API Key' : '去填 API Key'}
                 </button>
               )}
               <button
@@ -1524,8 +1782,9 @@ const OfficeWindowApp: React.FC<{
                 aria-label="关掉这条提示"
                 title="关掉这条提示"
                 onClick={() => {
-                  if (problem) setProblem(null);
-                  else setDismissedViewProblem(view.problem);
+                  // 发送失败时，同一条错误既从命令返回、又从推送过来，关一次就都关掉
+                  if (!problem || problem === view.problem) setDismissedViewProblem(view.problem);
+                  setProblem(null);
                 }}
                 className="shrink-0 rounded-full p-0.5 transition-opacity hover:opacity-70"
                 style={{ color: 'var(--danger)' }}
@@ -1533,6 +1792,19 @@ const OfficeWindowApp: React.FC<{
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
+          )}
+
+          {(stopStuck || notice) && (
+            <p
+              role="status"
+              data-ui="office-notice"
+              className="mx-4 mt-2 rounded-[12px] px-3 py-2 text-[12px]"
+              style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+            >
+              {stopStuck
+                ? '还没停下来。可以再点一次「停止任务」；一直停不下来，就从任务栏右下角的图标退出小黑，再打开。'
+                : notice}
+            </p>
           )}
 
           {/* 底部任务输入区 */}
@@ -1572,10 +1844,18 @@ const OfficeWindowApp: React.FC<{
                     e.key === 'Enter' &&
                     !e.shiftKey &&
                     !e.nativeEvent.isComposing &&
-                    e.keyCode !== 229 &&
-                    (!sendDisabled || promptTooLong)
+                    e.keyCode !== 229
                   ) {
+                    // 发不出去时也不能让 Enter 变成换行：连按两下 Enter，第二下会在刚发出的话后面
+                    // 多出一个空行，输入框就清不掉了，看着像没发出去
                     e.preventDefault();
+                    if (e.repeat) return;
+                    if (blocked && prompt.trim() && !pending) {
+                      setSendHint(
+                        reviewCount > 0 ? '上面有一步在等你点头，处理完再发。' : '小黑还在做上一件事，做完再发。写的字会留着。'
+                      );
+                      return;
+                    }
                     handleSubmitPrompt();
                   }
                 }}
@@ -1593,8 +1873,12 @@ const OfficeWindowApp: React.FC<{
                 </p>
               )}
               <div className="xoffice-actions mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                <span className="xoffice-keyhint text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                  Enter 发送 · Shift+Enter 换行
+                <span
+                  role={sendHint ? 'status' : undefined}
+                  className="xoffice-keyhint text-[12px]"
+                  style={{ color: sendHint ? 'var(--warning)' : 'var(--text-tertiary)' }}
+                >
+                  {sendHint || 'Enter 发送 · Shift+Enter 换行'}
                 </span>
                 <div className="ml-auto flex items-center gap-2 whitespace-nowrap">
                   <button
@@ -1603,6 +1887,9 @@ const OfficeWindowApp: React.FC<{
                     onClick={() => {
                       void runOperation(async () => {
                         await invoke('office_cancel');
+                        window.clearTimeout(stopTimerRef.current);
+                        if (!viewRef.current.busy) return;
+                        stopTimerRef.current = window.setTimeout(() => setStopStuck(viewRef.current.busy), 8000);
                       });
                     }}
                     className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium disabled:opacity-40"
@@ -1654,7 +1941,7 @@ export function officeEmptyHint(connected: boolean, hasFolder: boolean): string 
   if (hasFolder) {
     return '文件夹选好了。左边的「离线小工具」现在就能用；想让小黑动手改文件，先在聊天窗口的「设置 → 模型」填好 API Key（左边「整理文件用的模型」里的「小黑设置」能直接打开），再点「重新连接」。';
   }
-  return '小黑可以帮你整理、总结、改写一个文件夹里的文件。先选一个文件夹，她只会动这个文件夹里的东西。';
+  return '小黑可以帮你整理、总结、改写一个文件夹里的文件。先选一个文件夹，她就在这个文件夹里干活，动手前会先问你。';
 }
 
 /**

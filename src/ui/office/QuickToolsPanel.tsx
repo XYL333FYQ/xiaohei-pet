@@ -56,6 +56,13 @@ interface OrganizeApplyResult {
   skipped: string[];
 }
 
+/** 后端一次最多搬 200 个；多了就分几批，用户只点一次确认。 */
+const ORGANIZE_BATCH = 200;
+/** 方案太长时只列前面这些，几千行一起画会卡 */
+const PLAN_ROWS = 200;
+/** 后端一次最多给这么多条 */
+const MAX_MATCHES = 100;
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -83,6 +90,8 @@ export const QuickToolsPanel: React.FC<{
   const [extFilter, setExtFilter] = useState('');
   const [matches, setMatches] = useState<SearchMatch[]>([]);
   const [organizePlan, setOrganizePlan] = useState<OrganizeMove[] | null>(null);
+  /** 归类时没动的文件和原因 */
+  const [skipped, setSkipped] = useState<string[]>([]);
 
   // 换了文件夹：上一个文件夹的结果（尤其是归类方案）全部作废，免得把 A 文件夹的方案用到 B 文件夹上
   const pathRef = useRef(workspacePath);
@@ -91,6 +100,7 @@ export const QuickToolsPanel: React.FC<{
     setOverview(null);
     setMatches([]);
     setOrganizePlan(null);
+    setSkipped([]);
     setMsg('');
   }, [workspacePath]);
 
@@ -109,6 +119,41 @@ export const QuickToolsPanel: React.FC<{
       setBusy(false);
     }
   };
+
+  const applyPlan = (plan: OrganizeMove[]) =>
+    runLocal(async (isCurrent) => {
+      let moved = 0;
+      const left: string[] = [];
+      let failure: unknown = null;
+      for (let i = 0; i < plan.length && !failure; i += ORGANIZE_BATCH) {
+        // 中途换了文件夹就停：没搬的留在原处
+        if (!isCurrent()) return;
+        try {
+          const res = await invoke<OrganizeApplyResult>('office_local_organize_apply', {
+            workspacePath,
+            moves: plan.slice(i, i + ORGANIZE_BATCH),
+          });
+          moved += res.moved;
+          left.push(...res.skipped);
+        } catch (err) {
+          failure = err;
+        }
+      }
+      if (!isCurrent()) return;
+      setOrganizePlan(null);
+      setOverview(null);
+      setSkipped(left);
+      if (failure) {
+        const reason = failure instanceof Error ? failure.message : String(failure);
+        showError(
+          moved
+            ? `只归类了 ${moved} 个文件就停了，剩下的都还在原处。${reason}`
+            : `一个文件都没动。${reason}`
+        );
+        return;
+      }
+      setMsg(`已归类 ${moved} 个文件${left.length ? `，有 ${left.length} 个没动，还在原处：` : ''}${left.length ? '' : '。'}`);
+    });
 
   const revealItem = (relPath: string) => {
     void invoke('office_open_workspace_item', {
@@ -173,7 +218,11 @@ export const QuickToolsPanel: React.FC<{
                 type="button"
                 data-tool-tab={key}
                 aria-pressed={tab === key}
-                onClick={() => setTab(key)}
+                onClick={() => {
+                  setTab(key);
+                  setMsg('');
+                  setSkipped([]);
+                }}
                 className="flex-1 rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors"
                 style={{
                   background: tab === key ? 'var(--accent-soft)' : 'var(--fill-control)',
@@ -256,6 +305,9 @@ export const QuickToolsPanel: React.FC<{
               className="flex flex-col gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
+                // 输入框里按 Enter 也会走到这里，不看按钮灰没灰
+                if (busy || !workspacePath || !searchQuery.trim()) return;
+                setMatches([]);
                 void runLocal(async (isCurrent) => {
                   const res = await invoke<SearchMatch[]>('office_local_search', {
                     workspacePath,
@@ -264,7 +316,11 @@ export const QuickToolsPanel: React.FC<{
                   });
                   if (!isCurrent()) return;
                   setMatches(res);
-                  if (!res.length) setMsg('没找到包含这段文字的文件。');
+                  if (!res.length) {
+                    setMsg('没找到包含这段文字的文件。只会找文本文件里的字，Word、Excel、PDF、图片和超过 1 MB 的文件不会翻。');
+                  } else if (res.length >= MAX_MATCHES) {
+                    setMsg(`找到的太多了，只列出前 ${MAX_MATCHES} 处。把要找的字写长一点会更准。`);
+                  }
                 });
               }}
             >
@@ -325,7 +381,8 @@ export const QuickToolsPanel: React.FC<{
                 type="button"
                 data-action="local-organize-preview"
                 disabled={busy || !workspacePath}
-                onClick={() =>
+                onClick={() => {
+                  setSkipped([]);
                   void runLocal(async (isCurrent) => {
                     const plan = await invoke<OrganizeMove[]>('office_local_organize_preview', {
                       workspacePath,
@@ -335,8 +392,8 @@ export const QuickToolsPanel: React.FC<{
                     if (!plan.length) {
                       setMsg('文件夹第一层已经很整齐，没有需要归类的文件。');
                     }
-                  })
-                }
+                  });
+                }}
                 className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-45"
               >
                 <FolderTree className="h-3.5 w-3.5" />
@@ -346,36 +403,30 @@ export const QuickToolsPanel: React.FC<{
               {organizePlan && organizePlan.length > 0 && (
                 <div className="flex flex-col gap-2 rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card)' }}>
                   <div className="apple-scroll flex max-h-32 flex-col gap-1 overflow-y-auto text-[11px] font-mono">
-                    {organizePlan.map((m) => (
-                      <div key={m.fromRel} className="truncate">
+                    {organizePlan.slice(0, PLAN_ROWS).map((m) => (
+                      <div key={m.fromRel} className="truncate" title={`${m.fromRel} → ${m.toRel}`}>
                         {m.fromRel} → {m.toRel}
                       </div>
                     ))}
+                    {organizePlan.length > PLAN_ROWS && (
+                      <div style={{ color: 'var(--text-tertiary)' }}>
+                        后面还有 {organizePlan.length - PLAN_ROWS} 个，也是按类型放进这些「整理归档」文件夹
+                      </div>
+                    )}
                   </div>
                   <div className="flex gap-1.5">
                     <button
                       type="button"
                       data-action="local-organize-apply"
                       disabled={busy}
-                      onClick={() =>
-                        void runLocal(async (isCurrent) => {
-                          const res = await invoke<OrganizeApplyResult>('office_local_organize_apply', {
-                            workspacePath,
-                            moves: organizePlan,
-                          });
-                          if (!isCurrent()) return;
-                          setOrganizePlan(null);
-                          setMsg(
-                            `已归类 ${res.moved} 个文件${res.skipped.length ? `，有 ${res.skipped.length} 个没动` : ''}。`
-                          );
-                        })
-                      }
+                      onClick={() => void applyPlan(organizePlan)}
                       className="apple-btn-primary flex-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
                     >
                       确认归类（{organizePlan.length} 个文件）
                     </button>
                     <button
                       type="button"
+                      disabled={busy}
                       onClick={() => setOrganizePlan(null)}
                       className="apple-btn-secondary rounded-[8px] px-2.5 py-1 text-[12px]"
                     >
@@ -408,6 +459,19 @@ export const QuickToolsPanel: React.FC<{
             >
               {msg}
             </p>
+          )}
+          {skipped.length > 0 && (
+            <ul
+              data-ui="organize-skipped"
+              className="apple-scroll m-0 flex max-h-28 list-none flex-col gap-0.5 overflow-y-auto p-0 text-[11px]"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {skipped.slice(0, PLAN_ROWS).map((line, i) => (
+                <li key={i} className="[overflow-wrap:anywhere]">
+                  {line}
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       )}
