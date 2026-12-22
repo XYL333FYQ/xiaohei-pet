@@ -12,7 +12,7 @@ const nodeProcess = (
   }
 ).process;
 const read = (rel: string): string =>
-  nodeProcess.getBuiltinModule('node:fs').readFileSync(`${nodeProcess.cwd()}/${rel}`, 'utf8');
+  nodeProcess.getBuiltinModule('node:fs').readFileSync(`${nodeProcess.cwd()}/${rel}`, 'utf8').replace(/\r\n/g, '\n');
 
 const css = read('src/ui/styles/apple-ui.css');
 const TSX = [

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * 深浅色对比度检查，只用 Node 自带功能：node scripts/contrast-audit.mjs [--all]
  *
@@ -13,7 +12,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
+// Windows 上签出的文件是 \r\n 换行，统一成 \n 再匹配
+const read = (rel) => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
 
 /* ---------- 颜色计算 ---------- */
 
