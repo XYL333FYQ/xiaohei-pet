@@ -11,7 +11,7 @@ export interface SelectionBox {
 
 /**
  * 把框选窗口里的选区（CSS 像素）换算成桌面物理像素。
- * 截图窗口铺满整个虚拟桌面，左边或上面还有显示器时 geometry.x / y 是负数；
+ * 截图窗口铺满指针所在的那块屏，它在主屏左边或上面时 geometry.x / y 是负数；
  * 结果的左上角向下取整、右下角向上取整，保证框到的内容一点不少，且不会超出桌面。
  */
 export function selectionToDesktopRegion(
@@ -34,7 +34,6 @@ export function selectionToDesktopRegion(
 }
 
 export async function mountCaptureWindow(root: HTMLElement): Promise<void> {
-  const geometry = await invoke<DesktopRect>('cmd_capture_geometry');
   const guide = document.createElement('div');
   guide.className = 'capture-guide';
   guide.textContent = '拖动框选截图 · Esc 取消';
@@ -80,11 +79,11 @@ export async function mountCaptureWindow(root: HTMLElement): Promise<void> {
     start = undefined;
     if (rect.width < 8 || rect.height < 8) { frame.style.display = 'none'; return; }
     finishing = true;
-    const region = selectionToDesktopRegion(rect, geometry, {
-      width: window.innerWidth,
-      height: window.innerHeight,
-    });
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
     void (async () => {
+      // 窗口挪到缩放不同的副屏后，系统会再改一次大小；松手时才量，免得拿着旧尺寸换算、截偏了
+      const geometry = await invoke<DesktopRect>('cmd_capture_geometry');
+      const region = selectionToDesktopRegion(rect, geometry, viewport);
       await invoke('cmd_set_capture_visible', { visible: false });
       await new Promise(resolve => setTimeout(resolve, 140));
       const attachment = await invoke<DesktopCapture>('cmd_capture_desktop', {

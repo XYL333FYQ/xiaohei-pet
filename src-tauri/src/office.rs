@@ -978,6 +978,7 @@ pub fn open_office(app: &AppHandle) -> Result<(), String> {
     .title("小黑 · 整理文件")
     .inner_size(1020., 710.)
     .min_inner_size(720., 500.)
+    .visible(false)
     .build()
     .map_err(|e| e.to_string())?;
     let handle = office.clone();
@@ -987,7 +988,9 @@ pub fn open_office(app: &AppHandle) -> Result<(), String> {
             let _ = handle.hide();
         }
     });
-    Ok(())
+    crate::ui_windows::fit_beside_pet(app, &office, (1020., 710.));
+    office.show().map_err(|e| e.to_string())?;
+    office.set_focus().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
