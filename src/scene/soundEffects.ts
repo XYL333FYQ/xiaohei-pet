@@ -30,7 +30,18 @@ const MIN_INTERVAL_MS: Record<InteractionSoundKind, number> = {
 /** 挂起的音频恢复得太慢时就放弃这次音效（毫秒）。 */
 const STALE_SOUND_MS = 400;
 
+/**
+ * 这么久没有新音效就把 AudioContext 挂起。它只要在运行，即使没声音，
+ * 音频线程和声卡也一直醒着，笔记本会白白耗电。
+ */
+const IDLE_SUSPEND_MS = 8_000;
+/** 音量包络从“现在”往后挪一点点再开始，免得开头被音频线程错过而“啪”一声 */
+const LOOKAHEAD_SEC = 0.01;
+
 let audioContext: AudioContext | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
+/** 已经要求挂起。挂起是异步的，这期间 state 仍是 running，直接排音会等到下次恢复才冒出来 */
+let suspendRequested = false;
 const lastPlayedAt: Partial<Record<InteractionSoundKind, number>> = {};
 
 type AudioContextCtor = typeof AudioContext;
@@ -60,6 +71,38 @@ function getOrCreateContext(): AudioContext | null {
   } catch {
     return null;
   }
+}
+
+function suspendWhenIdle(ctx: AudioContext): void {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    if (ctx !== audioContext || ctx.state !== 'running' || typeof ctx.suspend !== 'function') {
+      return;
+    }
+    suspendRequested = true;
+    void ctx.suspend().catch(() => undefined);
+  }, IDLE_SUSPEND_MS);
+}
+
+function resumeContext(ctx: AudioContext): Promise<void> {
+  suspendRequested = false;
+  return ctx.resume();
+}
+
+function needsResume(ctx: AudioContext): boolean {
+  return (ctx.state === 'suspended' || suspendRequested) && typeof ctx.resume === 'function';
+}
+
+/**
+ * 桌宠窗口现在该不该出这种声音：藏起来时一律不响；全屏时缩在角落，
+ * 只有用户自己点它、摸它才响，它自己走动的传送门和落地声不打扰。
+ */
+export function mayPlayPetSound(
+  kind: InteractionSoundKind,
+  state: { hidden: boolean; cornerMini: boolean },
+): boolean {
+  if (state.hidden) return false;
+  return !(state.cornerMini && (kind === 'portal' || kind === 'bonk'));
 }
 
 export function isSoundMuted(): boolean {
@@ -121,14 +164,14 @@ export function playInteractionSound(kind: InteractionSoundKind): boolean {
 
   try {
     lastPlayedAt[kind] = nowMs;
-    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+    suspendWhenIdle(ctx);
+    if (needsResume(ctx)) {
       // WebView 还没被点过时 AudioContext 会被挂起。等它恢复了再排音，
       // 恢复太慢（超过 STALE_SOUND_MS）就不播了，免得过一会儿冒出一声不相干的音效。
       const askedAt = Date.now();
-      void ctx
-        .resume()
+      void resumeContext(ctx)
         .then(() => {
-          if (ctx.state === 'running' && Date.now() - askedAt <= STALE_SOUND_MS) {
+          if (ctx.state === 'running' && !isSoundMuted() && Date.now() - askedAt <= STALE_SOUND_MS) {
             scheduleKind(ctx, kind);
           }
         })
@@ -143,7 +186,7 @@ export function playInteractionSound(kind: InteractionSoundKind): boolean {
 }
 
 function scheduleKind(ctx: AudioContext, kind: InteractionSoundKind): void {
-  const base = ctx.currentTime;
+  const base = ctx.currentTime + LOOKAHEAD_SEC;
   if (kind === 'greet') {
     scheduleTone(ctx, base, 0.065, 1046.5, 1174.66, 0.036, 'sine');
     scheduleTone(ctx, base + 0.055, 0.085, 1318.51, 1318.51, 0.032, 'sine');
@@ -167,12 +210,16 @@ function scheduleKind(ctx: AudioContext, kind: InteractionSoundKind): void {
 export function primeSoundEffects(): void {
   if (isSoundMuted()) return;
   const ctx = getOrCreateContext();
-  if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-    void ctx.resume().catch(() => undefined);
+  if (!ctx) return;
+  suspendWhenIdle(ctx);
+  if (needsResume(ctx)) {
+    void resumeContext(ctx).catch(() => undefined);
   }
 }
 
 export function disposeSoundEffects(): void {
+  clearTimeout(idleTimer);
+  suspendRequested = false;
   lastPlayedAt.greet = undefined;
   lastPlayedAt.pet = undefined;
   lastPlayedAt.portal = undefined;

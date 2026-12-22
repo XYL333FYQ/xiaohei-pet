@@ -39,9 +39,12 @@ import { FormCoordinator } from './scene/formCoordinator';
 import { HeixiuEffect } from './scene/heixiuEffect';
 import {
   disposeSoundEffects,
+  mayPlayPetSound,
   playInteractionSound,
   primeSoundEffects,
+  type InteractionSoundKind,
 } from './scene/soundEffects';
+import { followTtsSetting } from './scene/tts';
 import {
   advanceNextFrameMs,
   computeFrameWakeDelayMs,
@@ -207,7 +210,7 @@ export async function bootstrapPetWindow(): Promise<void> {
   const heixiu = new HeixiuEffect({
     transitionDurationSec: 0.44,
     onPortalStart: () => {
-      playInteractionSound('portal');
+      playPetSound('portal');
     },
   });
   petStage.add(heixiu.group);
@@ -249,6 +252,11 @@ export async function bootstrapPetWindow(): Promise<void> {
   });
 
   const isEffectivelyHidden = (): boolean => visibility.isHidden();
+  const playPetSound = (kind: InteractionSoundKind): void => {
+    if (mayPlayPetSound(kind, { hidden: isEffectivelyHidden(), cornerMini: cornerMiniActive })) {
+      playInteractionSound(kind);
+    }
+  };
 
   const boneController = new BoneController();
   const formCoordinator = new FormCoordinator({
@@ -278,14 +286,14 @@ export async function bootstrapPetWindow(): Promise<void> {
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
     onSound: (kind) => {
-      playInteractionSound(kind);
+      playPetSound(kind);
     },
   });
   if (inTauri) director = new PetDirector({
     root: container, pet: petFSM, bones: boneController, model: formCoordinator, heixiu,
     isAvailable: () => !isEffectivelyHidden() && !cornerMiniActive,
     onHitboxChange: () => refreshHitboxes(inTauri, performance.now(), true),
-    onHardLanding: () => playInteractionSound('bonk'),
+    onHardLanding: () => playPetSound('bonk'),
   });
 
   const resetCamera = (): void => {
@@ -1329,6 +1337,8 @@ export async function bootstrapPetWindow(): Promise<void> {
   window.addEventListener('resize', applyViewport, { signal: ac.signal });
   // 第一次按到小黑时顺手把音频解锁，之后不是点击直接触发的音效（传送门、摔晕）也有声音
   window.addEventListener('pointerdown', () => primeSoundEffects(), { capture: true, once: true, signal: ac.signal });
+  // 朗读开关在聊天窗口里改，这边要跟着马上停
+  followTtsSetting(ac.signal);
   // 拖到缩放比例不同的显示器时，逻辑尺寸可能不变、resize 不一定触发；单独盯住 DPR 变化，防止画面发糊
   watchDevicePixelRatio(applyViewport, ac.signal);
 
