@@ -139,6 +139,18 @@ export class SilhouetteReader {
     this.pendingLogicalHeight = 0;
   }
 
+  /**
+   * WebGL 上下文丢了（显卡驱动重启、睡眠唤醒）：旧的缓冲和离屏目标都作废。
+   * 不丢掉的话，恢复后会一直往作废的缓冲里读，点得到的范围就停在旧轮廓上。
+   */
+  contextLost(): void {
+    this.reset();
+    this.renderTarget?.dispose();
+    this.renderTarget = null;
+    this.buffer = null;
+    this.pixels = new Uint8Array(0);
+  }
+
   private ensureRenderTarget(width: number, height: number): THREE.WebGLRenderTarget {
     if (
       this.renderTarget &&
@@ -176,7 +188,7 @@ export class SilhouetteReader {
   ): HitboxRect[] | null {
     const gl = this.gl;
     if (gl.isContextLost()) {
-      this.reset();
+      this.contextLost();
       return null;
     }
 

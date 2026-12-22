@@ -47,7 +47,28 @@ interface DirectorOptions {
   onHitboxChange?: () => void;
   /** 摔狠了落地时调用一次（播放音效等） */
   onHardLanding?: () => void;
+  /** 坐下休息 / 起来了：托盘和右键菜单的那一项要跟着变 */
+  onRestingChange?: (resting: boolean) => void;
 }
+
+/** 本地提醒：番茄钟、自定义提醒、久坐深夜关怀、整理文件的提示 */
+interface LocalNotice {
+  message: string;
+  seconds: number;
+  bypassQuiet: boolean;
+  /** 用户自己定的事（番茄钟、自定义提醒）：没读完之前别的话不能把它顶掉 */
+  important: boolean;
+  /** 同一个 key 的只留最新一条（例如番茄钟：“专注到了”还没说，“休息结束”就来了） */
+  key?: string;
+  target: 'chat' | 'office';
+  /** 排队的最晚时间（performance.now 毫秒），过了就不说了；没有表示一直留着 */
+  expiresAt?: number;
+  onShown?: () => void;
+}
+
+/** 普通提示碰上还没读完的重要提醒时，最多排队等这么久 */
+const QUEUE_KEEP_SEC = 20;
+const MAX_HELD_NOTICES = 8;
 
 const BUBBLE_THEME_ID = 'xh-bubble-theme';
 
@@ -97,6 +118,11 @@ export function dragTilt(phase: string, drift: number): number {
 
 /** 落地冲击（0..1）达到这个值算“摔狠了”：眼睛转圈、耳朵耷拉一会儿 */
 export const HARD_LANDING_IMPACT = 0.8;
+/** 一句话至少留多久才读得完（秒） */
+function readableSeconds(text: string): number {
+  return Math.min(8, Math.max(1.8, Array.from(text).length * 0.075));
+}
+
 const DIZZY_MS = 1400;
 /** 被拎起来时吃惊一下（头上冒“！？”）；短时间内反复拖不重复吃惊 */
 const GRAB_SURPRISE_MS = 800;
@@ -132,10 +158,12 @@ export class PetDirector {
   private gazePose: PetPoseInput = {};
   private readonly listeners: UnlistenFn[] = [];
   private speechUntil = 0;
-  /** 小黑隐藏/全屏/正在思考时到点的番茄钟和提醒，等小黑能说话了再补上 */
   private lastWatchError = '';
   private lastWatchErrorAt = 0;
-  private heldNotices: { message: string; seconds: number; onShown?: () => void }[] = [];
+  /** 小黑隐藏/全屏/正在思考，或上一条还没读完时到点的番茄钟和提醒，等能说了再一条条补上 */
+  private heldNotices: LocalNotice[] = [];
+  /** 气泡里现在这句如果是本地提醒，就是它；readUntil 之前算“还没读完” */
+  private shownNotice: { item: LocalNotice; readUntil: number } | null = null;
   private cancelTts: (() => void) | null = null;
   private cachedBubbleHitbox: HitboxRect | null = null;
   private cachedOfficeHitbox: HitboxRect | null = null;
@@ -262,7 +290,10 @@ export class PetDirector {
       playClip: (clipId, clipOptions) => {
         this.options.model.getAdapter()?.playClip?.(clipId, clipOptions);
       },
-      speak: (message, seconds) => this.speak(message, seconds),
+      speak: (message, seconds) => {
+        this.requeueUnreadNotice();
+        this.speak(message, seconds);
+      },
       move: async (kind, id, signal) => {
         if (!options.isAvailable() || signal.aborted) return false;
         if (kind !== 'look') return moveToTarget({
@@ -328,8 +359,10 @@ export class PetDirector {
         if (input.portal_move) this.portal();
       },
       reset: finished => {
+        // 演出收尾时如果已经在思考（比如跳到一半收到新消息），要回到思考的样子，而不是平时的样子
+        const thinking = this.thinkingActive;
         pet.setExternalPoseActive(false);
-        this.autonomy(true);
+        this.autonomy(!thinking);
         this.bodyPose = {};
         this.gazePose = {};
         this.source = undefined;
@@ -340,7 +373,9 @@ export class PetDirector {
         heixiu.setCount(0);
         heixiu.setSignText(undefined);
         // 自然演完但朗读还没念完：留着气泡和声音，由 step() 等念完再收；被打断时照常立即收
-        if (!(finished && isTtsSpeaking())) this.stopSpeech();
+        // 气泡里要是本地提醒（不是这场演出说的话），也留着让它自己到时间再收
+        if (!this.shownNotice && !(finished && isTtsSpeaking())) this.stopSpeech();
+        if (thinking) this.showThinking();
       },
     });
     this.companion = new CompanionController({
@@ -379,7 +414,7 @@ export class PetDirector {
           airSpeed: motion.air_speed / 100, impact: motion.impact / 100, facing: motion.facing,
         };
         this.syncContact();
-        if (previous !== this.motion.seatSupport && !this.choreography.running && (this.quiet || this.resting)) {
+        if (previous !== this.motion.seatSupport && !this.thinkingActive && !this.choreography.running && (this.quiet || this.resting)) {
           this.options.pet.setPerformanceBase(this.restPose());
         }
         if (this.phase === motion.phase) return;
@@ -396,7 +431,7 @@ export class PetDirector {
             this.react({ eye: 'shock', ears: 'alert' }, GRAB_SURPRISE_MS);
           }
         }
-        if (motion.phase === 'observe' && !this.quiet && !this.choreography.running) {
+        if (motion.phase === 'observe' && !this.quiet && !this.thinkingActive && !this.choreography.running) {
           this.options.bones.setTargetPose({ head_yaw: this.facing * 23, nod: 6, ears: 'alert' });
         }
         if (motion.phase === 'portal') this.portal();
@@ -430,17 +465,12 @@ export class PetDirector {
           this.directTurn = undefined;
           this.holdUntil = 0;
           const hadThinking = this.thinkingActive;
-          this.exitThinking(false);
+          this.exitThinking();
           const started = this.play({ ...payload.action, speech: payload.action?.speech ?? payload.speech }, true);
-          if (hadThinking && !started && !this.pending) {
-            this.options.pet.setExternalPoseActive(false);
-            this.options.bones.setTargetPose(undefined);
-            this.options.pet.setPerformanceBase(this.restPose());
-            this.autonomy(true);
-          }
+          if (hadThinking && !started && !this.pending) this.settle();
         }).then(attach),
       listen('evt_pet_toggle_seat', () => {
-        this.resting = !this.resting;
+        this.setResting(!this.resting);
         this.interrupt(false);
         this.options.pet.setPerformanceBase(this.restPose());
         this.options.pet.notifyActivity();
@@ -494,6 +524,13 @@ export class PetDirector {
 
   private enterThinking(): void {
     this.thinkingActive = true;
+    // 连点时的拍手是循环片段，靠点击状态的计时收尾；思考会清掉那个计时，得先在这里停掉，不然一直拍下去
+    this.options.model.getAdapter()?.stopClip?.();
+    this.showThinking();
+    this.autonomy(false);
+  }
+
+  private showThinking(): void {
     this.options.pet.setThinkingActive?.(true);
     this.options.pet.setExternalPoseActive(true);
     this.options.pet.notifyActivity();
@@ -501,21 +538,23 @@ export class PetDirector {
     this.options.bones.setTargetPose({ ears: 'alert', head_roll: 5, tail_speed: 0.4 });
     this.options.heixiu.setCount(1);
     this.options.heixiu.setSignText('思考中…');
-    this.autonomy(false);
   }
 
-  private exitThinking(restoreRest: boolean): void {
+  /** 思考结束或被打断、又没有演出接上时，回到平时的样子，并让小黑重新能自己走动 */
+  private settle(): void {
+    if (this.choreography.running || this.thinkingActive) return;
+    this.options.pet.setExternalPoseActive(false);
+    this.options.bones.setTargetPose(undefined);
+    this.options.pet.setPerformanceBase(this.restPose());
+    this.autonomy(true);
+  }
+
+  private exitThinking(): void {
     if (!this.thinkingActive) return;
     this.thinkingActive = false;
     this.options.pet.setThinkingActive?.(false);
     this.options.heixiu.setCount(0);
     this.options.heixiu.setSignText(undefined);
-    if (restoreRest) {
-      this.options.pet.setExternalPoseActive(false);
-      this.options.bones.setTargetPose(undefined);
-      this.options.pet.setPerformanceBase(this.restPose());
-      this.autonomy(true);
-    }
   }
 
   isThinking(): boolean {
@@ -526,7 +565,9 @@ export class PetDirector {
     this.quiet = quiet;
     if (quiet) {
       this.companion.interruptAmbient();
-      this.stopSpeech();
+      // 番茄钟和自定义提醒在专注模式下照样要说，正说着的那句只停朗读、不收气泡
+      if (this.shownNotice?.item.bypassQuiet) this.stopVoice();
+      else this.stopSpeech();
       if (this.source === 'ambient') this.choreography.cancel();
       if (!this.choreography.running && !this.thinkingActive) this.options.pet.setPerformanceBase(this.restPose());
     } else if (!this.choreography.running && !this.thinkingActive) this.options.pet.setPerformanceBase(this.restPose());
@@ -613,13 +654,20 @@ export class PetDirector {
   }
 
   private play(action: unknown, direct: boolean): boolean {
-    if (!this.options.isAvailable() || this.phase === 'drag') return false;
-    if (!direct && (this.quiet || this.source === 'direct' || performance.now() < this.holdUntil)) return false;
+    if (!this.options.isAvailable()) return false;
+    if (!direct && (this.quiet || this.thinkingActive || this.source === 'direct' || performance.now() < this.holdUntil)) return false;
+    // 提醒还没读完，闲聊就不插嘴了
+    if (!direct && this.noticeUnread()) return false;
     if (!stable(this.phase)) {
       if (direct) this.pending = { action, direct };
       return false;
     }
     this.choreography.cancel();
+    // 点击、摸头的反应还没演完就来了回复：它的计时马上会被清掉，片段和小牌子先在这里收走
+    if (this.options.pet.getState() !== 'idle') {
+      this.options.model.getAdapter()?.stopClip?.();
+      this.options.heixiu.setSignText(undefined);
+    }
     this.source = direct ? 'direct' : 'ambient';
     if (!this.choreography.start(action)) { this.source = undefined; return false; }
     this.options.pet.setExternalPoseActive(true);
@@ -640,7 +688,8 @@ export class PetDirector {
 
   /**
    * 本地提醒气泡。holdUntilVisible 用于番茄钟、自定义提醒这类用户自己定的事：
-   * 小黑暂时说不了话（隐藏、全屏、正在思考）时不丢，等能说了再补上。
+   * 小黑暂时说不了话（隐藏、全屏、正在思考）时不丢，等能说了再补上；
+   * 几条同时到点时排队一条条说，不会互相顶掉。
    */
   speakLocalNotice(
     message: string,
@@ -648,34 +697,89 @@ export class PetDirector {
     bypassQuiet = false,
     holdUntilVisible = false,
     onShown?: () => void,
+    extra: { key?: string; keepSec?: number } = {},
   ): void {
-    if (!this.canSpeakNow()) {
-      if (holdUntilVisible) this.holdNotice(message, seconds, onShown);
-      return;
-    }
-    if (!bypassQuiet && this.quiet) return;
-    this.speak(message, seconds);
-    onShown?.();
+    this.offerNotice(
+      { message, seconds, bypassQuiet, important: holdUntilVisible, key: extra.key, target: 'chat', onShown },
+      extra.keepSec,
+    );
   }
 
   /** 整理文件的提示：说出来以后，点气泡也打开整理文件窗口（而不是聊天） */
   private speakOfficeNotice(message: string, bypassQuiet: boolean): void {
-    this.speakLocalNotice(message, 5.0, bypassQuiet);
-    if (this.bubble.style.display !== 'none' && this.bubbleText.textContent === plainBubbleText(message)) {
-      this.bubbleTarget = 'office';
-      this.bubble.title = '点击打开整理文件窗口';
+    this.offerNotice({ message, seconds: 5.0, bypassQuiet, important: false, key: 'office', target: 'office' });
+  }
+
+  private offerNotice(item: LocalNotice, keepSec?: number): void {
+    if (!this.canSpeakNow()) {
+      if (item.important || keepSec) this.holdNotice(item, keepSec);
+      return;
     }
+    if (!item.bypassQuiet && this.quiet) return;
+    const busy = keepSec ? this.noticeUnread(true) : this.noticeUnread();
+    if (busy && !(item.key && item.key === this.shownNotice?.item.key)) {
+      this.holdNotice(item, keepSec ?? QUEUE_KEEP_SEC);
+      return;
+    }
+    this.showNotice(item);
+  }
+
+  private showNotice(item: LocalNotice): void {
+    // 睡着、跳舞这类自己找乐子的表演先收掉（正跳在半空就落稳再收），再说正事
+    if (this.source === 'ambient' && this.choreography.running) {
+      if (stable(this.phase)) this.choreography.cancel();
+      else this.choreography.finishLanding();
+    }
+    // 同一件事的旧话还在排队就不用说了
+    if (item.key) this.heldNotices = this.heldNotices.filter((held) => held.key !== item.key);
+    this.speak(item.message, item.seconds);
+    if (this.speechUntil) {
+      this.shownNotice = { item, readUntil: performance.now() + readableSeconds(plainBubbleText(item.message)) * 1000 };
+      if (item.target === 'office') {
+        this.bubbleTarget = 'office';
+        this.bubble.title = '点击打开整理文件窗口';
+      }
+    }
+    item.onShown?.();
   }
 
   private canSpeakNow(): boolean {
     return this.options.isAvailable() && !this.thinkingActive && this.source !== 'direct';
   }
 
-  private holdNotice(message: string, seconds: number, onShown?: () => void): void {
-    this.heldNotices = this.heldNotices.filter((item) => item.message !== message);
-    this.heldNotices.push({ message, seconds, onShown });
-    // 最多补 3 条，太旧的就不说了
-    if (this.heldNotices.length > 3) this.heldNotices.shift();
+  /** 气泡里是用户自己定的提醒（any 为 true 时任何本地提示都算），而且还没够时间读完 */
+  private noticeUnread(any = false): boolean {
+    const shown = this.shownNotice;
+    return Boolean(shown && (any || shown.item.important) && performance.now() < shown.readUntil);
+  }
+
+  /** 提醒刚冒出来就要被收掉（回复来了、突然全屏）：放回队伍最前面，等会儿重说 */
+  private requeueUnreadNotice(): void {
+    if (!this.shownNotice || !this.noticeUnread()) return;
+    this.heldNotices.unshift({ ...this.shownNotice.item, onShown: undefined });
+    this.shownNotice = null;
+  }
+
+  private holdNotice(item: LocalNotice, keepSec?: number): void {
+    this.heldNotices = this.heldNotices.filter(
+      (held) => held.message !== item.message && !(item.key && held.key === item.key),
+    );
+    this.heldNotices.push({
+      ...item,
+      expiresAt: item.important || !keepSec ? undefined : performance.now() + keepSec * 1000,
+    });
+    if (this.heldNotices.length > MAX_HELD_NOTICES) this.heldNotices.shift();
+  }
+
+  /** 排队的提醒里取下一条还该说的；过期的、专注时不该说的直接扔掉 */
+  private nextHeldNotice(now: number): LocalNotice | undefined {
+    while (this.heldNotices.length) {
+      const item = this.heldNotices.shift()!;
+      if (item.expiresAt !== undefined && now > item.expiresAt) continue;
+      if (!item.bypassQuiet && this.quiet) continue;
+      return item;
+    }
+    return undefined;
   }
 
   private speak(message: string, seconds: number): void {
@@ -700,8 +804,7 @@ export class PetDirector {
       this.cachedOfficeHitbox = this.measureOfficeHitbox();
     }
     // 至少留够读完的时间（每字 0.075 秒，1.8～8 秒），和云端编排的 say 规则一致
-    const readable = Math.min(8, Math.max(1.8, chars.length * 0.075));
-    this.speechUntil = performance.now() + Math.max(seconds, readable) * 1000;
+    this.speechUntil = performance.now() + Math.max(seconds, readableSeconds(normalized)) * 1000;
     this.options.model.getAdapter()?.setSpeechActive(true);
     if (!this.quiet) {
       this.cancelTts = speakWithLipSync(normalized, (weight) => {
@@ -716,21 +819,32 @@ export class PetDirector {
   private stopSpeech(): void {
     const wasVisible = this.bubble.style.display !== 'none' || this.speechUntil > 0;
     this.speechUntil = 0;
+    this.shownNotice = null;
     this.bubble.style.display = 'none';
     this.cachedBubbleHitbox = null;
     if (this.officeBadge.style.display !== 'none') {
       this.positionOfficeBadge();
       this.cachedOfficeHitbox = this.measureOfficeHitbox();
     }
+    this.stopVoice();
+    this.options.model.getAdapter()?.setSpeechActive(false);
+    if (wasVisible) {
+      this.options.onHitboxChange?.();
+    }
+  }
+
+  private stopVoice(): void {
     this.cancelTts?.();
     this.cancelTts = null;
     stopSpeechSynthesis((weight) => {
       this.options.model.getAdapter()?.setExternalSpeechWeight?.(weight);
     });
-    this.options.model.getAdapter()?.setSpeechActive(false);
-    if (wasVisible) {
-      this.options.onHitboxChange?.();
-    }
+  }
+
+  private setResting(resting: boolean): void {
+    if (this.resting === resting) return;
+    this.resting = resting;
+    this.options.onRestingChange?.(resting);
   }
 
   private restPose(): BaseAnimType {
@@ -758,16 +872,20 @@ export class PetDirector {
     this.updateOfficeBadge();
     this.companion.visibilityChanged();
     if (!this.options.isAvailable()) {
-      this.interrupt();
+      // 看全屏视频、按老板键不算“叫它起来”：坐着休息的，回来还坐着
+      this.interrupt(false);
+      this.requeueUnreadNotice();
       this.stopSpeech();
     }
   }
 
   interrupt(leaveSeat = true): void {
-    const wasThinking = this.thinkingActive;
-    this.exitThinking(false);
+    // 回复已经到了、在等落地再演（pending）时，身上也还是思考的姿势，打断后一样要恢复
+    const heldPose = this.thinkingActive || this.pending !== undefined;
+    const hadChoreo = this.choreography.running;
+    this.exitThinking();
     if (leaveSeat && this.resting) {
-      this.resting = false;
+      this.setResting(false);
       if (!this.choreography.running) this.options.pet.setPerformanceBase(this.restPose());
       this.autonomy(true);
     }
@@ -776,29 +894,22 @@ export class PetDirector {
     this.pending = undefined;
     this.holdUntil = performance.now() + 2_000;
     if (this.phase === 'drag' || stable(this.phase) || !this.options.isAvailable()) {
-      const hadChoreo = this.choreography.running;
       this.choreography.cancel();
-      if (wasThinking && !hadChoreo) {
-        this.options.pet.setExternalPoseActive(false);
-        this.options.bones.setTargetPose(undefined);
-        this.options.pet.setPerformanceBase(this.restPose());
-        this.autonomy(true);
-      }
     } else {
       this.choreography.finishLanding();
     }
+    if (heldPose && !hadChoreo) this.settle();
   }
 
   step(dt: number, now: number): void {
     if (this.pending && stable(this.phase)) {
       const next = this.pending;
       this.pending = undefined;
-      this.play(next.action, next.direct);
+      if (!this.play(next.action, next.direct)) this.settle();
     }
     if (this.heldNotices.length && !this.speechUntil && this.canSpeakNow()) {
-      const held = this.heldNotices.shift()!;
-      this.speak(held.message, held.seconds);
-      held.onShown?.();
+      const held = this.nextHeldNotice(now);
+      if (held) this.showNotice(held);
     }
     this.choreography.step(dt);
     // 开了朗读时，气泡等这句念完再收（最多多留 20 秒，防止语音引擎不回调）

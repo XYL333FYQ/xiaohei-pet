@@ -202,6 +202,9 @@ export class CompanionController {
   private checkTimers(): void {
     if (!this.allowed()) return;
     const now = Date.now();
+    // 系统时间被往回调过：下次开口的时间不能停在“未来”，不然会安静好几个小时
+    this.nextWatchReaction = Math.min(this.nextWatchReaction, now + WATCH_REACTION_MS);
+    this.nextQuietReaction = Math.min(this.nextQuietReaction, now + IDLE_REACTION_MS);
     if (this.presence.watch === 'active' && now >= this.nextWatchReaction) {
       this.nextWatchReaction = now + WATCH_REACTION_MS;
       this.enqueue('watch');
@@ -217,7 +220,7 @@ export class CompanionController {
     if (event !== 'watch') {
       const c=this.context;
       const signature=JSON.stringify([event,event==='music'?c?.track:event==='focus'?c?.app_name:event==='power'?[c?.charging,(c?.battery_percent??100)<=20]:null]);
-      for (const [key,at] of this.recent) if(now-at>300_000) this.recent.delete(key);
+      for (const [key,at] of this.recent) if(Math.abs(now-at)>300_000) this.recent.delete(key);
       if(this.recent.has(signature)) return;
       this.recent.set(signature,now);
     }
@@ -227,7 +230,7 @@ export class CompanionController {
 
   private schedule(): void {
     if (this.timeout !== undefined || this.waiting || !this.allowed() || this.events.size === 0) return;
-    const delay = Math.max(COALESCE_MS, this.previousSent + COOLDOWN_MS - Date.now());
+    const delay = Math.max(COALESCE_MS, Math.min(COOLDOWN_MS, this.previousSent + COOLDOWN_MS - Date.now()));
     this.timeout = window.setTimeout(() => {
       this.timeout = undefined;
       void this.flush();

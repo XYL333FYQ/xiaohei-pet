@@ -138,7 +138,7 @@ describe('CompanionTimer', () => {
     nowMs -= 60_000; // 系统时间往回调了一分钟
     timer.tick(ctx);
     expect(timer.getPomodoroStatus().remainingSec).toBe(1500);
-    nowMs += 40 * 60_000; // 合上盖子 40 分钟
+    nowMs += 27 * 60_000; // 合上盖子 27 分钟：专注过了，休息还剩一点
     timer.tick(ctx);
     expect(timer.getPomodoroStatus().phase).toBe('break');
   });
