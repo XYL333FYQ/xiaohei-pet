@@ -24,9 +24,9 @@ import {
 import { disposeObject3DTree, normalizeAndGroundObject } from './rigAdapter';
 import { clampPoseInput } from './boneController';
 import { easeMotion, sampleHumanoidMotion, WALK_CYCLE_PX } from './humanoidMotion';
-import { buildSafeVrmAnimationClip, parseVrmaBuffer, type BuildSafeClipOptions } from './vrmaLoader';
+import { buildSafeVrmAnimationClip, dropFrozenTracks, parseVrmaBuffer, type BuildSafeClipOptions } from './vrmaLoader';
 import { createVrmExpressionDriver, mapEyeStyleToVrmBlink } from './vrmExpressions';
-import { createEarFlickScheduler } from './idleLife';
+import { createEarFlickScheduler, createMicroSaccades, idleDrift, seededRng } from './idleLife';
 import { animeLookFor, applyAnimeLook } from './animeLook';
 import { createChairAndMask, parseChairGroup } from './vrmChairAndMask';
 
@@ -51,6 +51,23 @@ const MAX_EYE_PITCH_RAD = THREE.MathUtils.degToRad(10);
 
 /** 进入睡觉后多久坐下来打盹（之前是一直站着揉眼睛） */
 export const SLEEP_SIT_AFTER_SEC = 2.6;
+/** 视线一次跳开超过这么多（NDC 距离）就顺带眨一下眼；两次之间至少隔 GAZE_BLINK_COOLDOWN_SEC 秒 */
+const GAZE_JUMP_BLINK_NDC = 0.75;
+const GAZE_BLINK_COOLDOWN_SEC = 1.5;
+/** 思考时眼睛轮流瞟向的几个位置（NDC，x 正 = 画面右，y 正 = 上）：多在上方两侧，偶尔平视一侧 */
+const PONDER_SPOTS: readonly (readonly [number, number])[] = [
+  [-0.5, 0.55],
+  [0.42, 0.5],
+  [-0.3, 0.2],
+  [0.2, 0.62],
+];
+const PONDER_FIRST_GLANCE_SEC = 0.45;
+const PONDER_HOLD_MIN_SEC = 1.4;
+const PONDER_HOLD_RANGE_SEC = 2.2;
+const ZERO_GAZE = { x: 0, y: 0 } as const;
+/** 说话点头：嘴型包络满时低头约 3°；包络跟随速度（1/秒） */
+const TALK_NOD_RAD = THREE.MathUtils.degToRad(3);
+const TALK_NOD_RATE = 6;
 /** 椅子比屁股早多久开始长出来（秒） */
 export const CHAIR_LEAD_SEC = 0.3;
 /** 椅子提前长出来的程度：坐下前 CHAIR_LEAD_SEC 秒从 0 涨到 1（untilSit = 离开始坐下还有几秒，负数表示已经在坐） */
@@ -606,6 +623,20 @@ function createVrmRigAdapter(
   let tailPhase = 0;
   let gazeX = 0;
   let gazeY = 0;
+  let lastGazeBlinkAt = -Infinity;
+  /** 思考时自己瞟向的位置（NDC），以及下次换位置的倒计时 */
+  let ponderActive = false;
+  let ponderX = 0;
+  let ponderY = 0;
+  let ponderTimer = PONDER_FIRST_GLANCE_SEC;
+  let ponderSpot = -1;
+  // 固定种子：同一时刻两套外观（以及测试里的两条路径）眼睛跳得一模一样
+  const microSaccades = createMicroSaccades(seededRng(0x5eed));
+  let microGaze = microSaccades.update(0);
+  /** 说话点头的包络（嘴型权重的慢跟随） */
+  let talkNod = 0;
+  /** 待机发呆漂移的淡入权重 0..1 */
+  let idleDriftWeight = 0;
   let disposed = false;
 
   // --- 底层 VRMA AnimationMixer 引擎 ---
@@ -622,6 +653,7 @@ function createVrmRigAdapter(
   let vrmaWeight = 0;
   let vrmaGroundBlend = 1;
 
+  const resetBoneNames = new Set(trackedHumanoidBones.map(bone => bone.name).filter(Boolean));
   const registerVrmAnimation = (clipId: string, vrmAnimation: VRMAnimation): THREE.AnimationClip => {
     const existing = clipCache.get(clipId);
     if (existing) return existing;
@@ -630,6 +662,8 @@ function createVrmRigAdapter(
       preserveHipsY: true,
       swingLimits: getVrmaClip(clipId)?.swingLimits as BuildSafeClipOptions['swingLimits'],
     });
+    // 每帧先被重置回待机基姿的骨骼：常量轨道只会在开头 / 循环回绕时闪一下，去掉（见 dropFrozenTracks）
+    dropFrozenTracks(clip, resetBoneNames);
     clipCache.set(clipId, clip);
     return clip;
   };
@@ -800,20 +834,34 @@ function createVrmRigAdapter(
     const walkLookYaw = -WALK_LOOK_YAW * walkLook * (motion.facing >= 0 ? 1 : -1);
     const yawRad = THREE.MathUtils.degToRad(currentPose.head_yaw) + walkLookYaw * 0.62;
     const nodAngle = currentPose.nod * (0.5 - 0.5 * Math.cos(animTime * 4.6));
-    const pitchRad = THREE.MathUtils.degToRad(currentPose.head_pitch + nodAngle);
+    // 说话时脑袋跟着语句轻轻一点一点（随嘴型的慢包络，停顿时抬回来），不是只有嘴在动
+    const pitchRad = THREE.MathUtils.degToRad(currentPose.head_pitch + nodAngle) + talkNod * TALK_NOD_RAD;
     const rollRad = THREE.MathUtils.degToRad(currentPose.head_roll);
+    // 待机发呆漂移：歪头、转头、重心挪动（只在纯待机时淡入）
+    const drift = idleDriftWeight > 0 ? idleDrift(animTime) : null;
+    const driftW = idleDriftWeight;
 
     // VRMUtils.rotateVRM0(vrm) rotates vrm.scene by Math.PI around Y, leaving normalized bones
     // in VRM 0.x local space (-Z forward, -X viewer's right), so X/Z angles are negated while Y stays +yawRad.
-    applyHumanoidWithOffset(bones.head, -pitchRad, yawRad, -rollRad);
-    applyHumanoidWithOffset(bones.neck, -pitchRad * 0.25, yawRad * 0.25 + walkLookYaw * 0.38, 0);
+    applyHumanoidWithOffset(
+      bones.head,
+      -pitchRad - (drift ? drift.headPitch * driftW : 0),
+      yawRad + (drift ? drift.headYaw * driftW * 0.7 : 0),
+      -rollRad - (drift ? drift.headRoll * driftW : 0)
+    );
+    applyHumanoidWithOffset(
+      bones.neck,
+      -pitchRad * 0.25,
+      yawRad * 0.25 + walkLookYaw * 0.38 + (drift ? drift.headYaw * driftW * 0.3 : 0),
+      drift ? -drift.headRoll * driftW * 0.3 : 0
+    );
 
     const spineOffset = currentPose.spine_arch * 0.16;
     const bodyYaw = THREE.MathUtils.degToRad(currentPose.body_yaw);
     const lean = THREE.MathUtils.degToRad(currentPose.body_lean);
     applyHumanoidWithOffset(bones.hips, 0, bodyYaw, 0);
     const settleNod = SEAT_SETTLE_NOD * seatSettle;
-    applyHumanoidWithOffset(bones.spine, -spineOffset - settleNod * 0.45, 0, lean * 0.65);
+    applyHumanoidWithOffset(bones.spine, -spineOffset - settleNod * 0.45, 0, lean * 0.65 + (drift ? drift.spineRoll * driftW : 0));
     applyHumanoidWithOffset(bones.chest, -spineOffset - settleNod * 0.55, 0, lean * 0.35);
   };
 
@@ -841,6 +889,9 @@ function createVrmRigAdapter(
       : 0;
 
     const anim = currentAnim === 'sit' && !supported ? 'idle' : currentAnim;
+    // 发呆漂移只在纯待机（站着，或坐好了的 sit；没有点播动作）时淡入，约 1 秒淡入淡出，切走时不跳
+    const driftTarget = !overrideClipId && ((anim === 'idle' && seatBlend <= 0.01) || anim === 'sit') ? 1 : 0;
+    idleDriftWeight = dt > 0 ? THREE.MathUtils.damp(idleDriftWeight, driftTarget, 2.5, dt) : idleDriftWeight;
     walkLook = dt > 0 ? THREE.MathUtils.damp(walkLook, anim === 'walk' ? 1 : 0, 6, dt) : anim === 'walk' ? 1 : 0;
     const physicsLocked = PHYSICS_LOCKED_ANIMS.has(anim) || seatBlend > 0.01;
     if (physicsLocked) {
@@ -1403,8 +1454,10 @@ function createVrmRigAdapter(
   };
 
   const syncEyeBones = (syncHumanoidImmediate: boolean): void => {
-    const pitchRad = gazeY * MAX_EYE_PITCH_RAD;
-    const yawRad = gazeX * MAX_EYE_YAW_RAD;
+    // 思考时眼睛不再定在进入思考前鼠标的位置，而是自己往上方两侧「想事情」地瞟
+    // 再叠一点小跳视：鼠标不动时眼睛也会在注视点附近轻轻跳一下，不像玻璃珠
+    const pitchRad = THREE.MathUtils.clamp((ponderActive ? ponderY : gazeY) + microGaze.y, -1, 1) * MAX_EYE_PITCH_RAD;
+    const yawRad = THREE.MathUtils.clamp((ponderActive ? ponderX : gazeX) + microGaze.x, -1, 1) * MAX_EYE_YAW_RAD;
     tmpEuler.set(pitchRad, yawRad, 0, 'YXZ');
     tmpQuat.setFromEuler(tmpEuler);
 
@@ -1433,6 +1486,25 @@ function createVrmRigAdapter(
         bones.rightEyeRaw.quaternion.copy(rightEyeRawRest).multiply(tmpQuat);
       }
     }
+  };
+
+  const updatePonderGaze = (dt: number): void => {
+    if (currentAnim !== 'thinking') {
+      ponderActive = false;
+      ponderTimer = PONDER_FIRST_GLANCE_SEC;
+      return;
+    }
+    ponderTimer -= dt;
+    if (ponderTimer > 0) return;
+    // 换一个和上次不同的位置，加一点随机偏移；有时顺带眨一下
+    let next = Math.floor(Math.random() * PONDER_SPOTS.length);
+    if (next === ponderSpot) next = (next + 1) % PONDER_SPOTS.length;
+    ponderSpot = next;
+    ponderX = PONDER_SPOTS[next][0] + (Math.random() - 0.5) * 0.12;
+    ponderY = PONDER_SPOTS[next][1] + (Math.random() - 0.5) * 0.1;
+    if (ponderActive && Math.random() < 0.4) expressions.triggerBlink();
+    ponderActive = true;
+    ponderTimer = PONDER_HOLD_MIN_SEC + Math.random() * PONDER_HOLD_RANGE_SEC;
   };
 
   const applyExpressions = (safeDt: number): void => {
@@ -1465,6 +1537,10 @@ function createVrmRigAdapter(
       animElapsed += safeDt;
       tailPhase += safeDt * (1.1 + currentPose.tail_speed * 2.5);
       earFlickState = earFlicks.update(safeDt);
+      updatePonderGaze(safeDt);
+      microGaze = currentAnim === 'sleep' ? ZERO_GAZE : microSaccades.update(safeDt);
+      talkNod = THREE.MathUtils.damp(talkNod, expressions.getMouthWeight(), TALK_NOD_RATE, safeDt);
+      if (talkNod < 1e-4) talkNod = 0;
 
       walkPosition = THREE.MathUtils.damp(walkPosition, walkTarget, 24, safeDt);
       const response = currentAnim === 'sit' ? 23 : currentAnim === 'stumble' ? 19 : 13;
@@ -1553,6 +1629,12 @@ function createVrmRigAdapter(
       const nextY = Number.isFinite(ndcY) ? THREE.MathUtils.clamp(ndcY, -1, 1) : 0;
       // 鼠标一动就会调（约 30Hz）；鼠标在远处时目标被夹在边上，常常一模一样，没变就不用再摆
       if (nextX === gazeX && nextY === gazeY && gazeSynced) return;
+      // 视线一下子跳开很远（鼠标猛地甩到另一边）：顺带眨一下眼，真人大角度扫视时常这样，也遮住眼珠瞬移
+      if (gazeSynced && Math.hypot(nextX - gazeX, nextY - gazeY) >= GAZE_JUMP_BLINK_NDC &&
+        animTime - lastGazeBlinkAt >= GAZE_BLINK_COOLDOWN_SEC) {
+        lastGazeBlinkAt = animTime;
+        expressions.triggerBlink();
+      }
       gazeX = nextX;
       gazeY = nextY;
       gazeSynced = true;
