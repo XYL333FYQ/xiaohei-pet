@@ -156,6 +156,11 @@ export class FormCoordinator {
       }
 
       const mountResolved = () => {
+        // 变身特效演到一半时用户又切回去了（或窗口关了）：刚解码的这个不再上场
+        if (signal.aborted || this.disposed) {
+          adapter?.dispose();
+          return;
+        }
         this.detach();
         this.active = {
           variant,
