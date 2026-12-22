@@ -1,6 +1,13 @@
 @import "tailwindcss";
 
+/*
+ * 颜色的分工（对比度由 scripts/contrast-audit.mjs 和 tests/contrast.test.mjs 守着）：
+ * --accent       图标、边框、开关、进度这类图形
+ * --accent-text  蓝色的字，以及跟字在一起的小图标
+ * --accent-fill  上面要压白字的蓝底（主按钮、菜单选中项、你的消息气泡）
+ */
 :root {
+  color-scheme: light dark;
   /* 颜色取自 macOS / iOS 的系统色：窗口底色、分组底色、卡片、填充、分隔线 */
   --bg-canvas: #f5f5f7;
   --bg-grouped: #f2f2f7;
@@ -13,22 +20,25 @@
   --border-subtle: rgba(60, 60, 67, 0.12);
   --border-strong: rgba(60, 60, 67, 0.24);
   --text-primary: #1d1d1f;
-  --text-secondary: #6e6e73;
-  --text-tertiary: #8e8e93;
-  --accent: #007aff;
+  --text-secondary: #606065;
+  --text-tertiary: #68686d;
+  --accent: #0071e3;
+  --accent-text: #0060c0;
+  --accent-fill: #0071e3;
   --accent-hover: #0066d6;
   --accent-soft: rgba(0, 122, 255, 0.12);
-  --success: #248a3d;
+  --success: #1a7030;
   --success-soft: rgba(52, 199, 89, 0.14);
-  --warning: #b25000;
+  --warning: #a84b00;
   --warning-soft: rgba(255, 159, 10, 0.16);
-  --danger: #d70015;
+  --danger: #c00013;
   --danger-soft: rgba(255, 59, 48, 0.12);
   --seg-selected: #ffffff;
   --switch-off: rgba(120, 120, 128, 0.2);
   --chat-bg: #ffffff;
-  --user-bubble: #007aff;
+  --user-bubble: #0071e3;
   --user-bubble-text: #ffffff;
+  --selection: rgba(0, 113, 227, 0.26);
   --assistant-bubble: #f0f0f3;
   --code-bg: #f6f6f8;
   --code-header: #ececf0;
@@ -51,22 +61,25 @@
     --border-subtle: rgba(255, 255, 255, 0.1);
     --border-strong: rgba(255, 255, 255, 0.2);
     --text-primary: #f5f5f7;
-    --text-secondary: #a1a1a6;
-    --text-tertiary: #8e8e93;
+    --text-secondary: #aeaeb2;
+    --text-tertiary: #98989d;
     --accent: #0a84ff;
-    --accent-hover: #409cff;
+    --accent-text: #5eacff;
+    --accent-fill: #0071e3;
+    --accent-hover: #0066cc;
     --accent-soft: rgba(10, 132, 255, 0.2);
     --success: #30d158;
     --success-soft: rgba(48, 209, 88, 0.18);
     --warning: #ff9f0a;
     --warning-soft: rgba(255, 159, 10, 0.2);
-    --danger: #ff453a;
+    --danger: #ff7b74;
     --danger-soft: rgba(255, 69, 58, 0.18);
     --seg-selected: #636366;
     --switch-off: rgba(120, 120, 128, 0.36);
     --chat-bg: #1c1c1e;
-    --user-bubble: #0a84ff;
+    --user-bubble: #0071e3;
     --user-bubble-text: #ffffff;
+    --selection: rgba(10, 132, 255, 0.45);
     --assistant-bubble: #2c2c2e;
     --code-bg: #161618;
     --code-header: #212124;
@@ -84,10 +97,33 @@
   user-select: text;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  /* 长网址、长文件名放不下时折行，不顶出卡片被切掉 */
+  overflow-wrap: break-word;
 }
 
 .apple-window ::selection {
-  background: var(--accent-soft);
+  background: var(--selection);
+}
+
+/* 蓝色气泡里选字：蓝底上再盖浅蓝等于看不见，改成压暗 */
+.apple-window [data-role="user"] ::selection {
+  background: rgba(0, 0, 0, 0.32);
+}
+
+/* 浏览器默认占位字是正文色打五折，浅色下太淡 */
+.apple-window ::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+
+/* 搜索框自己画了清空按钮，去掉浏览器自带的那个叉，免得并排两个 */
+.apple-window input[type="search"]::-webkit-search-cancel-button {
+  display: none;
+}
+
+/* fieldset 默认不肯缩到比内容窄，里面有长文件名时会把卡片撑破 */
+.apple-window fieldset {
+  min-width: 0;
 }
 
 /* 键盘操作时统一的蓝色光圈，鼠标点击不出现 */
@@ -244,7 +280,7 @@
 }
 
 .apple-btn-primary {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: #ffffff;
   transition: background-color 160ms ease, transform 120ms ease, opacity 160ms ease;
 }
@@ -332,6 +368,15 @@
   .apple-animate-fade {
     animation: none;
   }
+
+  /* 转圈、呼吸点、按钮缩放、开关滑动也一起停下（用极短时长而不是 none，结束状态照常到位） */
+  .apple-window *,
+  .apple-window *::before,
+  .apple-window *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* Markdown 轻量排版规范 */
@@ -394,7 +439,7 @@
 }
 
 .apple-prose a {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -418,6 +463,8 @@
 .apple-prose td {
   padding: 6px 10px;
   border: 1px solid var(--border-subtle);
+  /* 列多时不把每列压成一个字宽，留住最小宽度，放不下就横向滚动 */
+  min-width: 5.5em;
 }
 
 .apple-prose th {
@@ -429,4 +476,66 @@
   border: none;
   border-top: 1px solid var(--border-subtle);
   margin: 0.9em 0;
+}
+
+/*
+ * Windows 高对比度主题（forced-colors）：系统会抹掉背景色和阴影，
+ * 只靠底色或光圈区分的“选中、开关、焦点”要用系统色重新画出来。
+ */
+@media (forced-colors: active) {
+  .apple-window :where(button, a, summary, input, textarea, [role="tab"]):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .apple-window :is([role="tab"][aria-selected="true"], button[aria-pressed="true"], [aria-current="true"], [role="option"][data-highlighted="true"]) {
+    forced-color-adjust: none;
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+
+  .apple-window :is([role="tab"][aria-selected="true"], button[aria-pressed="true"], [aria-current="true"], [role="option"][data-highlighted="true"]) * {
+    color: inherit !important;
+  }
+
+  .apple-switch-track {
+    forced-color-adjust: none;
+    background: Canvas !important;
+    border: 1px solid CanvasText;
+  }
+
+  .apple-switch-thumb {
+    forced-color-adjust: none;
+    background: CanvasText !important;
+  }
+
+  input:checked ~ .apple-switch-track {
+    background: Highlight !important;
+  }
+
+  input:checked ~ .apple-switch-thumb {
+    background: HighlightText !important;
+  }
+
+  input:focus-visible ~ .apple-switch-track {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .apple-window input[type="range"]::-webkit-slider-runnable-track {
+    forced-color-adjust: none;
+    background: linear-gradient(to right, Highlight var(--range-fill, 50%), GrayText var(--range-fill, 50%));
+  }
+
+  .apple-window input[type="range"]::-webkit-slider-thumb {
+    forced-color-adjust: none;
+    background: CanvasText;
+    border: 1px solid Canvas;
+  }
+
+  /* 状态小圆点、引导页码点本身就是颜色，保留原色并描一圈边 */
+  .apple-dot {
+    forced-color-adjust: none;
+    outline: 1px solid CanvasText;
+  }
 }

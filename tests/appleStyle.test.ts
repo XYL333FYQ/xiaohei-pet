@@ -52,9 +52,9 @@ describe('苹果风界面（深浅色）', () => {
 
   it('右键菜单和下拉菜单：鼠标所在那一项整块变蓝、白字（macOS 菜单）', () => {
     const menu = read('src/ui/petContextMenu.ts');
-    expect(menu).toContain('--xh-menu-hover: #007aff;');
+    expect(menu).toContain('--xh-menu-hover: #0071e3;');
     expect(menu).toContain('--xh-menu-hover-text: #ffffff;');
     const primitives = read('src/ui/components/ApplePrimitives.tsx');
-    expect(primitives).toContain("background: highlighted ? 'var(--accent)' : 'transparent'");
+    expect(primitives).toContain("background: highlighted ? 'var(--accent-fill)' : 'transparent'");
   });
 });

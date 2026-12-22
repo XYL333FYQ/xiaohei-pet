@@ -25,5 +25,7 @@
   box-sizing: border-box;
   border: 2px solid #8adfd1;
   background: rgba(160, 224, 216, .18);
+  /* 浅青色的框在白色网页上几乎看不出，里外各描一圈深色 */
+  box-shadow: 0 0 0 1px rgba(12, 18, 29, .8), inset 0 0 0 1px rgba(12, 18, 29, .8);
   pointer-events: none;
 }

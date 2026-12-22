@@ -31,6 +31,20 @@ pub fn cmd_open_chat(window: WebviewWindow, app: AppHandle) -> Result<(), String
     open_chat(&app)
 }
 
+/// 新窗口在网页画出来之前的底色，跟网页里的窗口底色（apple-ui.css 的 --bg-canvas）一致。
+/// 不设的话 WebView2 默认铺白，深色模式下每次新开窗口都会闪一下白。
+pub fn window_backdrop(app: &AppHandle) -> tauri::webview::Color {
+    let dark = app
+        .get_webview_window("main")
+        .and_then(|main| main.theme().ok())
+        .is_some_and(|theme| matches!(theme, tauri::Theme::Dark));
+    if dark {
+        tauri::webview::Color(0x1e, 0x1e, 0x20, 0xff)
+    } else {
+        tauri::webview::Color(0xf5, 0xf5, 0xf7, 0xff)
+    }
+}
+
 pub fn open_chat(app: &AppHandle) -> Result<(), String> {
     crate::sensors::remember_active_window();
     let window = if let Some(window) = app.get_webview_window("chat") {
@@ -44,6 +58,7 @@ pub fn open_chat(app: &AppHandle) -> Result<(), String> {
         .title("和小黑聊聊")
         .inner_size(550.0, 740.0)
         .min_inner_size(400.0, 500.0)
+        .background_color(window_backdrop(app))
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;

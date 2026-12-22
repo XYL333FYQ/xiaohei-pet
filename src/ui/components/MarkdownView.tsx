@@ -90,14 +90,14 @@ const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) =>
       style={{ borderColor: 'var(--border-subtle)', background: 'var(--code-bg)' }}
     >
       <div
-        className="flex items-center justify-between border-b px-3 py-1.5 text-[11px]"
+        className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px]"
         style={{
           borderColor: 'var(--border-subtle)',
           background: 'var(--code-header)',
           color: 'var(--text-secondary)',
         }}
       >
-        <span className="font-mono tracking-wide">{label}</span>
+        <span className="min-w-0 truncate font-mono tracking-wide">{label}</span>
         <button
           type="button"
           data-action="copy-code"
@@ -107,7 +107,7 @@ const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) =>
               if (mountedRef.current) setCopyState(ok ? 'copied' : 'failed');
             });
           }}
-          className="inline-flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[11px] font-medium transition-colors"
+          className="inline-flex shrink-0 items-center gap-1 rounded-[8px] px-2 py-0.5 text-[11px] font-medium transition-colors"
           style={{
             color: copied ? 'var(--success)' : failed ? 'var(--danger)' : 'var(--text-primary)',
             background: copied ? 'var(--success-soft)' : failed ? 'var(--danger-soft)' : 'transparent',

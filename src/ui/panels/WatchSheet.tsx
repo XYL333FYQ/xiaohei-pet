@@ -139,7 +139,7 @@ export const WatchSheet: React.FC<WatchSheetProps> = ({
               background: 'var(--accent-soft)',
             }}
           >
-            <h3 className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: 'var(--accent)' }}>
+            <h3 className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: 'var(--accent-text)' }}>
               <Eye className="h-3.5 w-3.5" />
               <span>最近的陪看回应</span>
             </h3>

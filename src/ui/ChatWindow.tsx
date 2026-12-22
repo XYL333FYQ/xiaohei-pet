@@ -1110,24 +1110,25 @@ const ChatWindowApp: React.FC<{
         className="apple-frosted xchat-header flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-2.5"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        {/* 窗口最窄、或系统文字放大到 150% 以上时：先收起标题，再截短陪看状态，按钮上的字不折行 */}
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             data-ui="history"
             onClick={() => showPanel('history')}
             aria-label="打开对话历史"
             title="对话历史"
-            className="apple-btn-plain inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium"
+            className="apple-btn-plain inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] px-2.5 text-[13px] font-medium"
           >
             <History className="h-3.5 w-3.5" />
             <span>历史</span>
           </button>
-          <div className="min-w-0">
-            <h1 className="truncate text-[14px] font-semibold tracking-[-0.01em]">和小黑聊天</h1>
+          <div className="max-[370px]:hidden">
+            <h1 className="whitespace-nowrap text-[14px] font-semibold tracking-[-0.01em]">和小黑聊天</h1>
           </div>
         </div>
 
-        <nav aria-label="聊天工具" className="flex shrink-0 items-center gap-1.5">
+        <nav aria-label="聊天工具" className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             data-ui="watch"
@@ -1140,7 +1141,7 @@ const ChatWindowApp: React.FC<{
                   : '管理陪看'
             }
             onClick={() => showPanel('watch')}
-            className="inline-flex h-8 max-w-[200px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors"
+            className="inline-flex h-8 min-w-0 max-w-[200px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors"
             style={{
               borderColor:
                 presence.watch === 'active' ? 'var(--success)' : 'var(--border-subtle)',
@@ -1162,7 +1163,7 @@ const ChatWindowApp: React.FC<{
             <span className="truncate">{watchLabel}</span>
             {presence.watch !== 'off' && presence.target && (
               <span
-                className="hidden truncate text-[11px] opacity-80 sm:inline"
+                className="hidden truncate text-[11px] sm:inline"
                 style={{ maxWidth: '72px' }}
               >
                 · {presence.target}
@@ -1176,7 +1177,7 @@ const ChatWindowApp: React.FC<{
             onClick={() => showPanel('reminder')}
             aria-label="定个提醒"
             title="定个提醒"
-            className="apple-btn-plain inline-flex h-8 w-8 items-center justify-center rounded-[8px]"
+            className="apple-btn-plain inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]"
           >
             <BellRing className="h-3.5 w-3.5" />
           </button>
@@ -1188,7 +1189,7 @@ const ChatWindowApp: React.FC<{
             onClick={() => showPanel('settings', cloud.chat_configured ? 'general' : 'cloud')}
             aria-label="打开设置"
             title="设置"
-            className="apple-btn-plain inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium"
+            className="apple-btn-plain inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] px-2.5 text-[13px] font-medium"
           >
             <Settings className="h-3.5 w-3.5" />
             <span>设置</span>
@@ -1214,7 +1215,7 @@ const ChatWindowApp: React.FC<{
             <div className="xchat-empty my-auto flex flex-col items-center gap-3 px-4 py-8 text-center">
               <div
                 className="flex h-11 w-11 items-center justify-center rounded-2xl"
-                style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
               >
                 <Sparkles className="h-5 w-5" />
               </div>
@@ -1267,7 +1268,7 @@ const ChatWindowApp: React.FC<{
                       aria-label="复制这条消息"
                       title="复制这条消息"
                       onClick={() => handleCopyMessage(msg.id, msg.text)}
-                      className="inline-flex h-5 items-center gap-0.5 rounded-[8px] px-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-80 hover:!opacity-100 focus-visible:!opacity-100"
+                      className="inline-flex h-5 items-center gap-0.5 rounded-[8px] px-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:!opacity-100"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       {copiedMsgId === msg.id ? (
@@ -1310,7 +1311,7 @@ const ChatWindowApp: React.FC<{
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-medium">
-                        <Briefcase className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                        <Briefcase className="h-3.5 w-3.5" style={{ color: 'var(--accent-text)' }} />
                         <span>{msg.office_suggestion.title}</span>
                       </span>
                       <button
@@ -1388,7 +1389,7 @@ const ChatWindowApp: React.FC<{
                   你 · 已停止
                 </small>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
@@ -1402,7 +1403,7 @@ const ChatWindowApp: React.FC<{
                   小黑 · 未完成，不会保存到历史
                 </small>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: 'var(--assistant-bubble)',
                     color: 'var(--text-primary)',
@@ -1422,7 +1423,7 @@ const ChatWindowApp: React.FC<{
                   你 · 未发送成功
                 </small>
                 <div
-                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5 opacity-85"
+                  className="max-w-[88%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[16px] px-3.5 py-2.5"
                   style={{
                     background: 'var(--user-bubble)',
                     color: 'var(--user-bubble-text)',
@@ -1558,7 +1559,7 @@ const ChatWindowApp: React.FC<{
                 disabled={undoBusy}
                 onClick={() => void handleUndoMemories()}
                 className="inline-flex shrink-0 items-center gap-1 rounded-[8px] px-2 py-0.5 text-[12px] font-medium"
-                style={{ color: 'var(--accent)' }}
+                style={{ color: 'var(--accent-text)' }}
               >
                 <Undo2 className="h-3 w-3" />
                 <span>撤销记忆</span>
@@ -1582,7 +1583,7 @@ const ChatWindowApp: React.FC<{
                 data-action="connect-cloud"
                 onClick={() => showPanel('settings', 'cloud')}
                 className="shrink-0 rounded-[8px] px-2 py-0.5 text-[12px] font-medium"
-                style={{ color: 'var(--accent)' }}
+                style={{ color: 'var(--accent-text)' }}
               >
                 去填写
               </button>
@@ -1625,7 +1626,7 @@ const ChatWindowApp: React.FC<{
                       <span
                         data-ui="vision"
                         className="block truncate text-[11px]"
-                        style={{ color: 'var(--accent)' }}
+                        style={{ color: 'var(--accent-text)' }}
                       >
                         截图会发给云端模型看
                       </span>
@@ -1708,7 +1709,7 @@ const ChatWindowApp: React.FC<{
               }}
             />
 
-            <div className="xchat-actions mt-1.5 flex items-center justify-between gap-2">
+            <div className="xchat-actions mt-1.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -1721,11 +1722,11 @@ const ChatWindowApp: React.FC<{
                       : '打开后下一条会先想清楚再回答，会慢一些；只管这一条'
                   }
                   onClick={() => setDeepThink((v) => !v)}
-                  className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50"
+                  className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50"
                   style={{
                     borderColor: deepThink ? 'var(--accent)' : 'var(--border-subtle)',
                     background: deepThink ? 'var(--accent-soft)' : 'transparent',
-                    color: deepThink ? 'var(--accent)' : 'var(--text-secondary)',
+                    color: deepThink ? 'var(--accent-text)' : 'var(--text-secondary)',
                   }}
                 >
                   <Brain className="h-3.5 w-3.5" />
@@ -1750,7 +1751,7 @@ const ChatWindowApp: React.FC<{
                     type="button"
                     aria-expanded={toolsOpen}
                     onClick={() => setToolsOpen((v) => !v)}
-                    className="apple-btn-secondary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium"
+                    className="apple-btn-secondary inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium"
                   >
                     <ImagePlus className="h-3.5 w-3.5" />
                     <span>添加内容</span>
@@ -1830,13 +1831,13 @@ const ChatWindowApp: React.FC<{
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="ml-auto flex items-center gap-1.5">
                 {canRetry && !activeTurn && (
                   <button
                     type="button"
                     data-ui="retry"
                     onClick={() => void submit()}
-                    className="apple-btn-secondary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium"
+                    className="apple-btn-secondary inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium"
                   >
                     <RotateCw className="h-3 w-3" />
                     <span>重试</span>
@@ -1869,7 +1870,7 @@ const ChatWindowApp: React.FC<{
                         setCanRetry(true);
                       }
                     }}
-                    className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[13px] font-medium"
+                    className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-full px-3 text-[13px] font-medium"
                     style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
                   >
                     <Square className="h-3 w-3" />
@@ -1880,7 +1881,7 @@ const ChatWindowApp: React.FC<{
                     type="submit"
                     disabled={sendDisabled}
                     title={!cloud.chat_configured && ready ? '先在「设置 → 模型」填好 API Key 才能发送' : undefined}
-                    className="apple-btn-primary xchat-send inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-[13px] font-medium"
+                    className="apple-btn-primary xchat-send inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-full px-3.5 text-[13px] font-medium"
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
                     <span>发送</span>
