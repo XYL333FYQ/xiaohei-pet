@@ -76,7 +76,7 @@ export function ensureBubbleTheme(): void {
         --xh-bubble-bg: rgba(34, 34, 38, 0.9);
         --xh-bubble-border: rgba(255, 255, 255, 0.14);
         --xh-bubble-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
-        --xh-bubble-accent: #0a84ff;
+        --xh-bubble-accent: #0071e3;
         --xh-bubble-raised: rgba(255, 255, 255, 0.1);
       }
     }
@@ -192,7 +192,7 @@ export class PetDirector {
       'display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden;width:100%;';
     this.bubbleHint.textContent = '点击查看完整回复 ›';
     this.bubbleHint.style.cssText =
-      'display:none;font-size:11px;line-height:1.2;color:var(--xh-bubble-muted);opacity:0.85;';
+      'display:none;font-size:11px;line-height:1.2;color:var(--xh-bubble-muted);';
     this.bubble.append(this.bubbleText, this.bubbleHint);
     this.bubble.addEventListener('pointerdown', (evt) => {
       evt.stopPropagation();

@@ -64,16 +64,17 @@ function ensureMenuStyles(): void {
   style.id = STYLE_ID;
   style.textContent = `
     .xh-apple-menu {
-      /* macOS 右键菜单：磨砂底、鼠标所在项整块变蓝、白字 */
-      --xh-menu-bg: rgba(246, 246, 248, 0.82);
+      /* macOS 右键菜单：磨砂底、鼠标所在项整块变蓝、白字。
+         桌宠窗口是透明的，网页里的模糊模糊不到后面的桌面，底色要够实，字才不受壁纸影响 */
+      --xh-menu-bg: rgba(246, 246, 248, 0.94);
       --xh-menu-border: rgba(0, 0, 0, 0.1);
       --xh-menu-text: #1d1d1f;
-      --xh-menu-muted: #86868b;
+      --xh-menu-muted: #606065;
       --xh-menu-sep: rgba(60, 60, 67, 0.14);
-      --xh-menu-hover: #007aff;
+      --xh-menu-hover: #0071e3;
       --xh-menu-hover-text: #ffffff;
-      --xh-menu-danger: #d70015;
-      --xh-menu-danger-hover: #ff3b30;
+      --xh-menu-danger: #c00013;
+      --xh-menu-danger-hover: #d70015;
       --xh-menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
       position: fixed;
       z-index: 60;
@@ -101,15 +102,15 @@ function ensureMenuStyles(): void {
     }
     @media (prefers-color-scheme: dark) {
       .xh-apple-menu {
-        --xh-menu-bg: rgba(40, 40, 42, 0.82);
+        --xh-menu-bg: rgba(40, 40, 42, 0.94);
         --xh-menu-border: rgba(255, 255, 255, 0.14);
         --xh-menu-text: #f5f5f7;
-        --xh-menu-muted: #98989d;
+        --xh-menu-muted: #aeaeb2;
         --xh-menu-sep: rgba(255, 255, 255, 0.12);
-        --xh-menu-hover: #0a84ff;
+        --xh-menu-hover: #0071e3;
         --xh-menu-hover-text: #ffffff;
-        --xh-menu-danger: #ff453a;
-        --xh-menu-danger-hover: #ff453a;
+        --xh-menu-danger: #ff7b74;
+        --xh-menu-danger-hover: #d70015;
         --xh-menu-shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(0, 0, 0, 0.6);
       }
     }
@@ -147,7 +148,7 @@ function ensureMenuStyles(): void {
     .xh-apple-menu-item:focus-visible .xh-apple-menu-kbd,
     .xh-apple-menu-item:hover .xh-apple-menu-chevron,
     .xh-apple-menu-item:focus-visible .xh-apple-menu-chevron {
-      color: rgba(255, 255, 255, 0.85);
+      color: #ffffff;
     }
     .xh-apple-menu-icon {
       display: inline-flex;
@@ -197,6 +198,27 @@ function ensureMenuStyles(): void {
     @keyframes xhMenuPop {
       from { opacity: 0; transform: scale(0.95); }
       to { opacity: 1; transform: scale(1); }
+    }
+    /* Windows 高对比度会抹掉底色，鼠标或键盘停在哪一项要用系统高亮色重新画 */
+    @media (forced-colors: active) {
+      .xh-apple-menu-item:hover,
+      .xh-apple-menu-item:focus-visible,
+      .xh-apple-menu-item[data-danger="true"]:hover,
+      .xh-apple-menu-item[data-danger="true"]:focus-visible {
+        forced-color-adjust: none;
+        background: Highlight;
+        color: HighlightText;
+      }
+      .xh-apple-menu-item:hover .xh-apple-menu-kbd,
+      .xh-apple-menu-item:focus-visible .xh-apple-menu-kbd,
+      .xh-apple-menu-item:hover .xh-apple-menu-chevron,
+      .xh-apple-menu-item:focus-visible .xh-apple-menu-chevron {
+        color: HighlightText;
+      }
+      .xh-apple-menu-sep {
+        forced-color-adjust: none;
+        background: CanvasText;
+      }
     }
     @media (prefers-reduced-motion: reduce) {
       .xh-apple-menu {
