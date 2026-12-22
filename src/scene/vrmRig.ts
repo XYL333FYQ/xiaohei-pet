@@ -26,7 +26,7 @@ import { clampPoseInput } from './boneController';
 import { easeMotion, sampleHumanoidMotion, WALK_CYCLE_PX } from './humanoidMotion';
 import { buildSafeVrmAnimationClip, dropFrozenTracks, parseVrmaBuffer, type BuildSafeClipOptions } from './vrmaLoader';
 import { createVrmExpressionDriver, mapEyeStyleToVrmBlink } from './vrmExpressions';
-import { createEarFlickScheduler, idleDrift } from './idleLife';
+import { createEarFlickScheduler, createMicroSaccades, idleDrift, seededRng } from './idleLife';
 import { animeLookFor, applyAnimeLook } from './animeLook';
 import { createChairAndMask, parseChairGroup } from './vrmChairAndMask';
 
@@ -62,6 +62,7 @@ const PONDER_SPOTS: readonly (readonly [number, number])[] = [
   [0.2, 0.62],
 ];
 const PONDER_FIRST_GLANCE_SEC = 0.45;
+const ZERO_GAZE = { x: 0, y: 0 } as const;
 const PONDER_HOLD_MIN_SEC = 1.4;
 const PONDER_HOLD_RANGE_SEC = 2.2;
 /** 椅子比屁股早多久开始长出来（秒） */
@@ -626,6 +627,9 @@ function createVrmRigAdapter(
   let ponderY = 0;
   let ponderTimer = PONDER_FIRST_GLANCE_SEC;
   let ponderSpot = -1;
+  // 固定种子：同一时刻两套外观（以及测试里的两条路径）眼睛跳得一模一样
+  const microSaccades = createMicroSaccades(seededRng(0x5eed));
+  let microGaze = microSaccades.update(0);
   /** 待机发呆漂移的淡入权重 0..1 */
   let idleDriftWeight = 0;
   let disposed = false;
@@ -1445,8 +1449,9 @@ function createVrmRigAdapter(
 
   const syncEyeBones = (syncHumanoidImmediate: boolean): void => {
     // 思考时眼睛不再定在进入思考前鼠标的位置，而是自己往上方两侧「想事情」地瞟
-    const pitchRad = (ponderActive ? ponderY : gazeY) * MAX_EYE_PITCH_RAD;
-    const yawRad = (ponderActive ? ponderX : gazeX) * MAX_EYE_YAW_RAD;
+    // 再叠一点小跳视：鼠标不动时眼睛也会在注视点附近轻轻跳一下，不像玻璃珠
+    const pitchRad = THREE.MathUtils.clamp((ponderActive ? ponderY : gazeY) + microGaze.y, -1, 1) * MAX_EYE_PITCH_RAD;
+    const yawRad = THREE.MathUtils.clamp((ponderActive ? ponderX : gazeX) + microGaze.x, -1, 1) * MAX_EYE_YAW_RAD;
     tmpEuler.set(pitchRad, yawRad, 0, 'YXZ');
     tmpQuat.setFromEuler(tmpEuler);
 
@@ -1527,6 +1532,7 @@ function createVrmRigAdapter(
       tailPhase += safeDt * (1.1 + currentPose.tail_speed * 2.5);
       earFlickState = earFlicks.update(safeDt);
       updatePonderGaze(safeDt);
+      microGaze = currentAnim === 'sleep' ? ZERO_GAZE : microSaccades.update(safeDt);
 
       walkPosition = THREE.MathUtils.damp(walkPosition, walkTarget, 24, safeDt);
       const response = currentAnim === 'sit' ? 23 : currentAnim === 'stumble' ? 19 : 13;

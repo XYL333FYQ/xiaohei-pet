@@ -220,3 +220,47 @@ export function idleDrift(t: number): IdleDrift {
     spineRoll: 0.013 * Math.sin(0.19 * t + 1.1) + 0.006 * Math.sin(0.47 * t + 2.6),
   };
 }
+
+export interface GazeOffset {
+  x: number;
+  y: number;
+}
+
+export interface MicroSaccades {
+  /** 推进时间并返回当前叠在视线上的小偏移（NDC）。 */
+  update(dt: number): GazeOffset;
+}
+
+/** 眼睛的小跳视半径（NDC，约 ±1.7°）和每次停留的时长 */
+export const MICRO_SACCADE_RADIUS = 0.12;
+const MICRO_HOLD_MIN_SEC = 0.7;
+const MICRO_HOLD_MAX_SEC = 2.3;
+
+/**
+ * 眼睛的「小跳视」：鼠标不动时，真人的眼睛也不会像玻璃珠一样一动不动，
+ * 而是每隔不到一两秒在注视点附近轻轻跳一下、停住。这里在 MICRO_SACCADE_RADIUS 内随机挑点，
+ * 跳是瞬间的（和真实跳视一样），停留时长随机；大约一半时候回到正中，免得眼神总是飘着。
+ */
+export function createMicroSaccades(rng: Rng = Math.random): MicroSaccades {
+  const offset: GazeOffset = { x: 0, y: 0 };
+  let timer = range(rng, MICRO_HOLD_MIN_SEC, MICRO_HOLD_MAX_SEC);
+  return {
+    update(dt: number): GazeOffset {
+      if (dt > 0 && Number.isFinite(dt)) timer -= dt;
+      if (timer <= 0) {
+        timer = range(rng, MICRO_HOLD_MIN_SEC, MICRO_HOLD_MAX_SEC);
+        if (rng() < 0.45) {
+          offset.x = 0;
+          offset.y = 0;
+        } else {
+          const angle = rng() * Math.PI * 2;
+          const r = MICRO_SACCADE_RADIUS * (0.45 + 0.55 * rng());
+          offset.x = Math.cos(angle) * r;
+          // 竖直方向收一点：上下乱瞟比左右更显眼
+          offset.y = Math.sin(angle) * r * 0.6;
+        }
+      }
+      return offset;
+    },
+  };
+}

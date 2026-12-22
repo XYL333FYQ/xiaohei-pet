@@ -114,7 +114,8 @@ describe('第 5 轮：真模型上的小动作', () => {
     expect(distinct).toBeGreaterThanOrEqual(2);
     rig.setBaseAnim('idle');
     rig.update(1 / 60);
-    expect(eye!.quaternion.angleTo(cursorGaze)).toBeLessThan(1e-4);
+    // 回到跟随鼠标（只差小跳视的 ±1.7°）
+    expect(eye!.quaternion.angleTo(cursorGaze)).toBeLessThan(0.035);
     rig.dispose();
   });
 });

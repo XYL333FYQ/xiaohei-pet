@@ -4,8 +4,10 @@ import { describe, expect, it } from 'vitest';
 import {
   BLINK_SEC,
   createBlinkScheduler,
+  createMicroSaccades,
   createSpeechMouth,
   idleDrift,
+  MICRO_SACCADE_RADIUS,
   seededRng,
 } from '../src/scene/idleLife';
 import { createVrmExpressionDriver } from '../src/scene/vrmExpressions';
@@ -183,5 +185,27 @@ describe('第 5 轮：去掉动捕里一动不动的轨道', () => {
     ]);
     dropFrozenTracks(clip, new Set(['Leg', 'Arm', 'Hips']));
     expect(clip.tracks.map(t => t.name)).toEqual(['Arm.quaternion', 'Finger.quaternion']);
+  });
+});
+
+describe('第 5 轮：眼睛小跳视', () => {
+  it('jumps to a nearby point now and then and holds still in between (no drifting, no jitter)', () => {
+    const micro = createMicroSaccades(seededRng(4));
+    const xs: number[] = [];
+    let changes = 0;
+    let prev = { ...micro.update(0) };
+    for (let i = 0; i < 60 * 20; i++) {
+      const o = micro.update(DT);
+      expect(Math.hypot(o.x, o.y)).toBeLessThanOrEqual(MICRO_SACCADE_RADIUS + 1e-9);
+      if (o.x !== prev.x || o.y !== prev.y) changes++;
+      prev = { ...o };
+      xs.push(o.x);
+    }
+    // 20 秒里跳 9～28 次：平均每 0.7～2.3 秒一次
+    expect(changes).toBeGreaterThanOrEqual(9);
+    expect(changes).toBeLessThanOrEqual(28);
+    // 两次跳之间是静止的：绝大多数帧和上一帧相同
+    const still = xs.filter((x, i) => i > 0 && x === xs[i - 1]).length;
+    expect(still / xs.length).toBeGreaterThan(0.95);
   });
 });
