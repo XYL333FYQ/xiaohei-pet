@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountChatWindow } from '../src/ui/ChatWindow';
 import { mountOfficeWindow, officeEmptyHint, officeKeyState, problemNeedsKey, type OfficeView } from '../src/ui/OfficeWindow';
-import { cloudSavedMessage } from '../src/ui/panels/SettingsSheet';
+import { cloudSavedMessage, companionModeHint } from '../src/ui/panels/SettingsSheet';
 import { guideSteps } from '../src/ui/panels/shared';
 import { tabbableWithin } from '../src/ui/components/ApplePrimitives';
 import { SETTINGS_TABS } from '../src/ui/chatTypes';
@@ -357,6 +357,31 @@ describe('第四步：第一次看设置', () => {
     root.remove();
   });
 
+  it('「陪伴」页的说话节奏三档，选中哪档就说明哪档会怎样', async () => {
+    backend.configured = true;
+    const { root, close } = await openChat();
+    root.querySelector<HTMLButtonElement>('[data-ui="settings"]')!.click();
+    const tab = await vi.waitFor(() => {
+      const el = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((t) => t.textContent === '陪伴');
+      expect(el).toBeDefined();
+      return el!;
+    });
+    tab.click();
+    const hint = await vi.waitFor(() => {
+      const el = $('[data-page="companion"] [data-field="mode-hint"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(hint.textContent).toBe(companionModeHint('events'));
+    const manual = $<HTMLButtonElement>('[data-mode="manual"]')!;
+    expect(manual.textContent).toBe('仅陪看时');
+    manual.click();
+    await vi.waitFor(() => expect(hint.textContent).toBe(companionModeHint('manual')));
+    expect(new Set(['events', 'occasional', 'manual'].map((m) => companionModeHint(m as 'events'))).size).toBe(3);
+    close();
+    root.remove();
+  });
+
   it('模型名称的几个预设按钮会说出哪个是选中的（读屏和键盘用户也知道）', async () => {
     const { root, close } = await openChat();
     root.querySelector<HTMLButtonElement>('[data-action="empty-connect-cloud"]')!.click();
@@ -478,6 +503,48 @@ describe('第五步：第一次打开「让小黑整理文件」，没选文件�
     expect(problemNeedsKey('还没填 API Key，请先在「设置 → 模型」填好')).toBe(true);
     expect(problemNeedsKey('整理文件功能刚启动就停了，请检查「设置 → 模型」里的 API Key。')).toBe(true);
     expect(problemNeedsKey('网络不通')).toBe(false);
+  });
+
+  it('去聊天窗口填好 API Key 再回到整理文件窗口：旧的红色提示收掉，选好的文件夹自己连上', async () => {
+    let hasKey = false;
+    let view: OfficeView = { ...emptyView };
+    tauri.invoke.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'office_get_provider')
+        return { shared: true, baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', hasKey };
+      if (cmd === 'office_status') return view;
+      if (cmd === 'office_check_binary_status') return { ready: true };
+      if (cmd === 'office_pick_folder') return 'D:/下载';
+      if (cmd === 'office_connect') {
+        if (!hasKey) {
+          view = { ...view, path: args.path };
+          throw '还没填 API Key，请先在「设置 → 模型」填好';
+        }
+        view = { ...view, path: args.path, connected: true, revision: view.revision + 1 };
+        return view;
+      }
+      return null;
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountOfficeWindow(root);
+    const pick = await vi.waitFor(() => {
+      const el = root.querySelector<HTMLButtonElement>('[data-action="empty-pick-folder"]');
+      expect(el?.disabled).toBe(false);
+      return el!;
+    });
+    pick.click();
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('还没填 API Key'));
+
+    // 用户切到聊天窗口填好 API Key，再点回整理文件窗口
+    hasKey = true;
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith('office_connect', { path: 'D:/下载' }));
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeNull());
+    await vi.waitFor(() =>
+      expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]')!.disabled).toBe(false),
+    );
+    expect(root.querySelector('[data-ui="office-key-state"]')?.textContent).toBe('API Key 已填好');
+    close();
+    root.remove();
   });
 
   it('选好文件夹但还没连上时的说明，指向真的存在的地方', () => {

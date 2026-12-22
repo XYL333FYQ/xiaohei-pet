@@ -593,6 +593,10 @@ const OfficeWindowApp: React.FC<{
   const [binaryStatus, setBinaryStatus] = useState<BinaryStatus | null>(null);
 
   const closedRef = useRef(false);
+  /** 上一次看到的“有没有 API Key”，用来发现用户刚在聊天窗口填好 */
+  const hasKeyRef = useRef(false);
+  /** 整理文件的组件装好了没有（没查到时当作装好了，和打开窗口时的判断一致） */
+  const binReadyRef = useRef(true);
   const pendingRef = useRef(false);
   const viewRef = useRef<OfficeView>(INITIAL_VIEW);
   const promptRef = useRef('');
@@ -640,6 +644,7 @@ const OfficeWindowApp: React.FC<{
   );
 
   const applyProvider = useCallback((profile: ProviderView) => {
+    hasKeyRef.current = profile.hasKey;
     setProvider(profile);
     setSourceShared(profile.shared);
     setEndpointInput(profile.baseUrl);
@@ -700,10 +705,21 @@ const OfficeWindowApp: React.FC<{
         invoke<OfficeView>('office_status').catch(() => undefined),
       ]).then(([latestProvider, latestView]) => {
         if (!active || closedRef.current || pendingRef.current) return;
+        const keyJustAdded = Boolean(latestProvider?.hasKey) && !hasKeyRef.current;
         if (latestProvider) {
+          hasKeyRef.current = latestProvider.hasKey;
           setProvider(latestProvider);
         }
         if (latestView) applyView(latestView);
+        // 刚去聊天窗口填好 API Key 回来：收掉“还没填 API Key”的旧提示，
+        // 选好的文件夹也像刚打开窗口时那样自己连上，不用再去找「重新连接」
+        if (keyJustAdded) {
+          setProblem((old) => (problemNeedsKey(old) ? null : old));
+          if (latestView?.path && !latestView.connected && binReadyRef.current) {
+            const path = latestView.path;
+            void runOperation(() => connectPath(path));
+          }
+        }
       });
     };
 
@@ -741,6 +757,7 @@ const OfficeWindowApp: React.FC<{
       if (!active || closedRef.current) return;
       if (bin && typeof bin === 'object' && 'ready' in bin) {
         setBinaryStatus(bin);
+        binReadyRef.current = Boolean(bin.ready);
       }
       applyProvider(profile);
       applyView(latest);

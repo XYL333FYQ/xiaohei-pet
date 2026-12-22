@@ -1034,6 +1034,10 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   { value: 'manual', label: '仅陪看时' },
                 ]}
               />
+              {/* 三个档光看名字分不清，选中哪个就说明哪个 */}
+              <span data-field="mode-hint" className="text-[12px] font-normal" style={{ color: 'var(--text-tertiary)' }}>
+                {companionModeHint(prefs.mode)}
+              </span>
             </div>
 
             <fieldset
@@ -1329,4 +1333,11 @@ export function cloudSavedMessage(keyEntered: boolean, configured: boolean): str
   if (!configured) return '接口和模型名称已保存，但还没填 API Key，小黑现在还回不了消息。';
   if (keyEntered) return 'API Key 已保存。关掉设置，就能和小黑聊天了。';
   return '模型设置已保存。';
+}
+
+/** 「主动陪伴节奏」每一档到底会怎样 */
+export function companionModeHint(mode: 'events' | 'occasional' | 'manual'): string {
+  if (mode === 'occasional') return '有事时说一句，没事时也会隔一阵主动找你聊两句。';
+  if (mode === 'manual') return '平时不主动说话，只有开着陪看时才会说。';
+  return '桌面上有事时才说一句，比如你换了软件、放了音乐、电量变低。';
 }
