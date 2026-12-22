@@ -229,6 +229,8 @@ describe('React OfficeWindow', () => {
     const qSubmitBtn = root.querySelector<HTMLButtonElement>('form.xoffice-review-card button[type="submit"]')!;
     await vi.waitFor(() => {
       expect(tauri.invoke).toHaveBeenCalledWith('office_approve', { id: 'perm-1', action: 'allow' });
+      // 点过的卡片马上收起来，不等后台推送
+      expect(root.textContent).not.toContain('写入 README.md');
       expect(qSubmitBtn.disabled).toBe(false);
     });
 
@@ -249,7 +251,7 @@ describe('React OfficeWindow', () => {
     // 推送比当前 revision=20 更旧的 revision=5，状态必须保持不受污染
     events.get('office-update')?.({ payload: makeView({ revision: 5, problem: 'stale error' }) });
     expect(root.querySelector('[role="alert"]')).toBeNull();
-    expect(root.textContent).toContain('写入 README.md');
+    expect(root.textContent).not.toContain('stale error');
 
     unmount();
     root.remove();

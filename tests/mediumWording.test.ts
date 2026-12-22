@@ -84,7 +84,7 @@ describe('中等问题：界面文案改成大白话（体验找茬 中1–中16
   });
 
   it('第一次打开办公窗口就说明它是做什么的', () => {
-    expect(officeEmptyHint(false, false)).toContain('只会动这个文件夹里的东西');
+    expect(officeEmptyHint(false, false)).toContain('就在这个文件夹里干活，动手前会先问你');
     expect(officeEmptyHint(false, true)).toContain('设置 → 模型');
     expect(officeEmptyHint(true, true)).toContain('Enter');
   });
