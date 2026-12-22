@@ -691,7 +691,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 !ttsSupported
                   ? '这台电脑不支持朗读'
                   : noChineseVoice
-                    ? '这台电脑还没装中文语音，打开也读不出来。请先到 Windows「设置 → 时间和语言 → 语音」添加中文语音'
+                    ? '这台电脑还没装中文语音，打开也读不出来。请先打开 Windows 自带的设置，在“时间和语言 → 语音”里添加中文语音'
                     : '用电脑自带的声音读出小黑说的话，小黑会跟着声音动嘴（默认关闭）'
               }
               checked={ttsEnabled}

@@ -59,6 +59,8 @@ describe('托盘“坐下休息 / 起来走走”跟着真实状态', () => {
       isAvailable: () => true,
       onOpenChat: vi.fn().mockResolvedValue(undefined),
       onHitboxChange: vi.fn(),
+      // 和 petBootstrap 里的接法一样
+      onRestingChange: (resting) => void tauri.invoke('cmd_tray_rest', { resting }),
     });
     await director.start();
     const trayCalls = () =>
