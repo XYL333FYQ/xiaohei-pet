@@ -157,7 +157,7 @@ export async function bootstrapPetWindow(): Promise<void> {
       evt.preventDefault();
       contextLost = true;
       petPixels = [];
-      silhouette?.reset();
+      silhouette?.contextLost();
     },
     { signal: ac.signal }
   );
@@ -286,6 +286,11 @@ export async function bootstrapPetWindow(): Promise<void> {
     isAvailable: () => !isEffectivelyHidden() && !cornerMiniActive,
     onHitboxChange: () => refreshHitboxes(inTauri, performance.now(), true),
     onHardLanding: () => playInteractionSound('bonk'),
+    // 坐下 / 起来（点托盘、点它、拖它）都从这里走，托盘那一项跟着写“坐下休息”或“起来走走”
+    onRestingChange: (resting) => {
+      menuResting = resting;
+      void invoke('cmd_tray_rest', { resting }).catch(() => undefined);
+    },
   });
 
   const resetCamera = (): void => {
@@ -714,11 +719,14 @@ export async function bootstrapPetWindow(): Promise<void> {
     onEvent: (event) => {
       if (event.kind === 'pomodoro' || event.kind === 'reminder') {
         petFSM.notifyActivity();
-        director?.speakLocalNotice(event.message, 5.5, true, true);
+        director?.speakLocalNotice(event.message, 5.5, true, true, undefined, {
+          key: event.kind === 'pomodoro' ? 'pomodoro' : undefined,
+        });
         if (event.kind === 'reminder') publishReminders();
         else syncTrayPomodoro();
       } else if (event.kind === 'care') {
-        director?.speakLocalNotice(event.message, 5.0, false);
+        // 深夜提醒一晚只有一次：正好在思考、或别的提醒没读完时，等两分钟内有空再说
+        director?.speakLocalNotice(event.message, 5.0, false, false, undefined, { keepSec: 120 });
       }
     },
   });
@@ -854,7 +862,7 @@ export async function bootstrapPetWindow(): Promise<void> {
         })
         .catch(() => undefined);
     }
-    companionTimer.tick({ quiet: menuQuiet, hidden: isEffectivelyHidden(), idleSec: inputIdleSec });
+    companionTimer.tick({ quiet: menuQuiet, hidden: isEffectivelyHidden() || cornerMiniActive, idleSec: inputIdleSec });
     syncTrayPomodoro();
   }, 15_000);
 
@@ -1172,7 +1180,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     const rawDt = Math.min(0.05, Math.max(0.001, elapsed / 1000));
 
     director?.step(rawDt, nowMs);
-    companionTimer.tick({ quiet: menuQuiet, hidden: false, idleSec: inputIdleSec });
+    companionTimer.tick({ quiet: menuQuiet, hidden: cornerMiniActive, idleSec: inputIdleSec });
     petFSM.step(rawDt);
     emoteOverlay.setEmotion(boneController.getCurrentEye());
     emoteOverlay.updateAnchor(cachedPetHitbox);
@@ -1410,13 +1418,6 @@ export async function bootstrapPetWindow(): Promise<void> {
                 if (payload.watch) menuWatch = payload.watch;
               }
             )
-          ),
-          registerListener(
-            listen('evt_pet_toggle_seat', () => {
-              menuResting = !menuResting;
-              // 托盘那一项跟着写“坐下休息”或“起来走走”
-              void invoke('cmd_tray_rest', { resting: menuResting }).catch(() => undefined);
-            })
           ),
           registerListener(
             listen('evt_close_pet_menu', () => {

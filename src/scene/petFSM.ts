@@ -588,6 +588,11 @@ export class PetFSM {
       return;
     }
     this.idleSec = 0;
+    // 思考中点它不打招呼：不然“思考中…”的牌子和姿势会被换掉，看着像没在想了（双击开聊天不受影响）
+    if (this.thinkingActive) {
+      this.clickTimestamps = [];
+      return;
+    }
 
     const now =
       timestampMs !== undefined && Number.isFinite(timestampMs)
@@ -710,7 +715,6 @@ export class PetFSM {
           this.setBaseAnimSafe(this.cornerMini ? 'sit' : 'idle');
           this.boneController.setTargetPose(undefined);
           this.formCoordinator.getAdapter()?.stopClip?.();
-          this.formCoordinator.getAdapter()?.setSpeechActive(false);
           this.heixiu.setSignText(undefined);
         }
         break;
