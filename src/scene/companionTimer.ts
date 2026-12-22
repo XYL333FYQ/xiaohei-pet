@@ -198,9 +198,20 @@ export class CompanionTimer {
       this.phaseRemainingSec -= dt;
       if (this.phaseRemainingSec <= 0) {
         if (this.phase === 'focus') {
-          if (this.breakDurationSec > 0) {
+          if (this.breakDurationSec > 0 && this.breakDurationSec + this.phaseRemainingSec <= 0) {
+            // 电脑睡了很久，专注和休息都在睡着时过完了：不再叫人“休息 5 分钟”
+            this.phase = 'idle';
+            this.phaseRemainingSec = 0;
+            this.onEvent({
+              kind: 'pomodoro',
+              phase: 'idle',
+              pomodoroCompleted: true,
+              message: '这一轮番茄钟已经结束了，准备好就开始下一轮吧。',
+            });
+          } else if (this.breakDurationSec > 0) {
             this.phase = 'break';
-            this.phaseRemainingSec = this.breakDurationSec;
+            // 超出的那一点从休息里扣，后台每 15 秒才走一次也不会越走越晚
+            this.phaseRemainingSec += this.breakDurationSec;
             this.onEvent({
               kind: 'pomodoro',
               phase: 'break',
@@ -230,14 +241,15 @@ export class CompanionTimer {
     }
 
     // 2. 用户自定义轻量提醒
-    for (let i = this.reminders.length - 1; i >= 0; i--) {
-      this.reminders[i].remainingSec -= dt;
-      if (this.reminders[i].remainingSec <= 0) {
-        const [item] = this.reminders.splice(i, 1);
-        this.onEvent({
-          kind: 'reminder',
-          message: `小黑提醒你：${item.label}`,
-        });
+    for (const item of this.reminders) item.remainingSec -= dt;
+    const due = this.reminders.filter((item) => item.remainingSec <= 0);
+    if (due.length) {
+      const left = this.reminders.filter((item) => item.remainingSec > 0);
+      this.reminders.splice(0, this.reminders.length, ...left);
+      // 一起到点（或电脑睡醒后一次到了好几条）时，先到的先说
+      due.sort((a, b) => a.remainingSec - b.remainingSec);
+      for (const item of due) {
+        this.onEvent({ kind: 'reminder', message: `小黑提醒你：${item.label}` });
       }
     }
 
