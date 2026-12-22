@@ -424,7 +424,10 @@ fn compute_overview(root: &Path) -> WorkspaceOverview {
 /// 只认 UTF-8 的话，记事本和老软件存的中文 txt 会一直说“没找到”。
 fn decode_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
     let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = rest.chunks_exact(2).map(|b| unit([b[0], b[1]])).collect();
+        let units: Vec<u16> = rest
+            .chunks(2)
+            .filter_map(|b| Some(unit([*b.first()?, *b.get(1)?])))
+            .collect();
         Some(std::borrow::Cow::Owned(String::from_utf16_lossy(&units)))
     };
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {

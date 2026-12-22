@@ -334,6 +334,9 @@ fn answer(
             vec![("write", write_args(&folder.join("existing.txt"), "被盖掉了"))]
         } else if marker("BIG") {
             vec![("view", json!({"file_path":folder.join("big.txt")}).to_string())]
+        } else if marker("QUESTION") {
+            vec![("question", json!({"questions":[{"type":"single_choice","question":"放到哪？","description":"选一个地方",
+                "choices":[{"id":"desk","label":"桌面"},{"id":"docs","label":"文档"}]}]}).to_string())]
         } else if marker("BADJSON") {
             vec![("write", "{\"file_path\": \"半".to_owned())]
         } else if marker("MISSING") {
@@ -474,7 +477,15 @@ impl Flow {
     }
 
     async fn finished(&mut self, what: &str, seconds: u64) -> Result<OfficeView, String> {
-        self.until(what, seconds, |view| !view.busy).await
+        let view = self.until(what, seconds, |view| !view.busy).await?;
+        if !view.completed {
+            return Ok(view);
+        }
+        // 正式代码也会等一小会儿最后那句话，再判断是真做完了还是半路停了
+        let _ = tokio::time::timeout(LAST_WORDS, self.until("", 60, |_| false)).await;
+        let mut view = lock(&self.runtime.view);
+        settle_run(&mut view);
+        Ok(view.clone())
     }
 
     async fn asked(&mut self, what: &str) -> Result<Value, String> {
@@ -630,6 +641,7 @@ fn agent_plans_calls_tools_asks_and_finishes() {
         flow.send("OUTSIDE full").await?;
         let view = flow.until("不用问我档写到外面", 20, |v| !v.busy || !v.permissions.is_empty()).await?;
         eprintln!("OBS FULL outside asks={} wrote={}", view.permissions.len(), scratch.join("outside.txt").exists());
+        assert!(view.permissions.is_empty());
         Ok(())
     });
 }
@@ -643,9 +655,34 @@ fn agent_survives_bad_tool_calls_big_files_and_loops() {
             flow.send(marker).await?;
             let view = flow.finished(marker, 30).await?;
             eprintln!("OBS {marker} problem={:?} completed={} last={:?}", view.problem, view.completed, view.messages.last());
+            if marker == "LENGTH" {
+                assert!(view.problem.as_deref().is_some_and(|p| p.contains("内容太长")), "{:?}", view.problem);
+                assert!(!workspace.join("长文.txt").exists());
+            } else {
+                assert!(view.completed, "{marker}: {:?}", view.problem);
+            }
             let results = model.agent_requests(marker).last().map(tool_results);
             eprintln!("OBS {marker} results={}", format!("{results:?}").chars().take(600).collect::<String>());
         }
+        // 小黑问你：选好答案送回去，模型要能看到选的是哪个；不想答也能跳过
+        for picked in [Some("docs"), None] {
+            flow.send(if picked.is_some() { "QUESTION" } else { "QUESTION 再问一次" }).await?;
+            let view = flow.until("弹出问题", 15, |v| !v.questions.is_empty() || !v.busy).await?;
+            let batch = view.questions.first().cloned().ok_or("没弹出问题")?;
+            eprintln!("OBS question {batch}");
+            let id = batch["id"].as_str().unwrap();
+            let (route, body) = match picked {
+                Some(choice) => ("/questions/answer", json!({"batch_request_id":id,
+                    "responses":[{"request_id":batch["questions"][0]["id"],"selected_ids":[choice]}]})),
+                None => ("/questions/cancel", json!({"batch_request_id":id})),
+            };
+            flow.runtime.transport.json(Method::POST, &flow.runtime.route(route), Some(body)).await?;
+            let view = flow.finished("答完问题", 20).await?;
+            eprintln!("OBS question end problem={:?} completed={}", view.problem, view.completed);
+            eprintln!("OBS question results {:?}", model.agent_requests("QA-QUESTION-END").last().map(tool_results));
+            assert!(view.questions.is_empty());
+        }
+
         flow.send("LOOP").await?;
         let started = Instant::now();
         let view = flow.finished("死循环", 120).await?;
@@ -653,6 +690,8 @@ fn agent_survives_bad_tool_calls_big_files_and_loops() {
         let tail = raw.as_array().unwrap();
         eprintln!("OBS LOOP raw tail {:?}", &tail[tail.len() - 2..]);
         eprintln!("OBS LOOP rounds={} secs={:?} problem={:?} last={:?}", model.agent_requests("LOOP").len(), started.elapsed(), view.problem, view.messages.last());
+        assert!(model.agent_requests("LOOP").len() < 30, "死循环没有被拦下来");
+        assert!(view.problem.as_deref().is_some_and(|p| p.contains("停在半路")), "{:?}", view.problem);
         Ok(())
     });
 }
@@ -667,6 +706,11 @@ fn agent_reports_model_errors_and_recovers() {
             let view = flow.finished(marker, 90).await?;
             eprintln!("OBS {marker} secs={:?} tries={} problem={:?} completed={} last={:?}",
                 started.elapsed(), model.agent_requests(marker).len(), view.problem, view.completed, view.messages.last());
+            if marker == "ONE503" {
+                assert!(view.completed, "接口偶尔忙一下，应该自己重试成功");
+            } else {
+                assert!(!view.completed && view.problem.is_some(), "{marker} 没告诉用户出错了");
+            }
             // 出错之后马上再说一句，必须能接着用
             flow.send("PLAIN").await?;
             let view = flow.finished("出错后重新发", 20).await?;
@@ -717,6 +761,7 @@ fn agent_stops_switches_sessions_and_keeps_trust_after_restart() {
         flow.finished("只出主意", 20).await?;
         let planned = lock(&model.requests).iter().rev().find(|r| has_tools(r)).cloned().unwrap();
         eprintln!("OBS plan tools {:?}", tool_names(&planned));
+        assert!(!tool_names(&planned).iter().any(|t| matches!(t.as_str(), "write" | "edit" | "multiedit" | "bash" | "download")));
 
         // 关掉再打开：界面回到“动手前问我”，模型那边也必须真的回到这一档
         flow.runtime.remember_session()?;

@@ -106,3 +106,26 @@ fn files_outside_the_chosen_folder_are_recognised() {
         assert!(outside_folder(&asks(outside), folder), "{outside}");
     }
 }
+
+#[test]
+fn a_run_that_ends_on_a_tool_result_is_explained() {
+    let last = |role: &str, content: &str| {
+        message(&json!({"id":"m","role":role,"parts":[
+            {"type":"tool_result","data":{"content":content}},
+            {"type":"text","data":{"text":if role == "assistant" { "弄好了" } else { "" }}}
+        ]}))
+        .unwrap()
+    };
+    assert_eq!(stopped_halfway(&last("assistant", "")), None);
+    // 用户自己拒绝的，窗口里另有说明
+    assert_eq!(stopped_halfway(&last("tool", "User denied permission")), None);
+    assert!(stopped_halfway(&last(
+        "tool",
+        "the model ran out of output tokens before it finished writing this tool call"
+    ))
+    .unwrap()
+    .contains("太长"));
+    assert!(stopped_halfway(&last("tool", "- a.txt"))
+        .unwrap()
+        .contains("停在半路"));
+}

@@ -101,7 +101,7 @@ describe('第 3 轮：「不用问我」要先确认', () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    expect(dialog.textContent).toContain('直接新建、修改、删除这个文件夹里的文件');
+    expect(dialog.textContent).toContain('直接新建、修改、删除文件');
     expect(dialog.textContent).toContain('不再先问你');
     expect(trustCalls()).toHaveLength(0);
 

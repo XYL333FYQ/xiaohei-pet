@@ -194,6 +194,17 @@ pub(super) struct DisplayMessage {
     tools: Vec<String>,
 }
 
+/// 最后一条是工具结果、后面小黑没再说话时，说清楚为什么停在这里。用户自己拒绝的不算。
+pub(super) fn stopped_halfway(last: &DisplayMessage) -> Option<&'static str> {
+    if last.role != "tool" || last.text.contains("User denied permission") {
+        None
+    } else if last.text.contains("ran out of output tokens") {
+        Some("这次要写的内容太长，写到一半停了，这一步没有做。让小黑分成几次写，再发一次。")
+    } else {
+        Some("小黑停在半路，没有说做完，多半是一直在重复同一步。看看上面做到哪了，再告诉她接着怎么做。")
+    }
+}
+
 pub(super) fn message(raw: &Value) -> Option<DisplayMessage> {
     let role = raw["role"].as_str()?;
     if !matches!(role, "assistant" | "user" | "tool")

@@ -41,6 +41,8 @@ const CRUSH_VERSION: &str = "0.102.0";
 const OFFICE_CREDENTIAL: &str = "office-provider";
 const HISTORY_LIMIT: usize = 240;
 const MESSAGE_THROTTLE: Duration = Duration::from_millis(60);
+/// “做完了”先到、最后一句话后到时，最多等这么久。
+const LAST_WORDS: Duration = Duration::from_millis(800);
 /// 点了停止以后最多等这么久，还没停就强制断开。
 const STOP_PATIENCE: Duration = Duration::from_secs(15);
 
@@ -784,7 +786,7 @@ async fn reset_trust(runtime: &OfficeRuntime) -> Result<(), String> {
 
 async fn consume_stream(
     app: &AppHandle,
-    runtime: &OfficeRuntime,
+    runtime: &Arc<OfficeRuntime>,
     mut stream: Incoming,
 ) -> Result<(), String> {
     let mut frames = SseFrames::default();
@@ -953,7 +955,23 @@ fn record_event(
     }
 }
 
-fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
+/// Crush 说“做完了”，但最后停在一步工具上、小黑一句话都没说，其实是半路停了
+/// （写太长被掐断，或者原地打转被它拦下）。这时改成一句说得清的话，不能让用户以为弄好了。
+fn settle_run(view: &mut OfficeView) -> &'static str {
+    if view.busy || !view.completed {
+        return "";
+    }
+    match view.messages.last().and_then(transport::stopped_halfway) {
+        Some(problem) => {
+            view.completed = false;
+            view.problem = Some(problem.into());
+            "failed"
+        }
+        None => "completed",
+    }
+}
+
+fn apply_event(app: &AppHandle, runtime: &Arc<OfficeRuntime>, event: &Value) {
     let event_type = event["type"].as_str();
     let status = record_event(
         &mut lock(&runtime.view),
@@ -970,7 +988,26 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
             *last = Some(Instant::now());
         }
         broadcast(app, runtime);
-        if !status.is_empty() {
+        let ended_on_tool = status == "completed"
+            && lock(&runtime.view)
+                .messages
+                .last()
+                .is_some_and(|last| transport::stopped_halfway(last).is_some());
+        if ended_on_tool {
+            // 小黑最后那句话可能比“做完了”晚一点点到，等一下再下结论
+            let (app, runtime) = (app.clone(), runtime.clone());
+            tauri::async_runtime::spawn(async move {
+                sleep(LAST_WORDS).await;
+                if runtime.closed.load(Ordering::Acquire) {
+                    return;
+                }
+                let status = settle_run(&mut lock(&runtime.view));
+                if !status.is_empty() {
+                    broadcast(&app, &runtime);
+                    notify_companion(&app, status);
+                }
+            });
+        } else if !status.is_empty() {
             notify_companion(app, status);
         }
     }
