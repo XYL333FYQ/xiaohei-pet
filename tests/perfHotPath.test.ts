@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { loadVrmRig } from '../src/scene/vrmRig';
-import { computeFrameWakeDelayMs, RAF_WAKE_LEAD_MS } from '../src/scene/petFSM';
+import {
+  advanceNextFrameMs,
+  computeFrameWakeDelayMs,
+  RAF_WAKE_LEAD_MS,
+  shouldSkipFrame,
+} from '../src/scene/petFSM';
 import { BoneController } from '../src/scene/boneController';
 import type { PetRigAdapter } from '../src/types/protocol';
 
@@ -115,9 +120,14 @@ describe('vrmRig per-frame matrix work', () => {
 
 // 按 petBootstrap.renderTick 的节拍规则模拟一秒：显示器每 refreshMs 一次垂直同步，
 // 渲染循环按 targetFps 出帧；数一数 rAF 回调（每次都会唤醒合成器）一共被叫了几次。
-function simulatePacing(refreshHz: number, targetFps: number, useWakeTimer: boolean, timerLateMs = 0) {
+function simulatePacing(
+  refreshHz: number,
+  targetFps: number | ((nowMs: number) => number),
+  useWakeTimer: boolean,
+  timerLateMs = 0
+) {
   const refreshMs = 1000 / refreshHz;
-  const interval = 1000 / targetFps;
+  const fpsAt = typeof targetFps === 'number' ? () => targetFps : targetFps;
   let lastRenderMs: number | null = null;
   let nextFrameMs = 0;
   let rafCallbacks = 0;
@@ -134,16 +144,17 @@ function simulatePacing(refreshHz: number, targetFps: number, useWakeTimer: bool
     rafPending = false;
     rafCallbacks++;
     const nowMs = vsync;
+    const interval = 1000 / fpsAt(nowMs);
     const schedule = (): void => {
       const delay = useWakeTimer && lastRenderMs !== null ? computeFrameWakeDelayMs(nowMs, nextFrameMs) : 0;
       if (delay > 0) wakeAt = nowMs + delay + timerLateMs;
       else rafPending = true;
     };
-    if (lastRenderMs !== null && nowMs + 0.75 < nextFrameMs) {
+    if (shouldSkipFrame(nowMs, lastRenderMs, nextFrameMs, interval)) {
       schedule();
       continue;
     }
-    nextFrameMs = lastRenderMs === null || nowMs - nextFrameMs > interval ? nowMs + interval : nextFrameMs + interval;
+    nextFrameMs = advanceNextFrameMs(nowMs, lastRenderMs, nextFrameMs, interval);
     lastRenderMs = nowMs;
     rendered++;
     renderTimes.push(nowMs);
@@ -166,11 +177,46 @@ describe('idle frame pacing', () => {
       expect(after.renderTimes).toEqual(before.renderTimes);
       expect(after.rendered).toBeGreaterThanOrEqual(23);
       expect(before.rafCallbacks).toBeGreaterThanOrEqual(hz - 1);
-      expect(after.rafCallbacks).toBeLessThanOrEqual(after.rendered * 2 + 1);
+      // 60Hz：每出一帧只醒 2 次（以前 2~3 次）；144Hz：3 次（以前 6 次）——提前量要盖住 Windows 定时器误差，多醒一次换不掉帧
+      expect(after.rafCallbacks).toBeLessThanOrEqual(after.rendered * (hz > 100 ? 3 : 2) + 1);
       // Windows 定时器晚到 8ms 也不掉帧
       expect(simulatePacing(hz, 24, true, 8).renderTimes).toEqual(before.renderTimes);
+      // 用电池时 Windows 定时器 15.6ms 一跳，最多晚到 15.6ms：也不能掉帧
+      expect(simulatePacing(hz, 24, true, 15.6).renderTimes).toEqual(before.renderTimes);
       // 活跃 60 FPS 不受影响
       expect(simulatePacing(hz, 60, true).renderTimes).toEqual(simulatePacing(hz, 60, false).renderTimes);
+    }
+  });
+
+  it('待机中一有动静（目标变成 60 FPS），不再干等完排好的那一帧 24 FPS 间隔', () => {
+    // 稳定 24 FPS 时和以前的规则逐帧一致
+    let next = 0;
+    let last: number | null = null;
+    for (let t = 0; t < 1000; t += 1000 / 60) {
+      const old = last !== null && t + 0.75 < next;
+      expect(shouldSkipFrame(t, last, next, 1000 / 24)).toBe(old);
+      if (!old) {
+        next = advanceNextFrameMs(t, last, next, 1000 / 24);
+        last = t;
+      }
+    }
+    // 刚出完一帧待机帧，用户就开始拖动（最坏情况）：以前要等满 24 FPS 的间隔（这里 33ms）才出下一帧
+    const idleTimes = simulatePacing(60, 24, false).renderTimes;
+    const lastIdle = idleTimes.find((t) => t >= 500)!;
+    const switchAt = lastIdle + 0.1;
+    const fps = (t: number) => (t < switchAt ? 24 : 60);
+    const idleNext = idleTimes.find((t) => t > lastIdle)!;
+    expect(idleNext - lastIdle).toBeGreaterThan(1000 / 60 + 1);
+    // 不用定时器：下一个垂直同步就出帧
+    const direct = simulatePacing(60, fps, false).renderTimes;
+    expect(direct.find((t) => t > lastIdle)! - lastIdle).toBeLessThan(1000 / 60 + 1);
+    // 用定时器：最多晚一个刷新周期，之后每帧都是 60 FPS
+    for (const late of [0, 15.6]) {
+      const { renderTimes } = simulatePacing(60, fps, true, late);
+      const after = renderTimes.filter((t) => t > lastIdle);
+      expect(after[0] - lastIdle).toBeLessThanOrEqual(idleNext - lastIdle + 0.01);
+      if (late === 0) expect(after[0] - lastIdle).toBeLessThan(idleNext - lastIdle);
+      for (let i = 1; i < after.length; i++) expect(after[i] - after[i - 1]).toBeLessThan(1000 / 60 + 1);
     }
   });
 });

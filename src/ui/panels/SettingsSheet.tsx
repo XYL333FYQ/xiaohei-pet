@@ -848,7 +848,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     </div>
                   ) : (
                     <p className="text-[12px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                      将 <code className="font-mono">.vrma</code> 动作文件放入目录并点击「重新扫描」，即可直接在聊天中让小黑表演。
+                      把 <code className="font-mono">.vrma</code> 动作文件放进「打开动作文件夹」打开的文件夹，再点「重新扫描」，就能在聊天里让小黑跳。
                     </p>
                   )}
                   <div className="flex items-center gap-2">
