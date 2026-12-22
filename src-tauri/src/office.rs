@@ -1094,7 +1094,7 @@ pub async fn office_test_provider(
         };
         (prof.base_url, secret)
     };
-    let client = reqwest::Client::builder()
+    let client = crate::cloud::follow_system_proxy(reqwest::Client::builder())
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())

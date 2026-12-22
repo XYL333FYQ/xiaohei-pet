@@ -5,9 +5,12 @@ mod intent;
 mod live_tests;
 mod memory;
 mod prompt;
+mod proxy;
 mod stream;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod provider_tests;
 #[cfg(test)]
 mod transport_tests;
 
@@ -17,6 +20,7 @@ use db::*;
 use futures_util::future::{AbortHandle, Abortable};
 use memory::*;
 use prompt::*;
+pub(crate) use proxy::follow_system_proxy;
 use reqwest::Client;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -34,6 +38,9 @@ pub(crate) const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SCENE_BYTES: usize = 24_000;
 const MAX_REPLY_BYTES: usize = 128 * 1024;
 const MAX_IMAGE_RECT_SIDE: u32 = 32_768;
+const REPLY_TIMEOUT: Duration = Duration::from_secs(120);
+/// 深度思考要先想很久再回答，两分钟常常不够，会在回答到一半时报“超时”
+const DEEP_REPLY_TIMEOUT: Duration = Duration::from_secs(360);
 
 #[derive(Default)]
 struct Turns {
@@ -83,9 +90,12 @@ impl CloudState {
             Ok(db)
         })
         .map_err(db_error)?;
-        let client = Client::builder()
+        let client = follow_system_proxy(Client::builder())
             .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(120))
+            .timeout(REPLY_TIMEOUT)
+            // 深度思考放宽了总时长，但两次数据之间不会隔这么久（DeepSeek 会一直发保活行），
+            // 所以网断了也不会干等到总时长用完
+            .read_timeout(REPLY_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "没能准备好网络连接，请重启小黑再试".to_string())?;
@@ -303,7 +313,12 @@ fn check_model(model: &str) -> Result<&str, String> {
 }
 
 fn normalize_base_url(raw: &str) -> Result<String, String> {
-    let mut trimmed = raw.trim().trim_end_matches('/');
+    // 从网页上复制的地址中间可能夹着空格、换行或看不见的零宽字符
+    let compact: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\u{200b}'..='\u{200d}' | '\u{feff}'))
+        .collect();
+    let mut trimmed = compact.trim_end_matches('/');
     if trimmed.is_empty() {
         return Ok(DEFAULT_BASE_URL.to_string());
     }
@@ -329,6 +344,11 @@ fn normalize_base_url(raw: &str) -> Result<String, String> {
         return Err("接口地址要以 https:// 开头（本机地址可以用 http://）".into());
     }
     Ok(trimmed.to_string())
+}
+
+/// API Key 都是可见的英文字符。混进零宽字符或汉字时能存进去，但每次都会被说成“Key 无效”。
+fn key_characters_ok(key: &str) -> bool {
+    key.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn completions_endpoint(base_url: &str) -> String {
@@ -365,13 +385,16 @@ fn configure_cloud(
     {
         return Err("换了接口地址后，请重新填写 API Key，或者先清除旧的".into());
     }
+    let new_key = settings.chat_key.as_deref().map(str::trim);
+    if new_key.is_some_and(|key| !key_characters_ok(key)) {
+        return Err("API Key 里混进了空格、汉字或看不见的字符，请重新复制一遍".into());
+    }
     let tx = db.transaction().map_err(db_error)?;
     tx.execute(
         "UPDATE profile SET model=?1, base_url=?2 WHERE id=1",
         params![model, base_url],
     )
     .map_err(db_error)?;
-    let new_key = settings.chat_key.as_deref().map(str::trim);
     match new_key {
         Some("") => delete_credential(CHAT_CREDENTIAL)?,
         Some(key) => save_credential(CHAT_CREDENTIAL, key)?,
@@ -558,32 +581,68 @@ fn user_message(text: &str, image: Option<String>) -> Value {
     }
 }
 
+/// 错误正文最多看这么多，够装下带一小段回显的错误 JSON
+const MAX_ERROR_BYTES: usize = 16 * 1024;
+
+async fn error_body(mut response: reqwest::Response) -> Vec<u8> {
+    let mut body = Vec::new();
+    while body.len() < MAX_ERROR_BYTES {
+        let Ok(Some(chunk)) = response.chunk().await else {
+            break;
+        };
+        body.extend_from_slice(&chunk);
+    }
+    body.truncate(MAX_ERROR_BYTES);
+    body
+}
+
 async fn request_completion(
     client: &Client,
     endpoint: &str,
     key: &str,
     payload: &Value,
 ) -> Result<reqwest::Response, String> {
-    let response = client
-        .post(endpoint)
-        .bearer_auth(key)
-        .json(payload)
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                "模型回复超时了，请重试"
-            } else {
-                "连不上模型，请检查网络"
+    let mut adapted = None;
+    let timeout = if payload["max_tokens"].as_u64() > Some(FAST_MAX_TOKENS) {
+        DEEP_REPLY_TIMEOUT
+    } else {
+        REPLY_TIMEOUT
+    };
+    loop {
+        let current = adapted.as_ref().unwrap_or(payload);
+        let response = client
+            .post(endpoint)
+            .bearer_auth(key)
+            .timeout(timeout)
+            .json(current)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() && !e.is_connect() {
+                    "模型回复超时了，请重试"
+                } else {
+                    "连不上模型，请检查网络"
+                }
+                .to_string()
+            })?;
+        if response.status().is_success() {
+            if is_web_page(response.headers()) {
+                return Err(WRONG_BASE_URL.into());
             }
-            .to_string()
-        })?;
-    if !response.status().is_success() {
+            return Ok(response);
+        }
         let code = response.status().as_u16();
-        let body = response.bytes().await.unwrap_or_default();
-        return Err(status_error_with_body(code, &body[..body.len().min(2048)]));
+        let body = error_body(response).await;
+        // 有的兼容服务不认某个可选参数，去掉它再发一次；每次都会少一个参数，所以不会一直重试
+        if let Some(next) = drop_rejected_options(current, code, &body) {
+            adapted = Some(next);
+            continue;
+        }
+        if has_image(payload) && image_rejected(code, &body) {
+            return Err(NO_VISION.into());
+        }
+        return Err(status_error_with_body(code, &body));
     }
-    Ok(response)
 }
 
 async fn complete(
@@ -595,7 +654,8 @@ async fn complete(
     context: ReplyContext<'_>,
 ) -> Result<CompanionReply, String> {
     let mut response =
-        request_completion(client, endpoint, key, &completion_payload(model, messages)).await?;
+        request_completion(client, endpoint, key, &ambient_payload(endpoint, model, messages))
+            .await?;
     let mut data = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -609,6 +669,9 @@ async fn complete(
     }
     let envelope: Value =
         serde_json::from_slice(&data).map_err(|_| "模型的回复看不懂，请重试".to_string())?;
+    if let Some(error) = stream::error_detail(&envelope) {
+        return Err(error);
+    }
     let choice = &envelope["choices"][0];
     let content = choice["message"]["content"]
         .as_str()
@@ -644,18 +707,30 @@ pub async fn cmd_cloud_test_connection(
                 "连不上模型，请检查网络和接口地址".to_string()
             }
         })?;
-    if response.status().is_success() {
-        Ok(if is_default {
-            "已连接 DeepSeek"
-        } else {
-            "已连上模型"
-        }
-        .into())
-    } else {
-        let code = response.status().as_u16();
-        let body = response.bytes().await.unwrap_or_default();
-        Err(status_error_with_body(code, &body[..body.len().min(2048)]))
+    let code = response.status().as_u16();
+    if !response.status().is_success() {
+        let body = error_body(response).await;
+        return Err(status_error_with_body(code, &body));
     }
+    // 少写了 /v1 时，有的网站会回一个普通网页（也是 200），不能当成连上了
+    if is_web_page(response.headers()) {
+        return Err(WRONG_BASE_URL.into());
+    }
+    Ok(if is_default {
+        "已连接 DeepSeek"
+    } else {
+        "已连上模型"
+    }
+    .into())
+}
+
+const WRONG_BASE_URL: &str = "接口地址不对：打开的是一个网页。很多服务的地址要以 /v1 结尾";
+
+fn is_web_page(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/html"))
 }
 
 fn chat_only(window: &WebviewWindow) -> Result<(), String> {

@@ -234,7 +234,7 @@ pub(super) fn extract_salvaged_speech(raw: &str) -> Option<String> {
 }
 
 /// 流里的 error 帧、或者服务端忽略 stream 直接回的错误 JSON，把对方给的原因带给用户。
-fn error_detail(value: &Value) -> Option<String> {
+pub(super) fn error_detail(value: &Value) -> Option<String> {
     let error = value.get("error").filter(|e| !e.is_null())?;
     let detail = error
         .get("message")
@@ -252,6 +252,12 @@ fn error_detail(value: &Value) -> Option<String> {
 /// 不像 SSE 的正文最多留这么多，用来兜底“服务端不支持流式、直接回整段 JSON”
 const MAX_PLAIN_BYTES: usize = 256 * 1024;
 
+/// 思考过程也走这条流，而且一个字就是一帧（每帧约 300 字节），2 MB 在深度思考时会不够用
+const MAX_WIRE_BYTES: usize = 16 * 1024 * 1024;
+
+/// 话说到一半长度用完时，接在后面的说明
+const CUT_SHORT: &str = "……（太长了，先说到这儿，想听后面的可以让我接着说）";
+
 #[derive(Default)]
 struct Sse {
     line: Vec<u8>,
@@ -260,8 +266,12 @@ struct Sse {
     speech: SpeechReader,
     speech_acc: String,
     salvaged_on_length: bool,
+    /// 话没说完长度就用完了，`speech_acc` 就是最后要留下的话
+    cut_short: bool,
     stopped: bool,
     done: bool,
+    /// 收到过思考过程
+    thought: bool,
     wire_bytes: usize,
     /// 收到过 `data:` 行，说明对方确实在按 SSE 回
     seen_data: bool,
@@ -272,7 +282,7 @@ struct Sse {
 impl Sse {
     fn push(&mut self, bytes: &[u8], emit: &mut impl FnMut(DeltaKind, &str)) -> Result<(), String> {
         self.wire_bytes += bytes.len();
-        if self.wire_bytes > 2 * 1024 * 1024 {
+        if self.wire_bytes > MAX_WIRE_BYTES {
             return Err("模型的回复太长了，请重试".into());
         }
         for &b in bytes {
@@ -341,14 +351,18 @@ impl Sse {
                 self.speech_acc.push_str(&speech);
                 emit(DeltaKind::Speech, &speech);
             }
-            self.stopped = matches!(choice["finish_reason"].as_str(), None | Some("stop"));
+            self.stopped = true;
             self.done = true;
+            if let Some(reason) = choice["finish_reason"].as_str() {
+                self.finish(reason, emit)?;
+            }
         }
         Ok(())
     }
 
     fn frame(&mut self, data: &str, emit: &mut impl FnMut(DeltaKind, &str)) -> Result<(), String> {
-        if self.done {
+        // 有的中转服务用空的 `data:` 当保活
+        if self.done || self.stopped || data.is_empty() {
             return Ok(());
         }
         if data == "[DONE]" {
@@ -365,6 +379,7 @@ impl Sse {
             .as_str()
             .filter(|s| !s.is_empty())
         {
+            self.thought = true;
             emit(DeltaKind::Reasoning, s);
         }
         if let Some(s) = delta["content"].as_str() {
@@ -379,15 +394,46 @@ impl Sse {
             }
         }
         if let Some(reason) = choice["finish_reason"].as_str() {
-            if reason == "length" && self.speech.finished && !self.speech_acc.trim().is_empty() {
-                self.salvaged_on_length = true;
-                self.stopped = true;
-            } else if reason != "stop" {
-                return Err("回复没生成完，请重试".into());
-            } else {
-                self.stopped = true;
-            }
+            self.finish(reason, emit)?;
         }
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        reason: &str,
+        emit: &mut impl FnMut(DeltaKind, &str),
+    ) -> Result<(), String> {
+        match reason {
+            // 有的兼容服务每一帧都带一个空的 finish_reason，表示还没完
+            "" => return Ok(()),
+            "stop" | "eos" | "end_turn" | "stop_sequence" => {}
+            "length" if !self.speech_acc.trim().is_empty() => {
+                // 话已经在屏幕上了，别因为长度用完就整段换成一条报错
+                self.salvaged_on_length = true;
+                if !self.speech.finished {
+                    self.speech.finished = true;
+                    self.cut_short = true;
+                    self.speech_acc.push_str(CUT_SHORT);
+                    emit(DeltaKind::Speech, CUT_SHORT);
+                }
+            }
+            // 没按 JSON 回、直接说人话的模型
+            "length" if !self.raw.trim().is_empty() && !self.raw.contains('{') => {
+                self.raw.push_str(CUT_SHORT);
+            }
+            "length" if self.thought => {
+                return Err("小黑想得太久，还没来得及回答。可以关掉「深度思考」再发一次".into());
+            }
+            "content_filter" => {
+                return Err("这句话被模型那边的安全检查拦下了，换个说法试试".into());
+            }
+            "insufficient_system_resource" => {
+                return Err("模型那边现在太忙了，请过一会儿再试".into());
+            }
+            _ => return Err("回复没生成完，请重试".into()),
+        }
+        self.stopped = true;
         Ok(())
     }
 }
@@ -398,7 +444,9 @@ pub(super) async fn receive(
     mut emit: impl FnMut(DeltaKind, &str),
 ) -> Result<CompanionReply, String> {
     let mut sse = Sse::default();
-    while !sse.done {
+    // 收到 finish_reason 就算生成完整：有的兼容服务不发 [DONE]，直接断开或者一直不关连接，
+    // 再等下去只会把已经说完的话等成“超时”
+    while !sse.done && !sse.stopped {
         let Some(chunk) = response.chunk().await.map_err(|e| {
             if e.is_timeout() {
                 "模型回复超时了，请重试"
@@ -411,20 +459,22 @@ pub(super) async fn receive(
         };
         sse.push(&chunk, &mut emit)?;
     }
-    sse.end(&mut emit)?;
-    // 收到 finish_reason 就算生成完整；有的兼容服务不发 [DONE] 直接断开
+    if !sse.done && !sse.stopped {
+        sse.end(&mut emit)?;
+    }
     if !sse.stopped {
         return Err("回复传到一半断了，请重试".into());
     }
+    let spoken = || CompanionReply {
+        speech: Some(cap(sse.speech_acc.trim(), 3900)),
+        ..Default::default()
+    };
+    if sse.cut_short {
+        return Ok(spoken());
+    }
     match parse_reply(&sse.raw, context) {
-        Ok(reply) => Ok(reply),
-        Err(_err) if sse.salvaged_on_length && !sse.speech_acc.trim().is_empty() => {
-            Ok(CompanionReply {
-                speech: Some(cap(sse.speech_acc.trim(), 3800)),
-                ..Default::default()
-            })
-        }
-        Err(err) => Err(err),
+        Err(_) if sse.salvaged_on_length => Ok(spoken()),
+        result => result,
     }
 }
 
@@ -563,5 +613,112 @@ mod tests {
                 &mut |_, _| {}
             )
             .is_err());
+    }
+
+    fn delta(content: &str) -> String {
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"index":0,"delta":{"content":content},"finish_reason":null}]})
+        )
+    }
+
+    fn finish(reason: &str) -> String {
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"index":0,"delta":{"content":""},"finish_reason":reason}]})
+        )
+    }
+
+    #[test]
+    fn deepseek_keep_alive_empty_data_and_usage_tail_are_harmless() {
+        let usage = json!({"choices":[],"usage":{"total_tokens":42}});
+        let body = format!(
+            ": keep-alive\n\n: keep-alive\n\ndata:\n\n{}{}data: {usage}\n\ndata: [DONE]\n\n",
+            delta("{\"speech\":\"在呢\"}"),
+            finish("stop"),
+        );
+        assert_eq!(run(&body).unwrap().speech.as_deref(), Some("在呢"));
+        // usage 单独一帧、choices 为空，出现在 finish_reason 之前也一样
+        let body = format!(
+            "data: {usage}\n\n{}{}",
+            delta("{\"speech\":\"在呢\"}"),
+            finish("stop")
+        );
+        assert_eq!(run(&body).unwrap().speech.as_deref(), Some("在呢"));
+        // DeepSeek 做不出合格 JSON 时会用空格顶替内容，finish_reason 仍是 stop
+        let err = run(&format!("{}{}", delta("   \n  "), finish("stop"))).err();
+        assert!(err.unwrap().contains("再试一次"));
+    }
+
+    #[test]
+    fn finish_reasons_say_what_actually_happened() {
+        let half = delta("{\"speech\":\"我先说一半");
+        // 空的 finish_reason 不是结束；硅基流动等会用 eos
+        let body = format!(
+            "data: {}\n\n{}",
+            json!({"choices":[{"delta":{"content":"{\"speech\":\"好"},"finish_reason":""}]}),
+            format_args!("{}{}", delta("的\"}"), finish("eos")),
+        );
+        assert_eq!(run(&body).unwrap().speech.as_deref(), Some("好的"));
+        for (reason, expected) in [
+            ("content_filter", "安全检查"),
+            ("insufficient_system_resource", "太忙"),
+            ("aborted", "没生成完"),
+        ] {
+            let err = run(&format!("{half}{}", finish(reason))).err().unwrap();
+            assert!(err.contains(expected), "{reason}: {err}");
+        }
+        // 长度用完：说出来的话留着，并说明没说完
+        let speech = run(&format!("{half}{}", finish("length")))
+            .unwrap()
+            .speech
+            .unwrap();
+        assert!(
+            speech.starts_with("我先说一半") && speech.contains("接着说"),
+            "{speech}"
+        );
+        // 不按 JSON 回的模型也一样
+        let speech = run(&format!("{}{}", delta("从前有座山"), finish("length")))
+            .unwrap()
+            .speech
+            .unwrap();
+        assert!(
+            speech.starts_with("从前有座山") && speech.contains("接着说"),
+            "{speech}"
+        );
+        // 全花在思考上，一个字都没说
+        let thinking = json!({"choices":[{"delta":{"content":null,"reasoning_content":"嗯"},"finish_reason":null}]});
+        let err = run(&format!("data: {thinking}\n\n{}", finish("length")))
+            .err()
+            .unwrap();
+        assert!(err.contains("深度思考"), "{err}");
+    }
+
+    #[test]
+    fn long_reasoning_does_not_hit_the_size_limit() {
+        // 一个字一帧、每帧约 300 字节：以前思考超过约 7000 字就报“回复太长”
+        let frame = format!(
+            "data: {}\n\n",
+            json!({"id":"x".repeat(200),"choices":[{"delta":{"content":null,"reasoning_content":"想"},"finish_reason":null}]})
+        );
+        let body = format!(
+            "{}{}{}",
+            frame.repeat(16_000),
+            delta("{\"speech\":\"想好了\"}"),
+            finish("stop")
+        );
+        assert!(body.len() > 4 * 1024 * 1024);
+        assert_eq!(run(&body).unwrap().speech.as_deref(), Some("想好了"));
+    }
+
+    #[test]
+    fn inline_think_block_is_never_spoken() {
+        let body = format!(
+            "{}{}{}",
+            delta("<think>用户要 {JSON}，"),
+            delta("我想想</think>\n{\"speech\":\"你好\"}"),
+            finish("stop")
+        );
+        assert_eq!(run(&body).unwrap().speech.as_deref(), Some("你好"));
     }
 }

@@ -20,7 +20,9 @@ const ANIMATION: Partial<Record<DesktopPhase, BaseAnimType>> = {
 };
 const HEAD_OFFSET_PX = 190;
 const MAX_BUBBLE_CHARS = 96;
-const TTS_BUBBLE_GRACE_MS = 20_000;
+// 朗读自己保证会结束（tts.ts 每一小段都有时限），这里只是最后一道保险。
+// 最多念 160 个字，要三十多秒；以前只多留 20 秒，长一点的话会念到一半被掐断
+const TTS_BUBBLE_GRACE_MS = 60_000;
 
 
 interface DesktopMonitor {
@@ -449,7 +451,8 @@ export class PetDirector {
         this.companion.interruptAmbient();
         this.pending = undefined;
         this.directTurn = payload.turn_id;
-        this.holdUntil = performance.now() + 90_000;
+        // 深度思考最长等 6 分钟（cloud.rs 的 DEEP_REPLY_TIMEOUT）；答完或停下都会把它清掉
+        this.holdUntil = performance.now() + 370_000;
         if (stable(this.phase)) this.choreography.cancel();
         else this.choreography.finishLanding();
         if (this.options.isAvailable() && this.phase !== 'drag') {
@@ -918,7 +921,7 @@ export class PetDirector {
       if (held) this.showNotice(held);
     }
     this.choreography.step(dt);
-    // 开了朗读时，气泡等这句念完再收（最多多留 20 秒，防止语音引擎不回调）
+    // 开了朗读时，气泡等这句念完再收（最多多留 60 秒，防止语音引擎不回调）
     if (
       this.speechUntil &&
       now >= this.speechUntil &&

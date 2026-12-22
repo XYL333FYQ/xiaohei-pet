@@ -131,6 +131,14 @@ pub(super) fn strip_json_fences(raw: &str) -> &str {
         .trim()
 }
 
+/// 有的模型（本地的推理模型、部分中转服务）把思考过程写在正文开头的 <think> 里，不能念给用户听。
+fn strip_think(content: &str) -> &str {
+    match content.trim_start().strip_prefix("<think>") {
+        Some(rest) => rest.split_once("</think>").map_or("", |(_, answer)| answer),
+        None => content,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ReplyContext<'a> {
     pub scene: Option<&'a Value>,
@@ -144,7 +152,7 @@ pub(super) fn parse_reply(content: &str, context: ReplyContext<'_>) -> Result<Co
         image_rect,
         custom_clips,
     } = context;
-    let clean = strip_json_fences(content);
+    let clean = strip_json_fences(strip_think(content));
     if clean.is_empty() {
         return Err("小黑刚才走神了，没收到回复内容，请再试一次".to_string());
     }
@@ -333,6 +341,19 @@ pub(super) fn completion_payload(model: &str, messages: Vec<Value>) -> Value {
     })
 }
 
+/// 陪看、自动搭话用的请求。DeepSeek 不写 `thinking` 就默认先深度思考，
+/// 思考也算在 max_tokens 里，1800 常常全花在思考上，最后一个字都没说。
+pub(super) fn ambient_payload(endpoint: &str, model: &str, messages: Vec<Value>) -> Value {
+    let mut payload = completion_payload(model, messages);
+    if supports_deepseek_thinking(endpoint, model) {
+        payload["thinking"] = json!({"type":"disabled"});
+    }
+    payload
+}
+
+/// 不深度思考时回答最多用这么多 token；比它多的请求要等更久
+pub(super) const FAST_MAX_TOKENS: u64 = 3300;
+
 pub(super) fn streaming_payload_for_endpoint(
     model: &str,
     base_url: &str,
@@ -341,10 +362,16 @@ pub(super) fn streaming_payload_for_endpoint(
 ) -> Value {
     let mut payload = completion_payload(model, messages);
     payload["stream"] = json!(true);
-    if supports_deepseek_thinking(base_url, model) {
+    let deepseek = supports_deepseek_thinking(base_url, model);
+    if deepseek {
         payload["thinking"] = json!({"type": if deep {"enabled"} else {"disabled"}});
     }
-    payload["max_tokens"] = json!(if deep { 8192 } else { 3300 });
+    // DeepSeek 把思考过程也算进 max_tokens，难一点的题 8192 会在思考时就用完
+    payload["max_tokens"] = json!(match (deep, deepseek) {
+        (true, true) => 16_384,
+        (true, false) => 8192,
+        (false, _) => FAST_MAX_TOKENS,
+    });
     payload
 }
 
@@ -353,18 +380,92 @@ pub(super) fn streaming_payload(model: &str, messages: Vec<Value>, deep: bool) -
     streaming_payload_for_endpoint(model, super::DEFAULT_BASE_URL, messages, deep)
 }
 
+pub(super) const NO_VISION: &str =
+    "这个模型看不了图。可以去掉图片再发，或者到「设置 → 模型」换一个能看图的模型";
+const QUOTA_USED_UP: &str = "模型账户的余额不够了";
+
+pub(super) fn has_image(payload: &Value) -> bool {
+    payload["messages"].as_array().is_some_and(|messages| {
+        messages.iter().any(|m| {
+            m["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|p| p["type"] == "image_url"))
+        })
+    })
+}
+
+/// 发了图片、对方回的错误又在说图片：是模型看不了图（而不是图片太大）。
+pub(super) fn image_rejected(code: u16, body: &[u8]) -> bool {
+    if !matches!(code, 400 | 404 | 415 | 422) {
+        return false;
+    }
+    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    ["image", "vision", "multimodal"].iter().any(|w| text.contains(w))
+        && !["too large", "size", "exceed"].iter().any(|w| text.contains(w))
+}
+
+/// 对方明确说不认某个可选参数时，返回去掉（或换个名字）之后的请求；没什么可去的返回 None。
+/// - LM Studio 等不支持 `response_format: json_object`（回答不是 JSON 时本来就能兜底显示）
+/// - OpenAI 的新模型只认 `max_completion_tokens`
+/// - 第三方托管的 DeepSeek 不一定认 `thinking`
+pub(super) fn drop_rejected_options(payload: &Value, code: u16, body: &[u8]) -> Option<Value> {
+    if !matches!(code, 400 | 422) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    let mut next = payload.clone();
+    let fields = next.as_object_mut()?;
+    if text.contains("response_format") && fields.remove("response_format").is_some() {
+        return Some(next);
+    }
+    if text.contains("max_completion_tokens") {
+        let limit = fields.remove("max_tokens")?;
+        fields.insert("max_completion_tokens".into(), limit);
+        return Some(next);
+    }
+    if text.contains("thinking") && fields.remove("thinking").is_some() {
+        return Some(next);
+    }
+    None
+}
+
 pub(super) fn status_error(code: u16) -> String {
     match code {
         401 | 403 => "API Key 无效或缺少访问权限".into(),
-        402 => "模型账户的余额不够了".into(),
+        402 => QUOTA_USED_UP.into(),
+        404 => "找不到这个模型，请到「设置 → 模型」检查模型名称和接口地址".into(),
+        413 => "发过去的内容太大了，换张小一点的图，或者少写几个字再试".into(),
         429 => "模型调用频率过高，请稍后再试".into(),
+        503 | 529 => "模型那边现在太忙了，请过一会儿再试".into(),
+        500..=599 => format!("模型那边出了故障，请过一会儿再试（错误码 {code}）"),
         status => format!("云端模型暂时无法响应（HTTP {status}）"),
     }
 }
 
 pub(super) fn status_error_with_body(code: u16, body: &[u8]) -> String {
-    if matches!(code, 401 | 402 | 403 | 429) || body.is_empty() {
-        return status_error(code);
+    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    let says = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    match code {
+        // OpenAI 余额用完也回 429，让人“稍后再试”永远试不好
+        429 if says(&["insufficient_quota", "exceeded your current quota"]) => {
+            return QUOTA_USED_UP.into();
+        }
+        403 if says(&["unsupported_country", "country, region"]) => {
+            return "这家模型不支持你所在的地区，请换一家再试".into();
+        }
+        // DeepSeek 模型名写错时回的是 400
+        400 | 422
+            if says(&[
+                "model not exist",
+                "model_not_found",
+                "model does not exist",
+                "supported api model names",
+            ]) =>
+        {
+            return status_error(404);
+        }
+        400..=499 if !matches!(code, 401..=404 | 413 | 429) => {}
+        _ => return status_error(code),
     }
     let detail = serde_json::from_slice::<Value>(body)
         .ok()

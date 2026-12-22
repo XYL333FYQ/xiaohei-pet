@@ -32,6 +32,8 @@ import { MAX_PET_SCALE, MIN_PET_SCALE } from '../desktopOverlayUtils';
 import {
   isTtsEnabled,
   isTtsSupported,
+  lacksChineseVoice,
+  onVoicesChanged,
   setTtsEnabled,
 } from '../../scene/tts';
 import type {
@@ -128,6 +130,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const [soundEnabled, setSoundEnabled] = useState(!isSoundMuted());
   const [ttsEnabled, setTtsEnabledState] = useState(isTtsEnabled);
   const ttsSupported = isTtsSupported();
+  const [noChineseVoice, setNoChineseVoice] = useState(lacksChineseVoice);
+  useEffect(() => onVoicesChanged(() => setNoChineseVoice(lacksChineseVoice())), []);
   const [shortcutsExpanded, setShortcutsExpanded] = useState(false);
   const [shortcutDrafts, setShortcutDrafts] = useState<Record<string, string>>({});
   const [shortcutBusyKey, setShortcutBusyKey] = useState<string | null>(null);
@@ -684,9 +688,11 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             <AppleSwitch
               label="读出回复（试用）"
               description={
-                ttsSupported
-                  ? '用电脑自带的声音读出小黑说的话，小黑会跟着声音动嘴（默认关闭）'
-                  : '这台电脑不支持朗读'
+                !ttsSupported
+                  ? '这台电脑不支持朗读'
+                  : noChineseVoice
+                    ? '这台电脑还没装中文语音，打开也读不出来。请先到 Windows「设置 → 时间和语言 → 语音」添加中文语音'
+                    : '用电脑自带的声音读出小黑说的话，小黑会跟着声音动嘴（默认关闭）'
               }
               checked={ttsEnabled}
               disabled={!ttsSupported}
