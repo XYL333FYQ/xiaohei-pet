@@ -138,6 +138,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const [baseUrlInput, setBaseUrlInput] = useState(cloud.base_url || DEFAULT_DEEPSEEK_BASE_URL);
   const [modelInput, setModelInput] = useState(cloud.model || 'deepseek-flash');
   const [keyInput, setKeyInput] = useState('');
+  const keyInputRef = useRef<HTMLInputElement>(null);
   const [cloudBusy, setCloudBusy] = useState(false);
 
   // 陪伴偏好
@@ -222,6 +223,14 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     setMemoryDraft('');
     void loadGeneralData();
   }, [open]);
+
+  // 还没连模型时打开「模型」页，光标直接放进 API Key 输入框，粘贴就行
+  // （面板自己会先把焦点放到关闭按钮上，这里排在它后面）
+  useEffect(() => {
+    if (!open || activeTab !== 'cloud' || cloud.chat_configured) return;
+    const raf = window.requestAnimationFrame(() => keyInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, activeTab]);
 
   // 换页签时清掉上一页的提示（比如模型页的“连接成功”不该挂在通用页底部）
   useEffect(() => {
@@ -332,7 +341,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       });
       setKeyInput('');
       onCloudChange(next);
-      setStatusMsg('模型设置已保存。');
+      setStatusMsg(cloudSavedMessage(Boolean(trimmedKey), Boolean(next?.chat_configured)));
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -899,6 +908,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   <span>DeepSeek API Key</span>
                 </span>
                 <input
+                  ref={keyInputRef}
                   data-field="key"
                   type="password"
                   autoComplete="off"
@@ -957,6 +967,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                         <button
                           key={preset}
                           type="button"
+                          data-field="model-preset"
+                          aria-pressed={modelInput === preset}
                           onClick={() => setModelInput(preset)}
                           className="rounded-full px-2.5 py-0.5 text-[12px] font-normal transition-colors"
                           style={{
@@ -1307,4 +1319,14 @@ function withCurrent<T extends string | number>(options: readonly T[], current: 
   if (options.includes(current)) return [...options];
   const list = [...options, current];
   return typeof current === 'number' ? (list as number[]).sort((a, b) => a - b) as T[] : list;
+}
+
+/**
+ * 点「保存」以后底部那句话。新用户填完 API Key 最想知道的是“然后呢”；
+ * 没填 Key 就点保存时，以前也说“已保存”，可聊天还是发不出去。
+ */
+export function cloudSavedMessage(keyEntered: boolean, configured: boolean): string {
+  if (!configured) return '接口和模型名称已保存，但还没填 API Key，小黑现在还回不了消息。';
+  if (keyEntered) return 'API Key 已保存。关掉设置，就能和小黑聊天了。';
+  return '模型设置已保存。';
 }

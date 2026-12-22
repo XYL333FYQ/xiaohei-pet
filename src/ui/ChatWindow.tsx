@@ -328,6 +328,9 @@ const ChatWindowApp: React.FC<{
 
   const [openPanel, setOpenPanel] = useState<PanelKind | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  /** 最新的模型连接状态，给事件回调读（闭包里的 cloud 可能是旧的） */
+  const cloudConfiguredRef = useRef(false);
+  cloudConfiguredRef.current = cloud.chat_configured;
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
 
   // 使用 refs 保存热路径并发态，消除事件与异步竞态闭包问题
@@ -600,6 +603,20 @@ const ChatWindowApp: React.FC<{
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, [cancelActiveTurn, parkFailedTurn, restoreDraft, saveDraft, say]);
 
+  /**
+   * 关面板。面板会把焦点还给打开它的按钮；可那个按钮可能已经不在了
+   * （比如空白页的「连接 DeepSeek」，填好 Key 以后就消失），焦点就掉到页面上，
+   * 用户得再点一下输入栏才能打字。这种时候把焦点放回输入栏。
+   */
+  const closePanel = useCallback(() => {
+    setOpenPanel(null);
+    window.requestAnimationFrame(() => {
+      if (disposedRef.current) return;
+      const active = document.activeElement;
+      if (!active || active === document.body || !active.isConnected) inputRef.current?.focus();
+    });
+  }, []);
+
   const showPanel = useCallback((panel: PanelKind, tab?: SettingsTab) => {
     if (tab) setSettingsTab(tab);
     setOpenPanel(panel);
@@ -671,13 +688,18 @@ const ChatWindowApp: React.FC<{
       for (const item of pending) {
         if (item.kind === 'clipboard') pasteText(item.text);
         else if (item.kind === 'attachment') setImage(item);
+        // 还没连模型时，从托盘或整理文件窗口点「设置」直接落在「模型」页：那是新用户第一件要做的事
+        else if (item.kind === 'settings' && !cloudConfiguredRef.current) showPanel('settings', 'cloud');
         else showPanel(item.kind);
       }
     };
 
     waitForInit = Promise.all([
       invoke<CloudStatus>('cmd_cloud_status').then((v) => {
-        if (!cancelled && v) setCloud(v);
+        if (!cancelled && v) {
+          cloudConfiguredRef.current = Boolean(v.chat_configured);
+          setCloud(v);
+        }
       }),
       chooseConversation(undefined, true),
       refreshConversations(),
@@ -1159,13 +1181,24 @@ const ChatWindowApp: React.FC<{
                 可以直接聊天、让我跳一段舞，或者把桌面截图丢给我看。
               </p>
               {!cloud.chat_configured && ready && (
-                <button
-                  type="button"
-                  onClick={() => showPanel('settings', 'cloud')}
-                  className="apple-btn-primary mt-1 rounded-full px-4 py-2 text-[13px] font-medium"
-                >
-                  连接 DeepSeek
-                </button>
+                <>
+                  {/* 新用户第一次打开：先说清楚为什么要连、要准备什么，不然只看到一个按钮不知道点了会怎样 */}
+                  <p
+                    data-ui="empty-connect-hint"
+                    className="max-w-[300px] text-[12px] leading-relaxed"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    第一次用要先连上模型：准备一个 DeepSeek 的 API Key，填进「设置 → 模型」，小黑就能回你了。
+                  </p>
+                  <button
+                    type="button"
+                    data-action="empty-connect-cloud"
+                    onClick={() => showPanel('settings', 'cloud')}
+                    className="apple-btn-primary mt-1 rounded-full px-4 py-2 text-[13px] font-medium"
+                  >
+                    连接 DeepSeek
+                  </button>
+                </>
               )}
             </div>
           )}
@@ -1832,7 +1865,7 @@ const ChatWindowApp: React.FC<{
         open={openPanel === 'history'}
         conversations={conversations}
         activeId={conversationId}
-        onClose={() => setOpenPanel(null)}
+        onClose={closePanel}
         onNew={handleNewConversation}
         onSelect={(targetId) => {
           setOpenPanel(null);
@@ -1848,7 +1881,7 @@ const ChatWindowApp: React.FC<{
       <WatchSheet
         open={openPanel === 'watch'}
         presence={presence}
-        onClose={() => setOpenPanel(null)}
+        onClose={closePanel}
         onPresenceUpdate={handlePresenceUpdate}
         cloudReady={cloud.chat_configured}
         onOpenCloudSettings={() => showPanel('settings', 'cloud')}
@@ -1872,18 +1905,19 @@ const ChatWindowApp: React.FC<{
         shortcuts={shortcuts}
         onShortcutsUpdate={setShortcuts}
         memoryRefreshToken={memoryRefreshToken}
-        onClose={() => setOpenPanel(null)}
+        onClose={closePanel}
         onOpenOnboarding={() => showPanel('onboarding')}
       />
 
       <OnboardingSheet
         open={openPanel === 'onboarding'}
-        onClose={() => setOpenPanel(null)}
+        onClose={closePanel}
         onOpenCloudSettings={() => showPanel('settings', 'cloud')}
         shortcuts={shortcuts}
+        cloudReady={cloud.chat_configured}
       />
 
-      <ReminderSheet open={openPanel === 'reminder'} onClose={() => setOpenPanel(null)} />
+      <ReminderSheet open={openPanel === 'reminder'} onClose={closePanel} />
     </div>
   );
 };

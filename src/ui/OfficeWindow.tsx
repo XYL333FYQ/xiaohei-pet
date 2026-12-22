@@ -1211,8 +1211,8 @@ const OfficeWindowApp: React.FC<{
                   </div>
                 )}
 
-                <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                  {provider.hasKey ? 'API Key 已填好' : '还没填 API Key'}
+                <p data-ui="office-key-state" className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                  {officeKeyState(provider.hasKey, sourceShared)}
                 </p>
                 {providerNotice && (
                   <p className="text-[12px]" style={{ color: 'var(--accent)' }}>
@@ -1263,7 +1263,7 @@ const OfficeWindowApp: React.FC<{
                       className="whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
                       style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
                     >
-                      清除密钥
+                      清除 API Key
                     </button>
                   )}
                   <button
@@ -1601,7 +1601,18 @@ export function mountOfficeWindow(container: HTMLElement): () => void {
 export function officeEmptyHint(connected: boolean, hasFolder: boolean): string {
   if (connected) return '把要做的事写在下面，按 Enter 发给小黑；也可以点一个常用任务先填进去。';
   if (hasFolder) {
-    return '文件夹选好了。左边的「离线小工具」现在就能用；想让小黑动手改文件，先在「设置 → 模型」填好 API Key，再点「重新连接」。';
+    return '文件夹选好了。左边的「离线小工具」现在就能用；想让小黑动手改文件，先在聊天窗口的「设置 → 模型」填好 API Key（左边「整理文件用的模型」里的「小黑设置」能直接打开），再点「重新连接」。';
   }
   return '小黑可以帮你整理、总结、改写一个文件夹里的文件。先选一个文件夹，她只会动这个文件夹里的东西。';
+}
+
+/**
+ * 「整理文件用的模型」里那一行。选「沿用聊天」又没填 API Key 时，这里没有输入框，
+ * 以前只说“还没填 API Key”，用户不知道去哪填。
+ */
+export function officeKeyState(hasKey: boolean, shared: boolean): string {
+  if (hasKey) return 'API Key 已填好';
+  return shared
+    ? '还没填 API Key。点下面的「小黑设置」，在「模型」页填好；或者选「单独设置」在这里填。'
+    : '还没填 API Key，填在上面的输入框里再点「保存模型」。';
 }

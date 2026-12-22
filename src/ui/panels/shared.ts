@@ -82,8 +82,15 @@ export interface GuideStep {
  * 入门引导：每一步只讲一两件事，用大白话；聊天快捷键按设置里真正生效的那个写。
  * 说法和鼠标悬停时的手势提示保持一致（“在头上来回晃鼠标就是摸头”）。
  */
-export function guideSteps(shortcuts: Record<string, string | null | undefined> = {}): GuideStep[] {
+export function guideSteps(
+  shortcuts: Record<string, string | null | undefined> = {},
+  cloudReady = false,
+): GuideStep[] {
   const chatKey = typeof shortcuts.chat === 'string' ? shortcuts.chat.trim() : '';
+  // 已经连好模型的人重看引导时，不再说“第一次聊之前要填 API Key”
+  const keyNote = cloudReady
+    ? '模型已经连好了，直接聊就行。'
+    : '第一次聊之前，要在「设置 → 模型」里填好 DeepSeek 的 API Key。';
   return [
     {
       icon: 'hand',
@@ -98,9 +105,7 @@ export function guideSteps(shortcuts: Record<string, string | null | undefined> 
     {
       icon: 'chat',
       title: '和她聊天',
-      text: chatKey
-        ? `双击小黑，或者按 ${chatKey}，就能聊天。第一次聊之前，要在「设置 → 模型」里填好 DeepSeek 的 API Key。`
-        : '双击小黑就能聊天。第一次聊之前，要在「设置 → 模型」里填好 DeepSeek 的 API Key。',
+      text: chatKey ? `双击小黑，或者按 ${chatKey}，就能聊天。${keyNote}` : `双击小黑就能聊天。${keyNote}`,
     },
     {
       icon: 'menu',

@@ -17,6 +17,8 @@ interface OnboardingSheetProps {
   onOpenCloudSettings: () => void;
   /** 设置里真正生效的快捷键，引导里照着写 */
   shortcuts?: Record<string, string | null | undefined>;
+  /** 模型已经连好了：最后一步就不再催用户去填 API Key */
+  cloudReady?: boolean;
 }
 
 export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
@@ -24,9 +26,10 @@ export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
   onClose,
   onOpenCloudSettings,
   shortcuts,
+  cloudReady = false,
 }) => {
   const [step, setStep] = useState(0);
-  const GUIDE_STEPS = guideSteps(shortcuts);
+  const GUIDE_STEPS = guideSteps(shortcuts, cloudReady);
 
   useEffect(() => {
     if (open) setStep(0);
@@ -74,14 +77,16 @@ export const OnboardingSheet: React.FC<OnboardingSheetProps> = ({
 
         <div className="flex items-center justify-end gap-2 pt-2">
           {isLast ? (
-            <button
-              type="button"
-              data-field="open-model"
-              onClick={onOpenCloudSettings}
-              className="apple-btn-secondary rounded-[8px] px-3.5 py-2 text-[13px] font-medium"
-            >
-              去填模型 Key
-            </button>
+            !cloudReady && (
+              <button
+                type="button"
+                data-field="open-model"
+                onClick={onOpenCloudSettings}
+                className="apple-btn-secondary rounded-[8px] px-3.5 py-2 text-[13px] font-medium"
+              >
+                去填 API Key
+              </button>
+            )
           ) : (
             <button
               type="button"
