@@ -1,7 +1,10 @@
 use crate::desktop_world::{PatrolConfig, RoamFrequency, RoamRange};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 const MIN_PET_SCALE: f32 = 0.5;
 /// 小黑窗口是 360×440，145% 已经顶满；以前滑块能拉到 250%，但 145% 以上看起来一样大。
@@ -82,20 +85,69 @@ fn settings_error(e: rusqlite::Error) -> String {
     }
 }
 
+/// 打开数据库；文件坏了（断电写了一半、被别的软件改过）就把它改名留底，换一份新的继续用。
+/// 不这样做的话，小黑会从此每次启动都直接退出，用户只能自己去找文件删。
+/// 只认“确实坏了”的错误码：被占用、没权限这类情况不动用户的文件。
+pub fn open_or_replace_broken<T>(
+    path: &Path,
+    open: impl Fn(&Path) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let error = match open(path) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    let broken = matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    );
+    if !broken || !set_aside(path) {
+        return Err(error);
+    }
+    eprintln!("[storage] {} 已损坏，改名留底后重新创建：{error}", path.display());
+    open(path)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// 把坏掉的数据库连同它的 -wal / -shm 一起改名；主文件改不动就算失败。
+fn set_aside(path: &Path) -> bool {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let backup = with_suffix(path, &format!(".broken-{stamp}"));
+    if std::fs::rename(path, &backup).is_err() {
+        return false;
+    }
+    for suffix in ["-wal", "-shm"] {
+        // 旧的 -wal 要是留在原地，会被当成新数据库的日志
+        let _ = std::fs::rename(with_suffix(path, suffix), with_suffix(&backup, suffix));
+    }
+    true
+}
+
 pub struct SettingsStore {
     conn: Mutex<Connection>,
 }
 
 impl SettingsStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
-        let conn = Connection::open(path).map_err(|e| format!("打不开小黑的设置文件：{e}"))?;
-        conn.execute_batch(
-            "PRAGMA busy_timeout = 3000;
-             PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             DELETE FROM settings WHERE key IN ('form_mode', 'auto_return_delay_sec');",
-        )
-        .map_err(|e| format!("小黑的设置文件初始化失败：{e}"))?;
+        let conn = open_or_replace_broken(path.as_ref(), |path| {
+            let conn = Connection::open(path)?;
+            conn.execute_batch(
+                "PRAGMA busy_timeout = 3000;
+                 PRAGMA journal_mode = WAL;
+                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 DELETE FROM settings WHERE key IN ('form_mode', 'auto_return_delay_sec');",
+            )?;
+            // 表头没坏、里面坏了的，要真读一遍才知道
+            Self::load(&conn)?;
+            Ok(conn)
+        })
+        .map_err(|e| format!("打不开小黑的设置文件：{e}"))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -249,6 +301,58 @@ mod tests {
             }
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn broken_database_files_are_kept_aside_and_the_pet_still_starts() {
+        let dir = std::env::temp_dir().join(format!("xiaohei-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("xiaohei.db");
+        let white = SettingsPatch {
+            humanoid_variant: Some(HumanoidVariant::White),
+            ..Default::default()
+        };
+        SettingsStore::open(&path).unwrap().update(&white).unwrap();
+        let healthy = std::fs::read(&path).unwrap();
+        let mut backups = 0;
+        for broken in [
+            // 断电只写了一半、整个文件被写成乱码、被清零
+            healthy[..healthy.len() / 2].to_vec(),
+            b"not a database".repeat(400),
+            vec![0; healthy.len()],
+        ] {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            std::fs::write(&path, &broken).unwrap();
+            let store = SettingsStore::open(&path).unwrap();
+            assert_eq!(store.load_settings().unwrap(), AppSettings::default());
+            // 换新以后照常能存
+            store.update(&white).unwrap();
+            drop(store);
+            let kept = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| {
+                    let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                    name.starts_with("xiaohei.db.broken-")
+                        && !name.ends_with("-wal")
+                        && !name.ends_with("-shm")
+                });
+            if let Some(kept) = kept {
+                assert_eq!(std::fs::read(kept).unwrap(), broken);
+                backups += 1;
+            }
+            let reopened = SettingsStore::open(&path).unwrap().load_settings().unwrap();
+            assert_eq!(reopened.humanoid_variant, HumanoidVariant::White);
+        }
+        assert_eq!(backups, 3);
+        // 好的文件不会被换掉：重新打开后没有多出留底文件
+        let count = std::fs::read_dir(&dir).unwrap().count();
+        drop(SettingsStore::open(&path).unwrap());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), count);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

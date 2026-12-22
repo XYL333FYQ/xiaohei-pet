@@ -77,8 +77,12 @@ pub struct CloudState {
 
 impl CloudState {
     pub fn open(app_data: &Path) -> Result<Self, String> {
-        let db = Connection::open(app_data.join("companion.db")).map_err(db_error)?;
-        init_db(&db).map_err(db_error)?;
+        let db = crate::storage::open_or_replace_broken(&app_data.join("companion.db"), |path| {
+            let db = Connection::open(path)?;
+            init_db(&db)?;
+            Ok(db)
+        })
+        .map_err(db_error)?;
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(120))
