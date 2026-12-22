@@ -83,3 +83,26 @@ fn dangerous_permissions_match_the_approval_card() {
     assert!(!dangerous_permission(&json!({"tool_name": "rm_file"})));
     assert!(!dangerous_permission(&json!({"tool_name": "confirm"})));
 }
+
+#[test]
+fn files_outside_the_chosen_folder_are_recognised() {
+    let folder = r"C:\Users\me\文档";
+    let asks = |path: &str| json!({"tool_name":"write","params":{"file_path":path}});
+    for inside in [
+        r"C:\Users\me\文档\a.txt",
+        r"c:/users/me/文档/子/a.txt",
+        r"\\?\C:\Users\me\文档\a.txt",
+        "a.txt",
+    ] {
+        assert!(!outside_folder(&asks(inside), folder), "{inside}");
+    }
+    for outside in [
+        r"C:\Users\me\a.txt",
+        r"C:\Users\me\文档2\a.txt",
+        r"C:\Users\me\文档\..\a.txt",
+        r"\\server\share\a.txt",
+        "../a.txt",
+    ] {
+        assert!(outside_folder(&asks(outside), folder), "{outside}");
+    }
+}

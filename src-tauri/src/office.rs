@@ -41,6 +41,8 @@ const CRUSH_VERSION: &str = "0.102.0";
 const OFFICE_CREDENTIAL: &str = "office-provider";
 const HISTORY_LIMIT: usize = 240;
 const MESSAGE_THROTTLE: Duration = Duration::from_millis(60);
+/// 点了停止以后最多等这么久，还没停就强制断开。
+const STOP_PATIENCE: Duration = Duration::from_secs(15);
 
 /// 办公窗口靠 revision 丢掉过期的推送。换一个办公助手进程后 revision 也必须接着涨，
 /// 不然重连同一个目录时，新进程从 0 数起的推送会全被当成旧的丢掉，界面卡在断开前的样子。
@@ -220,8 +222,15 @@ fn validate_provider(profile: &ProviderProfile) -> Result<(), String> {
 }
 
 fn provider_configuration(profile: &ProviderProfile, model: &str) -> Value {
+    // DeepSeek 能装 1M、一次最多写 384K，而且思考也算在一次的字数里：
+    // 只给 8192 的话，想久一点文件就会写到一半被掐断。别家接口不确定，保持保守的数。
+    let deepseek = reqwest::Url::parse(&profile.base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .is_some_and(|host| host == "deepseek.com" || host.ends_with(".deepseek.com"));
+    let (window, reply) = if deepseek { (256_000, 32_768) } else { (64_000, 8_192) };
     let model_config = json!({
-        "id": model, "name": model, "context_window": 64000, "default_max_tokens": 8192
+        "id": model, "name": model, "context_window": window, "default_max_tokens": reply
     });
     json!({
         "providers": {
@@ -307,11 +316,12 @@ impl OfficeView {
         self.busy = false;
         self.permissions.clear();
         self.questions.clear();
-        self.problem = payload["error"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        self.completed = self.problem.is_none() && payload["cancelled"].as_bool() != Some(true);
+        let error = payload["error"].as_str().filter(|s| !s.is_empty());
+        // 说到一半点停止时，Crush 报的是 Go 的 “context canceled”，cancelled 却不是 true
+        let cancelled = payload["cancelled"].as_bool() == Some(true)
+            || error.is_some_and(|text| text.contains("context canceled"));
+        self.problem = error.filter(|_| !cancelled).map(str::to_owned);
+        self.completed = self.problem.is_none() && !cancelled;
         Some(if self.completed {
             "completed"
         } else if self.problem.is_some() {
@@ -535,13 +545,16 @@ fn refresh_tray(app: &AppHandle) {
     }
 }
 
+/// 命令直接返回的画面也要领一个新编号，不然刚好在路上的旧推送会把它盖回去。
+fn fresh_snapshot(runtime: &OfficeRuntime) -> OfficeView {
+    let mut view = lock(&runtime.view);
+    view.revision = next_revision();
+    view.clone()
+}
+
 fn broadcast(app: &AppHandle, runtime: &OfficeRuntime) {
     runtime.message_pending.store(false, Ordering::Release);
-    let snapshot = {
-        let mut view = lock(&runtime.view);
-        view.revision = next_revision();
-        view.clone()
-    };
+    let snapshot = fresh_snapshot(runtime);
     let _ = app.emit_to("office", "office-update", snapshot);
     refresh_tray(app);
 }
@@ -1248,8 +1261,7 @@ pub async fn office_create_session(
     runtime.show_session(Some(selected)).await?;
     refresh_tray(window.app_handle());
     runtime.remember_session()?;
-    let snapshot = lock(&runtime.view).clone();
-    Ok(snapshot)
+    Ok(fresh_snapshot(&runtime))
 }
 
 #[tauri::command]
@@ -1274,8 +1286,7 @@ pub async fn office_view_session(
     runtime.show_session(Some(id)).await?;
     refresh_tray(window.app_handle());
     runtime.remember_session()?;
-    let snapshot = lock(&runtime.view).clone();
-    Ok(snapshot)
+    Ok(fresh_snapshot(&runtime))
 }
 
 /// 界面先进入“正在做”，并记下这一次任务的编号；返回编号。
@@ -1415,9 +1426,8 @@ pub async fn office_set_ambient(
     let _command = state.command.lock().await;
     let runtime = state.current()?;
     write_json(&runtime.data_dir.join("xiaohei-ambient.json"), &allowed)?;
-    let mut view = lock(&runtime.view);
-    view.ambient_allowed = allowed;
-    Ok(view.clone())
+    lock(&runtime.view).ambient_allowed = allowed;
+    Ok(fresh_snapshot(&runtime))
 }
 
 #[tauri::command]
@@ -1483,9 +1493,8 @@ pub async fn office_set_trust(
         }
         return Err(error);
     }
-    let mut view = lock(&runtime.view);
-    view.trust = trust;
-    Ok(view.clone())
+    lock(&runtime.view).trust = trust;
+    Ok(fresh_snapshot(&runtime))
 }
 
 #[tauri::command]
@@ -1508,7 +1517,10 @@ pub async fn office_approve(
         .find(|p| p["id"].as_str() == Some(&id))
         .cloned()
         .ok_or("这一步已经确认过了")?;
-    if action == "allow_session" && transport::dangerous_permission(&permission) {
+    if action == "allow_session"
+        && (transport::dangerous_permission(&permission)
+            || transport::outside_folder(&permission, &runtime.path))
+    {
         return Err("这一步有风险，每次都要你单独确认".into());
     }
     runtime
@@ -1565,6 +1577,7 @@ pub async fn office_answer(
 #[tauri::command]
 pub async fn office_cancel(
     window: WebviewWindow,
+    app: AppHandle,
     state: State<'_, OfficeState>,
 ) -> Result<(), String> {
     office_only(&window)?;
@@ -1583,7 +1596,34 @@ pub async fn office_cancel(
             None,
         )
         .await?;
+    let stopping = lock(&runtime.run).clone();
+    tauri::async_runtime::spawn(async move {
+        sleep(STOP_PATIENCE).await;
+        force_stop(&app, &runtime, stopping.as_deref());
+    });
     Ok(())
+}
+
+/// 点了停止却一直停不下来（比如命令卡死）：断开办公助手，别让用户只能重启小黑。
+/// 期间已经停好、或者又开始了新任务，就什么都不做。
+fn force_stop(app: &AppHandle, runtime: &OfficeRuntime, run: Option<&str>) {
+    if runtime.closed.load(Ordering::Acquire) || !runtime.working() || lock(&runtime.run).as_deref() != run {
+        return;
+    }
+    runtime.stop();
+    {
+        let mut view = lock(&runtime.view);
+        *lock(&runtime.run) = None;
+        view.connected = false;
+        view.busy = false;
+        view.completed = false;
+        view.permissions.clear();
+        view.questions.clear();
+        view.problem =
+            Some("任务一直停不下来，已经强制断开了。点「重新连接」可以接着之前的对话。".into());
+    }
+    broadcast(app, runtime);
+    notify_companion(app, "");
 }
 
 #[cfg(test)]
@@ -1625,6 +1665,26 @@ mod tray_tests {
     }
 
     #[test]
+    fn deepseek_gets_room_to_think_and_write_long_files() {
+        let limits = |base_url: &str| {
+            let profile = ProviderProfile {
+                shared: false,
+                base_url: base_url.into(),
+                model: "m".into(),
+            };
+            let config = provider_configuration(&profile, "m");
+            let model = &config["providers"]["xiaohei"]["models"][0];
+            (
+                model["context_window"].as_u64().unwrap(),
+                model["default_max_tokens"].as_u64().unwrap(),
+            )
+        };
+        assert_eq!(limits("https://api.deepseek.com/v1"), (256_000, 32_768));
+        assert_eq!(limits("https://deepseek.com.example.org/v1"), (64_000, 8_192));
+        assert_eq!(limits("http://127.0.0.1:11434/v1"), (64_000, 8_192));
+    }
+
+    #[test]
     fn crash_message_carries_the_log_tail_only_when_there_is_one() {
         assert!(crash_message(None).starts_with("整理文件那边连接断了"));
         assert!(crash_message(Some("  ")).starts_with("整理文件那边连接断了"));
@@ -1651,6 +1711,19 @@ mod tray_tests {
             view.finish_run(&mut run, &json!({"run_id":"1","cancelled":true})),
             Some("")
         );
+        assert_eq!(view.tray_status(), OfficeTrayStatus::Idle);
+
+        // 说到一半点停止：Crush 只给一句英文报错，也得算“停了”，不能算失败
+        view.busy = true;
+        let mut run = Some("1b".to_string());
+        assert_eq!(
+            view.finish_run(
+                &mut run,
+                &json!({"run_id":"1b","error":"context canceled"})
+            ),
+            Some("")
+        );
+        assert!(view.problem.is_none());
         assert_eq!(view.tray_status(), OfficeTrayStatus::Idle);
 
         view.busy = true;

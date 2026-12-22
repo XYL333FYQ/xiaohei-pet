@@ -250,6 +250,35 @@ pub(super) fn dangerous_permission(raw: &Value) -> bool {
         .any(|word| WORDS.iter().any(|w| word.eq_ignore_ascii_case(w)))
 }
 
+/// 要动的文件是不是在选好的文件夹外面，和审批卡上的红字提醒同一套判断：
+/// 相对路径按在里面算，带 .. 的一律当成外面。
+pub(super) fn outside_folder(raw: &Value, folder: &str) -> bool {
+    fn plain(path: &str) -> String {
+        let path = path.replace('\\', "/").to_lowercase();
+        let path = match path.strip_prefix("//?/") {
+            Some(rest) => rest
+                .strip_prefix("unc/")
+                .map_or_else(|| rest.to_owned(), |share| format!("//{share}")),
+            None => path,
+        };
+        path.trim_end_matches('/').to_owned()
+    }
+    let root = plain(folder);
+    [&raw["params"]["file_path"], &raw["path"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(plain)
+        .any(|path| {
+            let absolute = path.starts_with('/') || path.as_bytes().get(1) == Some(&b':');
+            path.split('/').any(|part| part == "..")
+                || (absolute
+                    && path != root
+                    && !path
+                        .strip_prefix(&root)
+                        .is_some_and(|rest| rest.starts_with('/')))
+        })
+}
+
 fn truncate(text: &str, chars: usize) -> String {
     match text.char_indices().nth(chars) {
         Some((offset, _)) => format!("{}…", &text[..offset]),

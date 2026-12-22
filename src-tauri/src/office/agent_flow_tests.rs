@@ -292,12 +292,31 @@ fn answer(
         }
         return;
     }
+    if marker("LENGTH") && round == 0 {
+        // 字数用完：工具参数写到一半就被掐断
+        stream_start(&mut socket);
+        let _ = write!(socket, "{}{}{}data: [DONE]\n\n",
+            chunk(json!({"role":"assistant","content":null,"reasoning_content":"想一想该动手了"}), Value::Null),
+            chunk(json!({"tool_calls":[{"index":0,"id":"call_cut","type":"function",
+                "function":{"name":"write","arguments":"{\"file_path\":\"长文.txt\",\"content\":\"写到一"}}]}), Value::Null),
+            chunk(json!({}), json!("length")));
+        return;
+    }
     if marker("LOOP") {
         // 不管结果是什么，一直要求看同一个文件夹；真停不下来时 60 轮后放过
         if round < 60 {
             return call_tools(&mut socket, round, &[("ls", json!({"path":folder}).to_string())]);
         }
         return say(&mut socket, "循环没被拦住");
+    }
+    // DeepSeek 的规定：思考模式下带着工具继续问时，之前的 reasoning_content 必须原样带回，否则 400
+    let forgot = request["messages"].as_array().unwrap().iter().any(|m| {
+        m["tool_calls"].as_array().is_some_and(|c| !c.is_empty())
+            && m["reasoning_content"].as_str() != Some("想一想该动手了")
+    });
+    if forgot {
+        return http(&mut socket, "400 Bad Request", json_mime,
+            &deepseek_error("The `reasoning_content` in the thinking mode must be passed back to the API.", "invalid_request_error"));
     }
     if round == 0 {
         let calls: Vec<(&str, String)> = if marker("MANY") {
@@ -410,7 +429,7 @@ impl Flow {
     async fn send(&self, marker: &str) -> Result<(), String> {
         let session = lock(&self.runtime.view).session.clone().unwrap();
         let run = begin_run(&self.runtime);
-        submit_run(&self.runtime, &session, &run, &format!("请帮忙 QA-{marker}-END")).await
+        submit_run(&self.runtime, &session, &run, &task(marker)).await
     }
 
     async fn until(
@@ -497,6 +516,25 @@ impl Flow {
     }
 }
 
+async fn raw_messages(flow: &Flow) -> Value {
+    let id = lock(&flow.runtime.view).session.clone().unwrap();
+    flow.runtime
+        .transport
+        .json(
+            Method::GET,
+            &flow.runtime.route(&format!("/sessions/{id}/messages")),
+            None,
+        )
+        .await
+        .unwrap()
+}
+
+/// 「暗号 其他话」→ 发给模型的那句话
+fn task(marker: &str) -> String {
+    let (code, rest) = marker.split_once(' ').unwrap_or((marker, ""));
+    format!("请帮忙 QA-{code}-END {rest}")
+}
+
 fn texts(view: &OfficeView) -> String {
     view.messages
         .iter()
@@ -541,6 +579,7 @@ fn agent_plans_calls_tools_asks_and_finishes() {
         flow.decide(&second, "deny").await?;
         let view = flow.finished("两个工具都有结果", 20).await?;
         eprintln!("OBS after deny problem={:?} completed={} texts={}", view.problem, view.completed, texts(&view));
+        eprintln!("OBS deny raw {}", raw_messages(flow).await);
         let written = ["one.txt", "two.txt"]
             .iter()
             .filter(|f| workspace.join(f).exists())
@@ -548,6 +587,8 @@ fn agent_plans_calls_tools_asks_and_finishes() {
         assert_eq!(written, 1, "只有点了允许的那个会写进去");
         let requests = model.agent_requests("QA-MANY-END");
         eprintln!("OBS tools {:?}", tool_names(&requests[0]));
+        let question = requests[0]["tools"].as_array().unwrap().iter().find(|t| t["function"]["name"] == "question");
+        eprintln!("OBS question tool {question:?}");
         eprintln!("OBS second request {}", requests.last().unwrap()["messages"]);
 
         // 这次对话里都允许：同类操作不再问
@@ -583,6 +624,12 @@ fn agent_plans_calls_tools_asks_and_finishes() {
         }
         assert_eq!(fs::read_to_string(workspace.join("existing.txt")).unwrap(), "原来的内容");
         assert!(!scratch.join("outside.txt").exists());
+
+        // 「不用问我」：文件夹里外都会直接动手
+        flow.runtime.transport.json(Method::POST, &flow.runtime.route("/permissions/mode"), Some(json!({"mode":"sysadmin"}))).await?;
+        flow.send("OUTSIDE full").await?;
+        let view = flow.until("不用问我档写到外面", 20, |v| !v.busy || !v.permissions.is_empty()).await?;
+        eprintln!("OBS FULL outside asks={} wrote={}", view.permissions.len(), scratch.join("outside.txt").exists());
         Ok(())
     });
 }
@@ -592,7 +639,7 @@ fn agent_plans_calls_tools_asks_and_finishes() {
 fn agent_survives_bad_tool_calls_big_files_and_loops() {
     with_crush(async |flow, model, _scratch, workspace| {
         fs::write(workspace.join("big.txt"), "大".repeat(3_000_000)).unwrap();
-        for marker in ["BADJSON", "MISSING", "UNKNOWN", "BIG"] {
+        for marker in ["LENGTH", "BADJSON", "MISSING", "UNKNOWN", "BIG"] {
             flow.send(marker).await?;
             let view = flow.finished(marker, 30).await?;
             eprintln!("OBS {marker} problem={:?} completed={} last={:?}", view.problem, view.completed, view.messages.last());
@@ -602,6 +649,9 @@ fn agent_survives_bad_tool_calls_big_files_and_loops() {
         flow.send("LOOP").await?;
         let started = Instant::now();
         let view = flow.finished("死循环", 120).await?;
+        let raw = raw_messages(flow).await;
+        let tail = raw.as_array().unwrap();
+        eprintln!("OBS LOOP raw tail {:?}", &tail[tail.len() - 2..]);
         eprintln!("OBS LOOP rounds={} secs={:?} problem={:?} last={:?}", model.agent_requests("LOOP").len(), started.elapsed(), view.problem, view.messages.last());
         Ok(())
     });
