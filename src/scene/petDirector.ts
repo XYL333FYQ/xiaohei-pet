@@ -440,7 +440,7 @@ export class PetDirector {
           }
         }).then(attach),
       listen('evt_pet_toggle_seat', () => {
-        this.resting = !this.resting;
+        this.setResting(!this.resting);
         this.interrupt(false);
         this.options.pet.setPerformanceBase(this.restPose());
         this.options.pet.notifyActivity();
@@ -598,6 +598,12 @@ export class PetDirector {
 
   isResting(): boolean {
     return this.resting;
+  }
+
+  /** 坐下/起身的唯一入口：托盘那一项（“坐下休息”/“起来走走”）跟着真实状态写，被拖走、被隐藏而起身时也一样。 */
+  private setResting(resting: boolean): void {
+    this.resting = resting;
+    void invoke('cmd_tray_rest', { resting }).catch(() => undefined);
   }
 
   bubbleHitbox(): HitboxRect | null {
@@ -767,7 +773,7 @@ export class PetDirector {
     const wasThinking = this.thinkingActive;
     this.exitThinking(false);
     if (leaveSeat && this.resting) {
-      this.resting = false;
+      this.setResting(false);
       if (!this.choreography.running) this.options.pet.setPerformanceBase(this.restPose());
       this.autonomy(true);
     }

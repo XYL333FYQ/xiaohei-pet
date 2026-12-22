@@ -1412,13 +1412,6 @@ export async function bootstrapPetWindow(): Promise<void> {
             )
           ),
           registerListener(
-            listen('evt_pet_toggle_seat', () => {
-              menuResting = !menuResting;
-              // 托盘那一项跟着写“坐下休息”或“起来走走”
-              void invoke('cmd_tray_rest', { resting: menuResting }).catch(() => undefined);
-            })
-          ),
-          registerListener(
             listen('evt_close_pet_menu', () => {
               petContextMenu.close();
             })
