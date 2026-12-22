@@ -65,7 +65,12 @@ fn push_chat_input(app: &AppHandle, input: Input) -> Result<(), String> {
 }
 
 pub fn attach_clipboard(app: &AppHandle) -> Result<(), String> {
-    let text = crate::sensors::clipboard_text_internal()?;
+    // 读不到（密码管理器复制的内容、剪贴板正忙）时照样打开聊天窗口，文字留空：
+    // 聊天窗口看到空的会自己再读一次，把原因告诉用户。只写日志的话，按了快捷键像没反应
+    let text = crate::sensors::clipboard_text_internal().unwrap_or_else(|e| {
+        eprintln!("[clipboard] {e}");
+        String::new()
+    });
     push_chat_input(app, Input::Clipboard { text })
 }
 
