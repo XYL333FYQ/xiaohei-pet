@@ -162,6 +162,10 @@ fn main() {
             let tray_state = tray::setup_tray(app.handle(), initial.humanoid_variant)?;
             app.manage(tray_state);
 
+            // 开发版的程序位置是临时的，只有正式版才去改开机启动的路径
+            if !cfg!(debug_assertions) {
+                shell_preferences::repair_autostart();
+            }
             sensors::start(app.handle().clone());
             shortcuts::register(app.handle())?;
             win_platform::start_platform_loop(app.handle().clone(), hitboxes, overlay)?;
@@ -254,6 +258,13 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() == "chat" && matches!(event, tauri::WindowEvent::Destroyed) {
                 cloud::cancel_chat(&window.state::<cloud::CloudState>());
+            }
+            // 点过小黑再按 Alt+F4、或者安装包请它让位时，关掉的是桌宠窗口。
+            // 桌宠窗口没了就再也叫不回来，所以整个退出，不留一个只剩托盘的空壳。
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                window.app_handle().exit(0);
             }
         })
         .build(tauri::generate_context!())
