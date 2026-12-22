@@ -93,4 +93,28 @@ describe('第 5 轮：真模型上的小动作', () => {
     expect(big).toBeGreaterThan(0.9);
     rig.dispose();
   });
+
+  it('glances around up-aside while thinking instead of staring at the old cursor spot, then follows the cursor again', async () => {
+    stubImageLoader();
+    const rig = await loadVrmRig(readPublic('models/xiaohei-black.vrm'), 'black');
+    const eye = rig.root.getObjectByName('eye.L') ?? rig.root.getObjectByName('eyeL');
+    expect(eye).toBeTruthy();
+    rig.setGazeTarget(0.8, -0.3);
+    rig.update(1 / 60);
+    const cursorGaze = eye!.quaternion.clone();
+    rig.setBaseAnim('thinking');
+    const seen: THREE.Quaternion[] = [];
+    for (let i = 0; i < 60 * 6; i++) {
+      rig.update(1 / 60);
+      if (i % 30 === 0) seen.push(eye!.quaternion.clone());
+    }
+    // 进入思考后不久就不再看着鼠标原来的位置（往下方），并且中途换过位置
+    expect(seen[2].angleTo(cursorGaze)).toBeGreaterThan(0.05);
+    const distinct = seen.slice(2).filter((q, i, all) => i === 0 || q.angleTo(all[i - 1]) > 0.02).length;
+    expect(distinct).toBeGreaterThanOrEqual(2);
+    rig.setBaseAnim('idle');
+    rig.update(1 / 60);
+    expect(eye!.quaternion.angleTo(cursorGaze)).toBeLessThan(1e-4);
+    rig.dispose();
+  });
 });
