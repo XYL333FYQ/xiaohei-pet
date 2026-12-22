@@ -1037,6 +1037,12 @@ const OfficeWindowApp: React.FC<{
                 {TRUST_DESCRIPTIONS[view.trust]}
               </p>
             )}
+            {/* 没连上时三个档都是灰的，告诉用户为什么点不了 */}
+            {!view.connected && (
+              <p data-ui="trust-locked-hint" className="mt-1 text-[11px] leading-snug" style={{ color: 'var(--text-tertiary)' }}>
+                {view.path ? '连上这个文件夹以后才能改。' : '先选好文件夹，连上以后才能改。'}
+              </p>
+            )}
             {view.trust === 'full' && (
               <div
                 data-ui="full-trust-warning"

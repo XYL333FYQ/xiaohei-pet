@@ -440,6 +440,8 @@ describe('第五步：第一次打开「让小黑整理文件」，没选文件�
     expect(root.querySelector('.xoffice-empty')!.textContent).toContain('先选一个文件夹');
     const prompt = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]')!;
     expect(prompt.disabled).toBe(true);
+    // 「小黑动手前要不要问你」是灰的，旁边说为什么
+    expect(root.querySelector('[data-ui="trust-locked-hint"]')!.textContent).toBe('先选好文件夹，连上以后才能改。');
     expect(prompt.placeholder).toContain('先在左边选一个文件夹');
 
     // 没有 API Key：模型栏自动展开，并说去哪里填（沿用聊天时这里没有输入框）
@@ -554,6 +556,7 @@ describe('第五步：第一次打开「让小黑整理文件」，没选文件�
       expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]')!.disabled).toBe(false),
     );
     expect(root.querySelector('[data-ui="office-key-state"]')?.textContent).toBe('API Key 已填好');
+    expect(root.querySelector('[data-ui="trust-locked-hint"]')).toBeNull();
     close();
     root.remove();
   });
