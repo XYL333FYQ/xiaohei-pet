@@ -25,6 +25,8 @@ const VIEWS: ViewSpec[] = [
   { id: 'onboarding', title: '入门引导', w: 550, h: 740 },
   { id: 'menu', title: '右键菜单（点“更多”能展开）', w: 360, h: 440 },
   { id: 'office', title: '让小黑整理文件', w: 1020, h: 710 },
+  { id: 'first-chat', title: '第一次打开聊天（还没连模型）', w: 550, h: 740 },
+  { id: 'first-office', title: '第一次打开整理文件（没选文件夹、没连模型）', w: 1020, h: 710 },
 ];
 
 // 框里的页面用 #v=界面&t=主题 区分（不用 ?参数，网页地址本身可能带别的参数）
@@ -119,7 +121,7 @@ async function waitFor<T>(get: () => T | null | undefined, timeout = 4000): Prom
 async function mountView(id: string): Promise<void> {
   const root = document.getElementById('app')!;
   document.body.style.margin = '0';
-  if (id === 'office') {
+  if (id === 'office' || id === 'first-office') {
     const { mountOfficeWindow } = await import('../ui/OfficeWindow');
     mountOfficeWindow(root);
   } else if (id === 'menu') {

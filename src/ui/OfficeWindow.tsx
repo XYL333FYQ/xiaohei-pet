@@ -593,6 +593,10 @@ const OfficeWindowApp: React.FC<{
   const [binaryStatus, setBinaryStatus] = useState<BinaryStatus | null>(null);
 
   const closedRef = useRef(false);
+  /** 上一次看到的“有没有 API Key”，用来发现用户刚在聊天窗口填好 */
+  const hasKeyRef = useRef(false);
+  /** 整理文件的组件装好了没有（没查到时当作装好了，和打开窗口时的判断一致） */
+  const binReadyRef = useRef(true);
   const pendingRef = useRef(false);
   const viewRef = useRef<OfficeView>(INITIAL_VIEW);
   const promptRef = useRef('');
@@ -644,6 +648,7 @@ const OfficeWindowApp: React.FC<{
   );
 
   const applyProvider = useCallback((profile: ProviderView) => {
+    hasKeyRef.current = profile.hasKey;
     setProvider(profile);
     setSourceShared(profile.shared);
     setEndpointInput(profile.baseUrl);
@@ -704,10 +709,21 @@ const OfficeWindowApp: React.FC<{
         invoke<OfficeView>('office_status').catch(() => undefined),
       ]).then(([latestProvider, latestView]) => {
         if (!active || closedRef.current || pendingRef.current) return;
+        const keyJustAdded = Boolean(latestProvider?.hasKey) && !hasKeyRef.current;
         if (latestProvider) {
+          hasKeyRef.current = latestProvider.hasKey;
           setProvider(latestProvider);
         }
         if (latestView) applyView(latestView);
+        // 刚去聊天窗口填好 API Key 回来：收掉“还没填 API Key”的旧提示，
+        // 选好的文件夹也像刚打开窗口时那样自己连上，不用再去找「重新连接」
+        if (keyJustAdded) {
+          setProblem((old) => (problemNeedsKey(old) ? null : old));
+          if (latestView?.path && !latestView.connected && binReadyRef.current) {
+            const path = latestView.path;
+            void runOperation(() => connectPath(path));
+          }
+        }
       });
     };
 
@@ -745,6 +761,7 @@ const OfficeWindowApp: React.FC<{
       if (!active || closedRef.current) return;
       if (bin && typeof bin === 'object' && 'ready' in bin) {
         setBinaryStatus(bin);
+        binReadyRef.current = Boolean(bin.ready);
       }
       applyProvider(profile);
       applyView(latest);
@@ -1024,6 +1041,12 @@ const OfficeWindowApp: React.FC<{
                 {TRUST_DESCRIPTIONS[view.trust]}
               </p>
             )}
+            {/* 没连上时三个档都是灰的，告诉用户为什么点不了 */}
+            {!view.connected && (
+              <p data-ui="trust-locked-hint" className="mt-1 text-[11px] leading-snug" style={{ color: 'var(--text-tertiary)' }}>
+                {view.path ? '连上这个文件夹以后才能改。' : '先选好文件夹，连上以后才能改。'}
+              </p>
+            )}
             {view.trust === 'full' && (
               <div
                 data-ui="full-trust-warning"
@@ -1215,8 +1238,8 @@ const OfficeWindowApp: React.FC<{
                   </div>
                 )}
 
-                <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                  {provider.hasKey ? 'API Key 已填好' : '还没填 API Key'}
+                <p data-ui="office-key-state" className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                  {officeKeyState(provider.hasKey, sourceShared)}
                 </p>
                 {providerNotice && (
                   <p className="text-[12px]" style={{ color: 'var(--accent)' }}>
@@ -1267,7 +1290,7 @@ const OfficeWindowApp: React.FC<{
                       className="whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium"
                       style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
                     >
-                      清除密钥
+                      清除 API Key
                     </button>
                   )}
                   <button
@@ -1471,6 +1494,24 @@ const OfficeWindowApp: React.FC<{
             >
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{displayedProblem}</span>
+              {/* 报错叫用户去「设置 → 模型」，可整理文件窗口里没有这个页：给一个直接过去的按钮 */}
+              {problemNeedsKey(displayedProblem) && (
+                <button
+                  type="button"
+                  data-action="problem-open-key"
+                  onClick={() => {
+                    if (!provider.shared) {
+                      setModelOpen(true);
+                      return;
+                    }
+                    void invoke('cmd_open_preferences').catch((err) => setProblem(formatError(err)));
+                  }}
+                  className="shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[12px] font-medium"
+                  style={{ background: 'var(--bg-surface)', color: 'var(--danger)' }}
+                >
+                  去填 API Key
+                </button>
+              )}
               <button
                 type="button"
                 data-action="dismiss-problem"
@@ -1605,7 +1646,23 @@ export function mountOfficeWindow(container: HTMLElement): () => void {
 export function officeEmptyHint(connected: boolean, hasFolder: boolean): string {
   if (connected) return '把要做的事写在下面，按 Enter 发给小黑；也可以点一个常用任务先填进去。';
   if (hasFolder) {
-    return '文件夹选好了。左边的「离线小工具」现在就能用；想让小黑动手改文件，先在「设置 → 模型」填好 API Key，再点「重新连接」。';
+    return '文件夹选好了。左边的「离线小工具」现在就能用；想让小黑动手改文件，先在聊天窗口的「设置 → 模型」填好 API Key（左边「整理文件用的模型」里的「小黑设置」能直接打开），再点「重新连接」。';
   }
   return '小黑可以帮你整理、总结、改写一个文件夹里的文件。先选一个文件夹，她只会动这个文件夹里的东西。';
+}
+
+/**
+ * 「整理文件用的模型」里那一行。选「沿用聊天」又没填 API Key 时，这里没有输入框，
+ * 以前只说“还没填 API Key”，用户不知道去哪填。
+ */
+export function officeKeyState(hasKey: boolean, shared: boolean): string {
+  if (hasKey) return 'API Key 已填好';
+  return shared
+    ? '还没填 API Key。点下面的「小黑设置」，在「模型」页填好；或者选「单独设置」在这里填。'
+    : '还没填 API Key，填在上面的输入框里再点「保存模型」。';
+}
+
+/** 报错是不是在叫用户去填或检查 API Key */
+export function problemNeedsKey(problem: string | null | undefined): boolean {
+  return Boolean(problem && problem.includes('API Key') && problem.includes('设置 → 模型'));
 }

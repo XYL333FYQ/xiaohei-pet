@@ -43,16 +43,42 @@ const PANEL_INPUT: Record<string, PendingChatInput[]> = {
   onboarding: [{ kind: 'onboarding' }],
 };
 
+/** 「第一次打开」那两个预览：还没连模型、没选文件夹，看新用户第一眼看到什么 */
+const firstRun = view.startsWith('first-');
+
 let previewOfficeTrust: 'plan' | 'ask' | 'full' = 'ask';
 let previewOfficeRevision = 1;
 
+function officeSample() {
+  return {
+    path: 'D:\\作业\\软件工程',
+    connected: true,
+    sessions: [{ id: 's1', title: '整理复习资料' }],
+    session: 's1',
+    messages: [
+      { id: 'm1', role: 'user', text: '把这个文件夹里的 PDF 按章节归类' },
+      { id: 'm2', role: 'assistant', text: '好的，我先看看有哪些文件，归类前会先给你看计划。' },
+    ],
+    permissions: [],
+    questions: [],
+    trust: previewOfficeTrust,
+    ambientAllowed: false,
+    busy: false,
+    problem: null,
+    revision: previewOfficeRevision,
+  };
+}
+
 const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
-  cmd_cloud_status: () => ({ chat_configured: true, model: 'deepseek-flash', base_url: 'https://api.deepseek.com' }),
-  cmd_chat_conversations: () => [
-    { id: 1, title: '今晚复习软件工程' },
-    { id: 2, title: '数据库 SQL 练习' },
-    { id: 3, title: '周末去哪儿玩' },
-  ],
+  cmd_cloud_status: () => ({ chat_configured: !firstRun, model: 'deepseek-flash', base_url: 'https://api.deepseek.com' }),
+  cmd_chat_conversations: () =>
+    firstRun
+      ? []
+      : [
+          { id: 1, title: '今晚复习软件工程' },
+          { id: 2, title: '数据库 SQL 练习' },
+          { id: 3, title: '周末去哪儿玩' },
+        ],
   cmd_chat_history: () => (view === 'chat' || view === 'history' ? SAMPLE : { conversation_id: null, messages: [] }),
   cmd_take_chat_input: () => PANEL_INPUT[view] ?? [],
   cmd_presence_status: () => ({
@@ -83,23 +109,23 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
   ],
   cmd_list_custom_animations: () => [],
   cmd_get_autostart: () => false,
-  office_status: () => ({
-    path: 'D:\\作业\\软件工程',
-    connected: true,
-    sessions: [{ id: 's1', title: '整理复习资料' }],
-    session: 's1',
-    messages: [
-      { id: 'm1', role: 'user', text: '把这个文件夹里的 PDF 按章节归类' },
-      { id: 'm2', role: 'assistant', text: '好的，我先看看有哪些文件，归类前会先给你看计划。' },
-    ],
-    permissions: [],
-    questions: [],
-    trust: previewOfficeTrust,
-    ambientAllowed: false,
-    busy: false,
-    problem: null,
-    revision: previewOfficeRevision,
-  }),
+  office_status: () =>
+    firstRun
+      ? {
+          path: null,
+          connected: false,
+          sessions: [],
+          session: null,
+          messages: [],
+          permissions: [],
+          questions: [],
+          trust: previewOfficeTrust,
+          ambientAllowed: false,
+          busy: false,
+          problem: null,
+          revision: previewOfficeRevision,
+        }
+      : officeSample(),
   // 预览里也能点信任档位（含「不用问我」的确认），不至于点了报错
   office_set_trust: (args) => {
     const next = args?.trust;
@@ -107,7 +133,7 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
     previewOfficeRevision += 1;
     return handlers.office_status();
   },
-  office_get_provider: () => ({ shared: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', hasKey: true }),
+  office_get_provider: () => ({ shared: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', hasKey: !firstRun }),
   office_check_binary_status: () => ({ ok: true }),
 };
 
