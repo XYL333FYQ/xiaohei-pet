@@ -1,6 +1,8 @@
 pub mod local_tools;
 mod process;
 #[cfg(all(test, windows))]
+mod agent_flow_tests;
+#[cfg(all(test, windows))]
 mod sidecar_tests;
 mod transport;
 
@@ -737,16 +739,7 @@ async fn connect_workspace(
     runtime.attach_workspace().await?;
     let stream = runtime.subscribe().await?;
     runtime.restore().await?;
-    runtime
-        .transport
-        .json(
-            Method::POST,
-            &runtime.route("/permissions/mode"),
-            Some(json!({
-                "mode": "normal"
-            })),
-        )
-        .await?;
+    reset_trust(&runtime).await?;
     write_json(&state.dir.join("workspace.json"), &path)?;
     *lock(&state.last_workspace) = Some(path);
     *lock(&state.active) = Some(runtime.clone());
@@ -758,6 +751,22 @@ async fn connect_workspace(
     });
     let snapshot = lock(&runtime.view).clone();
     Ok(snapshot)
+}
+
+/// 刚连上时界面显示的是「动手前问我」，办公助手那边也要真的在这一档：
+/// 它会记住上次选的 plan，不改回来就会变成界面说能动手、实际只会出主意。
+async fn reset_trust(runtime: &OfficeRuntime) -> Result<(), String> {
+    for (route, body) in [
+        ("/permissions/mode", json!({ "mode": "normal" })),
+        ("/agent/main", json!({ "agent_id": "coder" })),
+    ] {
+        runtime
+            .transport
+            .json(Method::POST, &runtime.route(route), Some(body))
+            .await?;
+    }
+    lock(&runtime.view).trust = Trust::Ask;
+    Ok(())
 }
 
 async fn consume_stream(
@@ -860,15 +869,20 @@ async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: I
     }
 }
 
-fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
+/// 把办公助手发来的一条事件记进界面状态。返回 None 表示和当前画面无关；
+/// 返回的字是给桌宠徽章的新状态，空字符串表示只刷新画面。
+fn record_event(
+    view: &mut OfficeView,
+    run: &mut Option<String>,
+    event: &Value,
+) -> Option<&'static str> {
     let payload = &event["payload"]["payload"];
-    let mut view = lock(&runtime.view);
     let is_current = payload["session_id"]
         .as_str()
         .zip(view.session.as_deref())
         .is_some_and(|(a, b)| a == b);
     let event_type = event["type"].as_str();
-    let status = match event_type {
+    match event_type {
         Some("message") if is_current => {
             if let Some(message) = display_message(payload) {
                 if let Some(current) = view.messages.iter_mut().find(|m| m.id == message.id) {
@@ -884,10 +898,10 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
         }
         Some("session") => {
             let Ok(session) = serde_json::from_value::<OfficeSession>(payload.clone()) else {
-                return;
+                return None;
             };
             if !session.parent_session_id.is_empty() {
-                return;
+                return None;
             }
             if event["payload"]["type"] == "deleted" {
                 view.sessions.retain(|entry| entry.id != session.id);
@@ -921,10 +935,18 @@ fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
                 .retain(|request| request["id"] != payload["batch_id"]);
             Some("")
         }
-        Some("run_complete") if is_current => view.finish_run(&mut lock(&runtime.run), payload),
+        Some("run_complete") if is_current => view.finish_run(run, payload),
         _ => None,
-    };
-    drop(view);
+    }
+}
+
+fn apply_event(app: &AppHandle, runtime: &OfficeRuntime, event: &Value) {
+    let event_type = event["type"].as_str();
+    let status = record_event(
+        &mut lock(&runtime.view),
+        &mut lock(&runtime.run),
+        event,
+    );
     if let Some(status) = status {
         if event_type == Some("message") {
             let mut last = lock(&runtime.last_message_broadcast);
@@ -1256,6 +1278,41 @@ pub async fn office_view_session(
     Ok(snapshot)
 }
 
+/// 界面先进入“正在做”，并记下这一次任务的编号；返回编号。
+fn begin_run(runtime: &OfficeRuntime) -> String {
+    let run = Uuid::new_v4().to_string();
+    let mut view = lock(&runtime.view);
+    *lock(&runtime.run) = Some(run.clone());
+    view.busy = true;
+    view.completed = false;
+    view.problem = None;
+    run
+}
+
+/// 把任务交给办公助手；没交出去就把界面从“正在做”退回来，并写明原因。
+async fn submit_run(
+    runtime: &OfficeRuntime,
+    session: &str,
+    run: &str,
+    text: &str,
+) -> Result<(), String> {
+    let result = runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route("/agent"),
+            Some(prompt_body(session, run, text)),
+        )
+        .await;
+    if let Err(error) = &result {
+        let mut view = lock(&runtime.view);
+        *lock(&runtime.run) = None;
+        view.busy = false;
+        view.problem = Some(error.clone());
+    }
+    result.map(|_| ())
+}
+
 async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<(), String> {
     if text.trim().is_empty() || text.len() > 80_000 {
         return Err("请写下要做的事，一次最多 80 KB（大约 2.6 万个汉字）".into());
@@ -1296,31 +1353,10 @@ async fn send(app: &AppHandle, runtime: &OfficeRuntime, text: &str) -> Result<()
             id
         }
     };
-    let run = Uuid::new_v4().to_string();
-    *lock(&runtime.run) = Some(run.clone());
-    {
-        let mut view = lock(&runtime.view);
-        view.busy = true;
-        view.completed = false;
-        view.problem = None;
-    }
+    let run = begin_run(runtime);
     broadcast(app, runtime);
     notify_companion(app, "working");
-    let result = runtime
-        .transport
-        .json(
-            Method::POST,
-            &runtime.route("/agent"),
-            Some(prompt_body(&session, &run, text)),
-        )
-        .await;
-    if let Err(error) = result {
-        {
-            let mut view = lock(&runtime.view);
-            *lock(&runtime.run) = None;
-            view.busy = false;
-            view.problem = Some(error.clone());
-        }
+    if let Err(error) = submit_run(runtime, &session, &run, text).await {
         broadcast(app, runtime);
         notify_companion(app, "failed");
         return Err(error);

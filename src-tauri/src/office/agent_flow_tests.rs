@@ -1,0 +1,690 @@
+//! 整理文件的 agent 模式，从头到尾跑一遍：真的 Crush + 本机假模型接口。
+//! 假接口按 DeepSeek 的 OpenAI 兼容格式回：流式、思考内容、一次多个工具、各种报错和断流。
+//! 界面状态用的是正式代码里的 `record_event`，所以这里断言的就是用户在窗口里看到的东西。
+//! 需要先跑 `pnpm run prepare:crush`；不访问外网，不需要 Key。
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    thread,
+};
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 假模型接口：记下收到的每个请求，按最后一句用户消息里的暗号决定怎么回。
+struct FakeModel {
+    endpoint: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    running: Arc<AtomicBool>,
+}
+
+impl FakeModel {
+    fn start(folder: PathBuf) -> Self {
+        let host = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("http://{}/v1", host.local_addr().unwrap());
+        host.set_nonblocking(true).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let running = Arc::new(AtomicBool::new(true));
+        let (log, active) = (requests.clone(), running.clone());
+        thread::spawn(move || {
+            while active.load(Ordering::Acquire) {
+                match host.accept() {
+                    Ok((socket, _)) => {
+                        let (log, folder, active) = (log.clone(), folder.clone(), active.clone());
+                        thread::spawn(move || answer(socket, &folder, &log, &active));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        Self {
+            endpoint,
+            requests,
+            running,
+        }
+    }
+
+    /// 带工具的请求才是干活的那一路；不带的是 Crush 给对话起标题。
+    fn agent_requests(&self, marker: &str) -> Vec<Value> {
+        lock(&self.requests)
+            .iter()
+            .filter(|r| has_tools(r) && last_user_text(r).contains(marker))
+            .cloned()
+            .collect()
+    }
+}
+
+impl Drop for FakeModel {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Release);
+    }
+}
+
+fn has_tools(request: &Value) -> bool {
+    request["tools"].as_array().is_some_and(|t| !t.is_empty())
+}
+
+fn last_user_text(request: &Value) -> String {
+    request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .map(|m| m["content"].to_string())
+        .unwrap_or_default()
+}
+
+/// 这句话之后，工具已经回来了几轮（一次多个工具算一轮）。
+fn rounds(request: &Value) -> usize {
+    let messages = request["messages"].as_array().unwrap();
+    let last = messages.iter().rposition(|m| m["role"] == "user").unwrap();
+    messages[last..]
+        .iter()
+        .filter(|m| m["tool_calls"].as_array().is_some_and(|c| !c.is_empty()))
+        .count()
+}
+
+fn tool_results(request: &Value) -> Vec<String> {
+    let messages = request["messages"].as_array().unwrap();
+    let last = messages.iter().rposition(|m| m["role"] == "user").unwrap();
+    messages[last..]
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].to_string())
+        .collect()
+}
+
+fn tool_names(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn read_request(socket: &TcpStream) -> Option<Value> {
+    let _ = socket.set_nonblocking(false);
+    let _ = socket.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut reader = BufReader::new(socket);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().ok()?;
+            }
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn chunk(delta: Value, finish: Value) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({"id":"qa","object":"chat.completion.chunk","created":1,"model":"qa-model",
+            "choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+    )
+}
+
+fn http(socket: &mut TcpStream, status: &str, mime: &str, body: &str) {
+    let _ = write!(
+        socket,
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+fn stream_start(socket: &mut TcpStream) {
+    let _ = write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: keep-alive\n\n"
+    );
+    let _ = socket.flush();
+}
+
+fn say(socket: &mut TcpStream, text: &str) {
+    stream_start(socket);
+    let _ = write!(
+        socket,
+        "{}{}data: {}\n\ndata: [DONE]\n\n",
+        chunk(json!({"role":"assistant","content":text}), Value::Null),
+        chunk(json!({}), json!("stop")),
+        json!({"id":"qa","object":"chat.completion.chunk","created":1,"model":"qa-model","choices":[],
+            "usage":{"prompt_tokens":15,"completion_tokens":5,"total_tokens":20}})
+    );
+}
+
+/// 像 DeepSeek 那样：先思考，再把工具参数拆成好几段发。
+fn call_tools(socket: &mut TcpStream, round: usize, calls: &[(&str, String)]) {
+    stream_start(socket);
+    let _ = write!(
+        socket,
+        "{}{}",
+        chunk(
+            json!({"role":"assistant","content":null,"reasoning_content":"想一想"}),
+            Value::Null
+        ),
+        chunk(json!({"content":null,"reasoning_content":"该动手了"}), Value::Null)
+    );
+    for (index, (name, arguments)) in calls.iter().enumerate() {
+        let id = format!("call_{round}_{index}");
+        let _ = write!(
+            socket,
+            "{}",
+            chunk(
+                json!({"tool_calls":[{"index":index,"id":id,"type":"function",
+                    "function":{"name":name,"arguments":""}}]}),
+                Value::Null
+            )
+        );
+        let letters: Vec<char> = arguments.chars().collect();
+        for piece in letters.chunks(24) {
+            let piece: String = piece.iter().collect();
+            let _ = write!(
+                socket,
+                "{}",
+                chunk(
+                    json!({"tool_calls":[{"index":index,"function":{"arguments":piece}}]}),
+                    Value::Null
+                )
+            );
+        }
+    }
+    let _ = write!(
+        socket,
+        "{}data: [DONE]\n\n",
+        chunk(json!({}), json!("tool_calls"))
+    );
+}
+
+fn write_args(path: &Path, content: &str) -> String {
+    json!({"file_path":path,"content":content}).to_string()
+}
+
+fn deepseek_error(message: &str, kind: &str) -> String {
+    json!({"error":{"message":message,"type":kind,"param":null,"code":"invalid_request_error"}})
+        .to_string()
+}
+
+fn answer(
+    mut socket: TcpStream,
+    folder: &Path,
+    log: &Mutex<Vec<Value>>,
+    active: &AtomicBool,
+) {
+    let Some(request) = read_request(&socket) else {
+        return;
+    };
+    lock(log).push(request.clone());
+    if !has_tools(&request) {
+        return say(&mut socket, "测试标题");
+    }
+    let text = last_user_text(&request);
+    let round = rounds(&request);
+    let json_mime = "application/json";
+    let attempts = lock(log)
+        .iter()
+        .filter(|r| has_tools(r) && last_user_text(r) == text)
+        .count();
+    let marker = |name: &str| text.contains(&format!("QA-{name}-END"));
+    if marker("401") {
+        return http(&mut socket, "401 Unauthorized", json_mime,
+            &deepseek_error("Authentication Fails, Your api key: ****-key is invalid", "authentication_error"));
+    }
+    if marker("402") {
+        return http(&mut socket, "402 Payment Required", json_mime,
+            &deepseek_error("Insufficient Balance", "unknown_error"));
+    }
+    if marker("400") {
+        return http(&mut socket, "400 Bad Request", json_mime,
+            &deepseek_error("Model Not Exist", "invalid_request_error"));
+    }
+    if marker("429") {
+        return http(&mut socket, "429 Too Many Requests", json_mime,
+            &deepseek_error("Rate limit reached", "rate_limit_error"));
+    }
+    if marker("500") {
+        return http(&mut socket, "500 Internal Server Error", json_mime,
+            &deepseek_error("Server error", "server_error"));
+    }
+    if marker("ONE503") && attempts == 1 {
+        return http(&mut socket, "503 Service Unavailable", json_mime,
+            &deepseek_error("Server overloaded", "server_error"));
+    }
+    if marker("DROP") {
+        // 说到一半连接断掉，没有 finish_reason 也没有 [DONE]
+        stream_start(&mut socket);
+        let _ = write!(socket, "{}", chunk(json!({"role":"assistant","content":"说到一半"}), Value::Null));
+        let _ = socket.flush();
+        thread::sleep(Duration::from_millis(300));
+        return;
+    }
+    if marker("GARBAGE") {
+        stream_start(&mut socket);
+        let _ = write!(socket, "data: {{不是 JSON\n\ndata: [DONE]\n\n");
+        return;
+    }
+    if marker("HANG") {
+        // 先说半句，然后一直不结束，等用户点停止
+        stream_start(&mut socket);
+        let _ = write!(socket, "{}", chunk(json!({"role":"assistant","content":"我先看看"}), Value::Null));
+        while active.load(Ordering::Acquire) {
+            if write!(socket, ": keep-alive\n\n").and_then(|()| socket.flush()).is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        return;
+    }
+    if marker("LOOP") {
+        // 不管结果是什么，一直要求看同一个文件夹；真停不下来时 60 轮后放过
+        if round < 60 {
+            return call_tools(&mut socket, round, &[("ls", json!({"path":folder}).to_string())]);
+        }
+        return say(&mut socket, "循环没被拦住");
+    }
+    if round == 0 {
+        let calls: Vec<(&str, String)> = if marker("MANY") {
+            vec![
+                ("write", write_args(&folder.join("one.txt"), "一")),
+                ("write", write_args(&folder.join("two.txt"), "二")),
+            ]
+        } else if marker("WRITE") {
+            vec![("write", write_args(&folder.join("made.txt"), "写好了"))]
+        } else if marker("AGAIN") {
+            vec![("write", write_args(&folder.join("again.txt"), "第二份"))]
+        } else if marker("OUTSIDE") {
+            vec![("write", write_args(&folder.parent().unwrap().join("outside.txt"), "越界"))]
+        } else if marker("OVERWRITE") {
+            vec![("write", write_args(&folder.join("existing.txt"), "被盖掉了"))]
+        } else if marker("BIG") {
+            vec![("view", json!({"file_path":folder.join("big.txt")}).to_string())]
+        } else if marker("BADJSON") {
+            vec![("write", "{\"file_path\": \"半".to_owned())]
+        } else if marker("MISSING") {
+            vec![("view", json!({"file_path":folder.join("没有这个文件.txt")}).to_string())]
+        } else if marker("UNKNOWN") {
+            vec![("no_such_tool", "{}".to_owned())]
+        } else if marker("SHELL") {
+            vec![("bash", json!({"command":"del made.txt","description":"删除文件"}).to_string())]
+        } else {
+            vec![]
+        };
+        if !calls.is_empty() {
+            return call_tools(&mut socket, round, &calls);
+        }
+    }
+    say(&mut socket, "都弄好了");
+}
+
+/// 一个真的 Crush 进程加一份和窗口里一样的界面状态。
+struct Flow {
+    runtime: OfficeRuntime,
+    events: Incoming,
+    frames: SseFrames,
+    log: PathBuf,
+}
+
+impl Flow {
+    async fn open(scratch: &Path, workspace: &Path, endpoint: &str) -> Result<Self, String> {
+        let data = scratch.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let profile = ProviderProfile {
+            shared: false,
+            base_url: endpoint.to_owned(),
+            model: "qa-model".into(),
+        };
+        let config = scratch.join("config");
+        write_json(
+            &config.join("crush.json"),
+            &provider_configuration(&profile, &profile.model),
+        )?;
+        let binary =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries/crush-x86_64-pc-windows-msvc.exe");
+        let log = scratch.join(format!("crush-{}.log", Uuid::new_v4()));
+        let pipe = format!("xiaohei-crush-test-{}", Uuid::new_v4());
+        let child = launch_crush(&binary, &data, &config, &log, &pipe, "qa-local-key")?;
+        let job = ProcessJob::attach(&child);
+        let runtime = OfficeRuntime {
+            transport: Transport {
+                pipe: format!(r"\\.\pipe\{pipe}"),
+            },
+            child: Mutex::new(child),
+            job: Mutex::new(job),
+            closed: AtomicBool::new(false),
+            path: canonical_folder(workspace.to_str().unwrap())?,
+            data_dir: data,
+            client: Uuid::new_v4().to_string(),
+            workspace: Mutex::new(String::new()),
+            run: Mutex::new(None),
+            view: Mutex::new(OfficeView::default()),
+            last_message_broadcast: Mutex::new(None),
+            message_pending: AtomicBool::new(false),
+            log_path: log.clone(),
+        };
+        let mut ready = false;
+        for _ in 0..200 {
+            if runtime
+                .transport
+                .json(Method::GET, "/v1/health", None)
+                .await
+                .is_ok()
+            {
+                ready = true;
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        if !ready {
+            return Err("Crush did not start".into());
+        }
+        // 和 connect_workspace 同样的顺序
+        runtime.attach_workspace().await?;
+        let events = runtime.subscribe().await?;
+        runtime.restore().await?;
+        reset_trust(&runtime).await?;
+        Ok(Self {
+            runtime,
+            events,
+            frames: SseFrames::default(),
+            log,
+        })
+    }
+
+    async fn send(&self, marker: &str) -> Result<(), String> {
+        let session = lock(&self.runtime.view).session.clone().unwrap();
+        let run = begin_run(&self.runtime);
+        submit_run(&self.runtime, &session, &run, &format!("请帮忙 QA-{marker}-END")).await
+    }
+
+    async fn until(
+        &mut self,
+        what: &str,
+        seconds: u64,
+        done: impl Fn(&OfficeView) -> bool,
+    ) -> Result<OfficeView, String> {
+        let waited = tokio::time::timeout(Duration::from_secs(seconds), async {
+            loop {
+                {
+                    let view = lock(&self.runtime.view);
+                    if done(&view) {
+                        return Ok::<_, String>(view.clone());
+                    }
+                }
+                let frame = self
+                    .events
+                    .frame()
+                    .await
+                    .ok_or("event stream closed")?
+                    .map_err(|e| e.to_string())?;
+                if let Some(bytes) = frame.data_ref() {
+                    for event in self.frames.push(bytes)? {
+                        record_event(
+                            &mut lock(&self.runtime.view),
+                            &mut lock(&self.runtime.run),
+                            &event,
+                        );
+                    }
+                }
+            }
+        })
+        .await;
+        waited.map_err(|_| {
+            let view = serde_json::to_string(&*lock(&self.runtime.view)).unwrap_or_default();
+            format!(
+                "等不到：{what}；界面状态 {view}；日志 {}",
+                read_log_tail(&self.log, 12)
+            )
+        })?
+    }
+
+    async fn finished(&mut self, what: &str, seconds: u64) -> Result<OfficeView, String> {
+        self.until(what, seconds, |view| !view.busy).await
+    }
+
+    async fn asked(&mut self, what: &str) -> Result<Value, String> {
+        let view = self
+            .until(what, 15, |view| !view.permissions.is_empty() || !view.busy)
+            .await?;
+        view.permissions
+            .first()
+            .cloned()
+            .ok_or_else(|| format!("{what}：没弹审批卡就结束了，{:?}", view.problem))
+    }
+
+    async fn decide(&self, permission: &Value, action: &str) -> Result<(), String> {
+        self.runtime
+            .transport
+            .json(
+                Method::POST,
+                &self.runtime.route("/permissions/grant"),
+                Some(json!({"permission":permission,"action":action})),
+            )
+            .await?;
+        lock(&self.runtime.view)
+            .permissions
+            .retain(|p| p["id"] != permission["id"]);
+        Ok(())
+    }
+
+    async fn stop(&self) -> Result<(), String> {
+        let id = lock(&self.runtime.view).session.clone().unwrap();
+        self.runtime
+            .transport
+            .json(
+                Method::POST,
+                &self.runtime.route(&format!("/agent/sessions/{id}/cancel")),
+                None,
+            )
+            .await
+            .map(|_| ())
+    }
+}
+
+fn texts(view: &OfficeView) -> String {
+    view.messages
+        .iter()
+        .map(|m| serde_json::to_string(m).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn with_crush<F>(test: F)
+where
+    F: AsyncFnOnce(&mut Flow, &FakeModel, &Path, &Path) -> Result<(), String>,
+{
+    tauri::async_runtime::block_on(async {
+        let scratch =
+            Scratch(std::env::temp_dir().join(format!("xiaohei-agent-test-{}", Uuid::new_v4())));
+        let workspace = scratch.0.join("documents");
+        fs::create_dir_all(&workspace).unwrap();
+        let workspace = PathBuf::from(canonical_folder(workspace.to_str().unwrap()).unwrap());
+        let model = FakeModel::start(workspace.clone());
+        let mut flow = Flow::open(&scratch.0, &workspace, &model.endpoint)
+            .await
+            .unwrap();
+        let result = test(&mut flow, &model, &scratch.0, &workspace).await;
+        if let Err(error) = result {
+            panic!("{error}\n日志：{}", read_log_tail(&flow.log, 20));
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs pnpm run prepare:crush; uses only a loopback mock model"]
+fn agent_plans_calls_tools_asks_and_finishes() {
+    with_crush(async |flow, model, scratch, workspace| {
+        // 一次要写两个文件：两张审批卡都要弹，允许一个、拒绝一个
+        flow.send("MANY").await?;
+        let first = flow.asked("第一张审批卡").await?;
+        eprintln!("OBS permission {first}");
+        assert!(!workspace.join("one.txt").exists());
+        flow.decide(&first, "allow").await?;
+        let second = flow.asked("第二张审批卡").await?;
+        assert_ne!(first["id"], second["id"]);
+        flow.decide(&second, "deny").await?;
+        let view = flow.finished("两个工具都有结果", 20).await?;
+        eprintln!("OBS after deny problem={:?} completed={} texts={}", view.problem, view.completed, texts(&view));
+        let written = ["one.txt", "two.txt"]
+            .iter()
+            .filter(|f| workspace.join(f).exists())
+            .count();
+        assert_eq!(written, 1, "只有点了允许的那个会写进去");
+        let requests = model.agent_requests("QA-MANY-END");
+        eprintln!("OBS tools {:?}", tool_names(&requests[0]));
+        eprintln!("OBS second request {}", requests.last().unwrap()["messages"]);
+
+        // 这次对话里都允许：同类操作不再问
+        flow.send("WRITE").await?;
+        let ask = flow.asked("写一个文件").await?;
+        flow.decide(&ask, "allow_session").await?;
+        let view = flow.finished("写完", 20).await?;
+        assert!(view.completed, "{:?}", view.problem);
+        flow.send("AGAIN").await?;
+        let view = flow
+            .until("不再问或者又问了", 20, |v| !v.busy || !v.permissions.is_empty())
+            .await?;
+        eprintln!("OBS allow_session asks again: {}", view.permissions.len());
+        if let Some(p) = view.permissions.first() {
+            flow.decide(p, "allow").await?;
+            flow.finished("第二份", 20).await?;
+        }
+
+        fs::write(workspace.join("existing.txt"), "原来的内容").unwrap();
+        for marker in ["OVERWRITE", "OUTSIDE", "SHELL"] {
+            flow.send(marker).await?;
+            let view = flow
+                .until(marker, 20, |v| !v.busy || !v.permissions.is_empty())
+                .await?;
+            eprintln!("OBS {marker} asks={:?}", view.permissions);
+            if let Some(p) = view.permissions.first() {
+                eprintln!("OBS {marker} dangerous={}", transport::dangerous_permission(p));
+                flow.decide(p, "deny").await?;
+            }
+            let view = flow.finished(marker, 20).await?;
+            eprintln!("OBS {marker} problem={:?} completed={}", view.problem, view.completed);
+            eprintln!("OBS {marker} results={:?}", model.agent_requests(marker).last().map(tool_results));
+        }
+        assert_eq!(fs::read_to_string(workspace.join("existing.txt")).unwrap(), "原来的内容");
+        assert!(!scratch.join("outside.txt").exists());
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore = "needs pnpm run prepare:crush; uses only a loopback mock model"]
+fn agent_survives_bad_tool_calls_big_files_and_loops() {
+    with_crush(async |flow, model, _scratch, workspace| {
+        fs::write(workspace.join("big.txt"), "大".repeat(3_000_000)).unwrap();
+        for marker in ["BADJSON", "MISSING", "UNKNOWN", "BIG"] {
+            flow.send(marker).await?;
+            let view = flow.finished(marker, 30).await?;
+            eprintln!("OBS {marker} problem={:?} completed={} last={:?}", view.problem, view.completed, view.messages.last());
+            let results = model.agent_requests(marker).last().map(tool_results);
+            eprintln!("OBS {marker} results={}", format!("{results:?}").chars().take(600).collect::<String>());
+        }
+        flow.send("LOOP").await?;
+        let started = Instant::now();
+        let view = flow.finished("死循环", 120).await?;
+        eprintln!("OBS LOOP rounds={} secs={:?} problem={:?} last={:?}", model.agent_requests("LOOP").len(), started.elapsed(), view.problem, view.messages.last());
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore = "needs pnpm run prepare:crush; uses only a loopback mock model"]
+fn agent_reports_model_errors_and_recovers() {
+    with_crush(async |flow, model, _scratch, _workspace| {
+        for marker in ["401", "402", "400", "ONE503", "GARBAGE", "DROP", "429", "500"] {
+            flow.send(marker).await?;
+            let started = Instant::now();
+            let view = flow.finished(marker, 90).await?;
+            eprintln!("OBS {marker} secs={:?} tries={} problem={:?} completed={} last={:?}",
+                started.elapsed(), model.agent_requests(marker).len(), view.problem, view.completed, view.messages.last());
+            // 出错之后马上再说一句，必须能接着用
+            flow.send("PLAIN").await?;
+            let view = flow.finished("出错后重新发", 20).await?;
+            assert!(view.completed, "{marker} 之后恢复不了：{:?}", view.problem);
+        }
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore = "needs pnpm run prepare:crush; uses only a loopback mock model"]
+fn agent_stops_switches_sessions_and_keeps_trust_after_restart() {
+    with_crush(async |flow, model, scratch, workspace| {
+        // 说到一半点停止
+        flow.send("HANG").await?;
+        flow.until("半句话", 15, |v| texts(v).contains("我先看看")).await?;
+        let started = Instant::now();
+        flow.stop().await?;
+        let view = flow.finished("停下来", 15).await?;
+        eprintln!("OBS STOP secs={:?} problem={:?} completed={} texts={}", started.elapsed(), view.problem, view.completed, texts(&view));
+        assert!(!view.completed && view.problem.is_none(), "{:?}", view.problem);
+
+        // 等审批时点停止
+        flow.send("WRITE").await?;
+        flow.asked("审批卡").await?;
+        flow.stop().await?;
+        let view = flow.finished("审批时停下来", 15).await?;
+        assert!(view.permissions.is_empty() && view.problem.is_none());
+        assert!(!workspace.join("made.txt").exists());
+
+        // 换一段对话再换回来
+        let first = view.session.clone().unwrap();
+        let created = flow.runtime.transport.json(Method::POST, &flow.runtime.route("/sessions"), Some(json!({"title":"新任务"}))).await?;
+        let second = created["id"].as_str().unwrap().to_owned();
+        flow.runtime.show_session(Some(second.clone())).await?;
+        flow.send("PLAIN").await?;
+        flow.finished("第二段对话", 20).await?;
+        assert!(!texts(&lock(&flow.runtime.view)).contains("我先看看"));
+        flow.runtime.show_session(Some(first.clone())).await?;
+        assert!(texts(&lock(&flow.runtime.view)).contains("我先看看"));
+
+        // 只出主意档：模型手里不该有写文件的工具
+        for (mode, agent) in [("normal", "plan")] {
+            flow.runtime.transport.json(Method::POST, &flow.runtime.route("/permissions/mode"), Some(json!({"mode":mode}))).await?;
+            flow.runtime.transport.json(Method::POST, &flow.runtime.route("/agent/main"), Some(json!({"agent_id":agent}))).await?;
+        }
+        flow.send("PLAIN 计划").await?;
+        flow.finished("只出主意", 20).await?;
+        let planned = lock(&model.requests).iter().rev().find(|r| has_tools(r)).cloned().unwrap();
+        eprintln!("OBS plan tools {:?}", tool_names(&planned));
+
+        // 关掉再打开：界面回到“动手前问我”，模型那边也必须真的回到这一档
+        flow.runtime.remember_session()?;
+        flow.runtime.stop();
+        sleep(Duration::from_millis(500)).await;
+        let mut reopened = Flow::open(scratch, workspace, &model.endpoint).await?;
+        assert_eq!(lock(&reopened.runtime.view).session.as_deref(), Some(first.as_str()));
+        assert!(texts(&lock(&reopened.runtime.view)).contains("我先看看"));
+        reopened.send("PLAIN 重开").await?;
+        reopened.finished("重开之后", 20).await?;
+        let after = lock(&model.requests).iter().rev().find(|r| has_tools(r)).cloned().unwrap();
+        eprintln!("OBS reopened tools {:?}", tool_names(&after));
+        assert!(tool_names(&after).iter().any(|t| t == "write"), "重开后还停在只出主意");
+        reopened.send("WRITE").await?;
+        let ask = reopened.asked("重开后仍然先问").await?;
+        reopened.decide(&ask, "allow").await?;
+        reopened.finished("重开后写文件", 20).await?;
+        assert!(workspace.join("made.txt").exists());
+        Ok(())
+    });
+}

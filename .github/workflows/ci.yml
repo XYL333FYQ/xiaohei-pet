@@ -84,4 +84,4 @@ jobs:
         run: node scripts/prepare-crush.mjs
 
       - name: Agent sidecar integration tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml office::sidecar_tests -- --ignored --test-threads=1 --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml office:: -- --ignored --test-threads=1 --nocapture
