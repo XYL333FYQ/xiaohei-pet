@@ -618,6 +618,10 @@ const OfficeWindowApp: React.FC<{
       if (cur.path === next.path && cur.connected === next.connected && next.revision < cur.revision) {
         return;
       }
+      if (cur.path !== next.path) {
+        // 换了文件夹，没回答的「不用问我」确认就作废：切回原来的文件夹时不该又自己弹出来
+        setConfirmFullTrustFor(null);
+      }
       if (cur.path !== next.path || cur.session !== next.session) {
         storeDraftFor(cur.path, cur.session, promptRef.current);
         let restored = next.path && next.session ? readLocal(draftKey(next.path, next.session)) || '' : '';

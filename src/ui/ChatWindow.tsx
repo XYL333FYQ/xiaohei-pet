@@ -360,6 +360,8 @@ const ChatWindowApp: React.FC<{
   draftTextRef.current = draftText;
   activeTurnRef.current = activeTurn;
   turnErrorRef.current = turnError;
+  const canRetryRef = useRef(false);
+  canRetryRef.current = canRetry;
   cloudRef.current = cloud;
   presenceRef.current = presence;
 
@@ -420,6 +422,14 @@ const ChatWindowApp: React.FC<{
       );
     }
     const next = currentText.slice(0, start) + inserted + currentText.slice(end);
+    if (next !== currentText && canRetryRef.current) {
+      // 和打字一样：输入栏的字一变，“重试”就不再是原来那条了，按钮和提示一起收掉，
+      // 否则点“重试”发出去的是原话加上刚粘贴的内容。
+      // （发送失败的卡片不收：它的“重发”用的是卡片里记下的原话，不读输入栏）
+      canRetryRef.current = false;
+      setCanRetry(false);
+      if (inserted.length === value.length) say('');
+    }
     draftTextRef.current = next;
     setDraftText(next);
     putDraft(conversationIdRef.current, next);

@@ -65,8 +65,12 @@ export function computeTargetFps(
   return 60;
 }
 
-/** 定时器提前多少毫秒醒来、再交给 rAF 对齐下一次垂直同步（留出 Windows 定时器的误差） */
-export const RAF_WAKE_LEAD_MS = 12;
+/**
+ * 定时器提前多少毫秒醒来、再交给 rAF 对齐下一次垂直同步。
+ * 要比 Windows 定时器的误差大：WebView2 用电池时不开高精度定时器，setTimeout 按 15.6ms 一跳，
+ * 最多晚到 15.6ms；提前量比这小的话，待机那一帧会错过垂直同步、晚一个刷新周期，呼吸动作一卡一卡的。
+ */
+export const RAF_WAKE_LEAD_MS = 20;
 
 /**
  * 渲染完一帧后，离下一帧还有多久才需要 rAF。
@@ -79,6 +83,32 @@ export function computeFrameWakeDelayMs(nowMs: number, nextFrameMs: number): num
   const wait = nextFrameMs - nowMs;
   if (!Number.isFinite(wait) || wait <= RAF_WAKE_LEAD_MS + 8) return 0;
   return Math.floor(wait - RAF_WAKE_LEAD_MS);
+}
+
+/**
+ * 这一帧要不要先跳过（还没到出帧时间）。
+ * 用“上一帧 + 当前帧间隔”和排好的下一帧取早的：待机 24 FPS 排到 42ms 后，
+ * 这时用户一碰（拖动、说话、动作）目标变成 60 FPS，就按 60 FPS 的节奏马上出帧，不再干等完那 42ms。
+ */
+export function shouldSkipFrame(
+  nowMs: number,
+  lastRenderMs: number | null,
+  nextFrameMs: number,
+  intervalMs: number
+): boolean {
+  if (lastRenderMs === null) return false;
+  return nowMs + 0.75 < Math.min(nextFrameMs, lastRenderMs + intervalMs);
+}
+
+/** 出完一帧后排下一帧：小数帧间隔跨刷新周期累计（60Hz 上跑 24 FPS），落后太多或提前出帧时从现在重排 */
+export function advanceNextFrameMs(
+  nowMs: number,
+  lastRenderMs: number | null,
+  nextFrameMs: number,
+  intervalMs: number
+): number {
+  if (lastRenderMs === null || nowMs - nextFrameMs > intervalMs) return nowMs + intervalMs;
+  return Math.min(nextFrameMs + intervalMs, nowMs + intervalMs);
 }
 
 /**

@@ -43,12 +43,14 @@ import {
   primeSoundEffects,
 } from './scene/soundEffects';
 import {
+  advanceNextFrameMs,
   computeFrameWakeDelayMs,
   HeadRubDetector,
   PetFSM,
   PetPointerController,
   pivotStageOrigin,
   projectScreenHitbox,
+  shouldSkipFrame,
   unprojectNdcToZ0,
 } from './scene/petFSM';
 import { createFlatSceneLights } from './scene/toonMaterial';
@@ -1159,14 +1161,13 @@ export async function bootstrapPetWindow(): Promise<void> {
     }
 
     const interval = 1000 / targetFps;
-    if (lastRenderMs !== null && nowMs + 0.75 < nextFrameMs) {
+    if (shouldSkipFrame(nowMs, lastRenderMs, nextFrameMs, interval)) {
       scheduleNextFrame(performance.now());
       return;
     }
     const elapsed = lastRenderMs === null ? 1000 / 60 : nowMs - lastRenderMs;
     // Carry the fractional frame interval across display refreshes (24 FPS on 60 Hz).
-    nextFrameMs = lastRenderMs === null || nowMs - nextFrameMs > interval
-      ? nowMs + interval : nextFrameMs + interval;
+    nextFrameMs = advanceNextFrameMs(nowMs, lastRenderMs, nextFrameMs, interval);
     lastRenderMs = nowMs;
     const rawDt = Math.min(0.05, Math.max(0.001, elapsed / 1000));
 
