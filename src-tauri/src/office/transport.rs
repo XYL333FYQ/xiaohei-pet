@@ -289,6 +289,31 @@ pub(super) fn message(raw: &Value) -> Option<DisplayMessage> {
     })
 }
 
+/// 上网查资料超过一分钟，Crush 会把它转到后台，这一步的结果只是一句英文通知；查完再送来一份报告。
+/// 记下还没送来报告的那几份。
+pub(super) fn track_research(raw: &Value, waiting: &mut Vec<String>) {
+    for part in raw["parts"].as_array().into_iter().flatten() {
+        let data = &part["data"];
+        match part["type"].as_str() {
+            Some("tool_result") => {
+                let label = data["content"]
+                    .as_str()
+                    .filter(|text| text.starts_with("Still working after "))
+                    .and_then(|text| text.split_once("this subagent moved to the background as \""))
+                    .and_then(|(_, rest)| rest.split_once('"'))
+                    .map(|(label, _)| label.to_owned());
+                if let Some(label) = label.filter(|label| !waiting.contains(label)) {
+                    waiting.push(label);
+                }
+            }
+            Some("sub_agent_report") => {
+                waiting.retain(|label| Some(label.as_str()) != data["label"].as_str());
+            }
+            _ => {}
+        }
+    }
+}
+
 /// 记录大到读不出来时，对话里放这一句，不让整个文件夹因此连不上。
 pub(super) fn unreadable_history() -> DisplayMessage {
     DisplayMessage {

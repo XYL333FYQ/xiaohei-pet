@@ -164,5 +164,7 @@ pub(super) fn read_log_tail(log_path: &Path, max_lines: usize) -> String {
 
 pub(super) fn has_workspace_config(workspace_path: &str) -> bool {
     let root = Path::new(workspace_path);
-    root.join(".crush.json").exists() || root.join("crush.json").exists()
+    [".crush.json", "crush.json", ".crushrc", "crushrc"]
+        .iter()
+        .any(|name| root.join(name).exists())
 }

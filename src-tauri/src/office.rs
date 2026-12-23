@@ -296,6 +296,12 @@ pub struct OfficeView {
     busy: bool,
     #[serde(skip)]
     completed: bool,
+    /// 上网查资料超过一分钟会转到后台：这里记着还有哪几份没查完。
+    #[serde(skip)]
+    research: Vec<String>,
+    /// 手上的活停了，在等后台查完。查完 Crush 会自己接着做，那一轮没有我们给的编号。
+    #[serde(skip)]
+    awaiting_research: bool,
     problem: Option<String>,
     revision: u64,
     #[serde(default)]
@@ -318,21 +324,32 @@ impl OfficeView {
     }
 
     fn finish_run(&mut self, run: &mut Option<String>, payload: &Value) -> Option<&'static str> {
-        let event_id = payload["run_id"].as_str()?;
-        if run
-            .as_deref()
-            .map_or(!self.busy, |expected| expected != event_id)
-        {
-            return None;
+        match payload["run_id"].as_str().filter(|id| !id.is_empty()) {
+            Some(event_id) => {
+                if run
+                    .as_deref()
+                    .map_or(!self.busy, |expected| expected != event_id)
+                {
+                    return None;
+                }
+            }
+            None if self.awaiting_research => {}
+            None => return None,
         }
         *run = None;
-        self.busy = false;
-        self.permissions.clear();
-        self.questions.clear();
         let error = payload["error"].as_str().filter(|s| !s.is_empty());
         // 说到一半点停止时，Crush 报的是 Go 的 “context canceled”，cancelled 却不是 true
         let cancelled = payload["cancelled"].as_bool() == Some(true)
             || error.is_some_and(|text| text.contains("context canceled"));
+        self.awaiting_research = !self.research.is_empty() && error.is_none() && !cancelled;
+        if self.awaiting_research {
+            // 资料还在后台查，查完它会自己接着写文件：这时不能说“做完了”
+            return Some("");
+        }
+        self.research.clear();
+        self.busy = false;
+        self.permissions.clear();
+        self.questions.clear();
         self.problem = error.filter(|_| !cancelled).map(str::to_owned);
         self.completed = self.problem.is_none() && !cancelled;
         Some(if self.completed {
@@ -519,6 +536,8 @@ impl OfficeRuntime {
                 .any(|s| Some(&s.id) == selected.as_ref() && s.is_busy);
             if !view.busy {
                 *lock(&self.run) = None;
+                view.research.clear();
+                view.awaiting_research = false;
             } else {
                 view.completed = false;
             }
@@ -833,8 +852,8 @@ async fn change_trust(runtime: &OfficeRuntime, trust: Trust) -> Result<(), Strin
     }
     if let Err(error) = apply_trust(runtime, trust).await {
         if set_permission_mode(runtime, old).await.is_err() {
-            runtime.stop();
-            lock(&runtime.view).connected = false;
+            // 说不清那边现在是哪一档，只能断开；断开后要能马上点「重新连接」
+            disconnect(runtime, "整理文件那边没有回应，已经断开了。点「重新连接」可以接着之前的对话。");
         }
         return Err(error);
     }
@@ -846,8 +865,24 @@ async fn change_trust(runtime: &OfficeRuntime, trust: Trust) -> Result<(), Strin
             let _ = allow_step(runtime, &permission).await;
         }
     }
-    write_json(&runtime.trust_file(), &trust)
-        .map_err(|e| format!("已经改好了，但没能记住，下次打开要再选一次。{e}"))
+    write_json(&runtime.trust_file(), &trust).map_err(|e| {
+        // 没存上就把旧的也去掉：不能让收紧过的档位下次又悄悄放开
+        let _ = fs::remove_file(runtime.trust_file());
+        format!("已经改好了，但没能记住，下次打开要再选一次。{e}")
+    })
+}
+
+/// 主动断开，并把界面收拾到能重新连接的样子：还留着“正在做”或没点的卡片，所有按钮都会是灰的。
+fn disconnect(runtime: &OfficeRuntime, problem: &str) {
+    runtime.stop();
+    let mut view = lock(&runtime.view);
+    *lock(&runtime.run) = None;
+    view.connected = false;
+    view.busy = false;
+    view.completed = false;
+    view.permissions.clear();
+    view.questions.clear();
+    view.problem = Some(problem.into());
 }
 
 /// 放行一步，并把它的卡片收起来。
@@ -997,6 +1032,7 @@ fn record_event(
     let event_type = event["type"].as_str();
     match event_type {
         Some("message") if is_current => {
+            transport::track_research(payload, &mut view.research);
             if let Some(message) = display_message(payload) {
                 if let Some(current) = view.messages.iter_mut().find(|m| m.id == message.id) {
                     *current = message;
@@ -1085,7 +1121,9 @@ fn apply_event(app: &AppHandle, runtime: &Arc<OfficeRuntime>, event: &Value) {
             drop(view);
             let (app, runtime) = (app.clone(), runtime.clone());
             tauri::async_runtime::spawn(async move {
-                if allow_step(&runtime, &permission).await.is_err() {
+                if allow_step(&runtime, &permission).await.is_err()
+                    && !runtime.closed.load(Ordering::Acquire)
+                {
                     // 没放行成功就老实弹卡片，不能让任务干等
                     lock(&runtime.view).permissions.push(permission);
                     broadcast(&app, &runtime);
@@ -1448,6 +1486,8 @@ fn begin_run(runtime: &OfficeRuntime) -> String {
     *lock(&runtime.run) = Some(run.clone());
     view.busy = true;
     view.completed = false;
+    view.research.clear();
+    view.awaiting_research = false;
     view.problem = None;
     run
 }
@@ -1689,6 +1729,13 @@ pub async fn office_cancel(
         .clone()
         .ok_or("还没选中对话")?;
     let id = identifier(&selected)?;
+    // 先排好强制断开：那边卡死时，连“停止”这句话也送不到
+    let stopping = lock(&runtime.run).clone();
+    let stuck = runtime.clone();
+    tauri::async_runtime::spawn(async move {
+        sleep(STOP_PATIENCE).await;
+        force_stop(&app, &stuck, stopping.as_deref());
+    });
     runtime
         .transport
         .json(
@@ -1696,13 +1743,8 @@ pub async fn office_cancel(
             &runtime.route(&format!("/agent/sessions/{id}/cancel")),
             None,
         )
-        .await?;
-    let stopping = lock(&runtime.run).clone();
-    tauri::async_runtime::spawn(async move {
-        sleep(STOP_PATIENCE).await;
-        force_stop(&app, &runtime, stopping.as_deref());
-    });
-    Ok(())
+        .await
+        .map(|_| ())
 }
 
 /// 点了停止却一直停不下来（比如命令卡死）：断开办公助手，别让用户只能重启小黑。
@@ -1711,18 +1753,10 @@ fn force_stop(app: &AppHandle, runtime: &OfficeRuntime, run: Option<&str>) {
     if runtime.closed.load(Ordering::Acquire) || !runtime.working() || lock(&runtime.run).as_deref() != run {
         return;
     }
-    runtime.stop();
-    {
-        let mut view = lock(&runtime.view);
-        *lock(&runtime.run) = None;
-        view.connected = false;
-        view.busy = false;
-        view.completed = false;
-        view.permissions.clear();
-        view.questions.clear();
-        view.problem =
-            Some("任务一直停不下来，已经强制断开了。点「重新连接」可以接着之前的对话。".into());
-    }
+    disconnect(
+        runtime,
+        "任务一直停不下来，已经强制断开了。点「重新连接」可以接着之前的对话。",
+    );
     broadcast(app, runtime);
     notify_companion(app, "");
 }
@@ -1834,6 +1868,46 @@ mod tray_tests {
             assert_eq!(saved(), Trust::Ask, "{broken}");
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn background_research_keeps_the_task_running_until_it_is_written_up() {
+        let tool = |id: &str, text: &str| json!({"type":"message","payload":{"payload":{
+            "id":id,"session_id":"s1","role":"tool","parts":[{"type":"tool_result","data":{"content":text}}]}}});
+        let notice = "Still working after 1m0s, so this subagent moved to the background as \"agentic_fetch-1\". Its report arrives";
+        let report = json!({"type":"message","payload":{"payload":{
+            "id":"m9","session_id":"s1","role":"user","parts":[{"type":"sub_agent_report","data":{"label":"agentic_fetch-1","output":"查到了"}}]}}});
+        let done = |id: Option<&str>, error: &str| {
+            json!({"type":"run_complete","payload":{"payload":{"session_id":"s1","run_id":id,"error":error}}})
+        };
+        let start = || OfficeView { session: Some("s1".into()), busy: true, ..Default::default() };
+
+        let (mut view, mut run) = (start(), Some("r1".to_string()));
+        record_event(&mut view, &mut run, &tool("m1", notice));
+        record_event(&mut view, &mut run, &tool("m1", notice));
+        assert_eq!(record_event(&mut view, &mut run, &done(Some("r1"), "")), Some(""));
+        assert!(view.busy && !view.completed, "资料还没查完就说做完了");
+        record_event(&mut view, &mut run, &report);
+        assert_eq!(record_event(&mut view, &mut run, &done(None, "")), Some("completed"));
+        assert!(!view.busy && view.completed);
+
+        // 查完得早，赶在这一轮结束之前：照平常的算
+        let (mut view, mut run) = (start(), Some("r1".to_string()));
+        record_event(&mut view, &mut run, &tool("m1", notice));
+        record_event(&mut view, &mut run, &report);
+        assert_eq!(record_event(&mut view, &mut run, &done(Some("r1"), "")), Some("completed"));
+
+        // 出错就是出错，不能一直等下去；平时没有编号的完成事件照旧不理
+        let (mut view, mut run) = (start(), Some("r1".to_string()));
+        record_event(&mut view, &mut run, &tool("m1", notice));
+        assert_eq!(record_event(&mut view, &mut run, &done(None, "")), None);
+        assert_eq!(record_event(&mut view, &mut run, &done(Some("r1"), "offline")), Some("failed"));
+        assert!(!view.busy && view.research.is_empty());
+
+        // 文件里碰巧写着这句话，不算
+        let (mut view, mut run) = (start(), Some("r1".to_string()));
+        record_event(&mut view, &mut run, &tool("m1", "日志：moved to the background as \"x\"."));
+        assert_eq!(record_event(&mut view, &mut run, &done(Some("r1"), "")), Some("completed"));
     }
 
     #[test]

@@ -1335,8 +1335,8 @@ const OfficeWindowApp: React.FC<{
                 color: 'var(--text-primary)',
               }}
             >
-              ⚠️ 这个文件夹里有 <code className="font-mono">.crush.json</code> /{' '}
-              <code className="font-mono">crush.json</code>（它能改变小黑在这里的做法），确认是你信得过的文件夹，再允许她动手。
+              ⚠️ 这个文件夹里有 <code className="font-mono">.crush.json</code> 或{' '}
+              <code className="font-mono">.crushrc</code> 这类设置文件（能改变小黑在这里的做法），确认是你信得过的文件夹，再允许她动手。
             </div>
           )}
 

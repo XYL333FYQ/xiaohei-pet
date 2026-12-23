@@ -238,6 +238,20 @@ fn answer(
     let text = last_user_text(&request);
     let round = rounds(&request);
     let json_mime = "application/json";
+    // 上网查资料的小帮手：它手里只有查网页的工具。故意查一分多钟，让 Crush 把它转到后台
+    if tool_names(&request).iter().any(|t| t == "web_search") {
+        stream_start(&mut socket);
+        for _ in 0..66 {
+            if !active.load(Ordering::Acquire) || write!(socket, ": keep-alive\n\n").and_then(|()| socket.flush()).is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        let _ = write!(socket, "{}{}data: [DONE]\n\n",
+            chunk(json!({"role":"assistant","content":"QA-FOUND-END 查到了"}), Value::Null),
+            chunk(json!({}), json!("stop")));
+        return;
+    }
     let attempts = lock(log)
         .iter()
         .filter(|r| has_tools(r) && last_user_text(r) == text)
@@ -345,6 +359,10 @@ fn answer(
             vec![("no_such_tool", "{}".to_owned())]
         } else if marker("BIGEDIT") {
             vec![("view", json!({"file_path":folder.join("novel.txt"),"limit":5}).to_string())]
+        } else if marker("RESEARCH") {
+            vec![("agentic_fetch", json!({"prompt":"查一查"}).to_string())]
+        } else if marker("FOUND") {
+            vec![("write", write_args(&folder.join("资料.txt"), "查到了"))]
         } else if marker("SHELL") {
             vec![("bash", json!({"command":"del made.txt","description":"删除文件"}).to_string())]
         } else {
@@ -956,6 +974,26 @@ fn agent_edits_a_big_text_file_without_losing_the_connection() {
         let reopened = Flow::open(scratch, workspace, &model.endpoint).await?;
         assert!(texts(&lock(&reopened.runtime.view)).contains("BIGEDIT"));
         reopened.runtime.stop();
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore = "needs pnpm run prepare:crush; uses only a loopback mock model"]
+fn agent_is_not_done_while_research_runs_in_the_background() {
+    with_crush(async |flow, model, _scratch, workspace| {
+        change_trust(&flow.runtime, Trust::Full).await?;
+        let started = Instant::now();
+        flow.send("RESEARCH").await?;
+        let view = flow.until("说做完了，或者资料写好了", 120, |v| !v.busy).await?;
+        eprintln!("OBS RESEARCH secs={:?} problem={:?} completed={} texts={}", started.elapsed(), view.problem, view.completed, texts(&view));
+        eprintln!("OBS RESEARCH results={:?}", model.agent_requests("RESEARCH").last().map(tool_results));
+        assert!(started.elapsed() > Duration::from_secs(60), "没等到转后台那一步");
+        assert!(workspace.join("资料.txt").exists(), "资料还没写好就说做完了");
+        assert!(view.completed && flow.cards == 0, "{:?}", view.problem);
+        // 之后还能接着用
+        flow.send("PLAIN").await?;
+        assert!(flow.finished("接着用", 20).await?.completed);
         Ok(())
     });
 }
