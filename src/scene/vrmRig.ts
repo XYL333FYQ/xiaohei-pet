@@ -224,6 +224,15 @@ export function skirtRadiusAt(dy: number, front: number): number {
   return 1 / Math.sqrt((c / fr) ** 2 + (sn / side) ** 2);
 }
 
+/**
+ * 挥手、敬礼、指东西这类手势抬起来 / 放下去各用多久（秒）。
+ * 以前只靠每帧追 35% 的阻尼：第一帧就追掉三分之一，手臂一帧从身侧甩到水平，看着像瞬移。
+ */
+export const ARM_GESTURE_RAISE_SEC = 0.4;
+export const ARM_GESTURE_LOWER_SEC = 0.46;
+/** 抬手时小臂比上臂早到位的倍数：先弯手肘再抬胳膊，半路上不会伸直成一字平举 */
+const ARM_GESTURE_ELBOW_LEAD = 1.35;
+
 const PHYSICS_LOCKED_ANIMS = new Set<BaseAnimType>([
   'sit',
   'drag',
@@ -435,6 +444,19 @@ function hasExplicitArmOverride(pose: ResolvedPose, side: 'left' | 'right'): boo
   );
 }
 
+type JointOffset = ResolvedPose['left_shoulder'];
+const sameJoint = (a: JointOffset, b: JointOffset): boolean =>
+  a === b || ((a?.pitch ?? 0) === (b?.pitch ?? 0) && (a?.yaw ?? 0) === (b?.yaw ?? 0) && (a?.roll ?? 0) === (b?.roll ?? 0));
+/** 这只手要摆的手势和上一帧是不是同一个（每帧都会收到新的姿态对象，所以比内容） */
+function sameArmGesture(a: ResolvedPose, b: ResolvedPose, side: 'left' | 'right'): boolean {
+  return (
+    a[`${side}_arm`] === b[`${side}_arm`] &&
+    sameJoint(a[`${side}_shoulder`], b[`${side}_shoulder`]) &&
+    sameJoint(a[`${side}_elbow`], b[`${side}_elbow`]) &&
+    sameJoint(a[`${side}_wrist`], b[`${side}_wrist`])
+  );
+}
+
 interface InternalVrmAdapterOptions {
   preloadedVrmas?: Map<string, VRMAnimation>;
   loadVrma?: (clipId: string) => Promise<VRMAnimation | null>;
@@ -514,6 +536,13 @@ function createVrmRigAdapter(
   const finalBaseQuats = new Map<THREE.Object3D, THREE.Quaternion>();
   const smoothedOutputQuats = new Map<THREE.Object3D, THREE.Quaternion>();
   const vrmaQuats = new Map<THREE.Object3D, THREE.Quaternion>();
+  /** 手势换了的那一刻手臂停在哪，过渡从这里出发 */
+  const gestureFromQuats = new Map<THREE.Object3D, THREE.Quaternion>();
+  for (const bone of [...armBoneMap.left, ...armBoneMap.right]) gestureFromQuats.set(bone, bone.quaternion.clone());
+  /** 手势过渡走到哪了（0..1），1 = 没在过渡 */
+  const gestureBlend = { left: 1, right: 1 };
+  /** 护脸、防 T 字的修正这一帧用几成力 */
+  const correctionShare = { left: 1, right: 1 };
   const hipsRestPos = bones.hips?.position.clone() ?? null;
   for (const bone of trackedHumanoidBones) {
     humanoidRestQuats.set(bone, bone.quaternion.clone());
@@ -581,6 +610,7 @@ function createVrmRigAdapter(
   let motion: RigMotion = { seatSupport: chair ? 'floor' : 'window', progress: 0, airSpeed: 0, impact: 0, facing: 1 };
   let seated = 0;
   let seatContact = 0;
+  let risingToThink = false;
   let seatSettleT = -1;
   let seatSettle = 0;
   let walkPosition = 0;
@@ -592,6 +622,9 @@ function createVrmRigAdapter(
 
   let currentAnim: BaseAnimType = 'idle';
   let currentPose: ResolvedPose = clampPoseInput();
+  /** 上一帧手臂用的姿态和动作，用来认出“手势换了”“不托腮了” */
+  let armPose: ResolvedPose = currentPose;
+  let armAnim: BaseAnimType = currentAnim;
 
   // 以自然待机姿态填充 idleRestQuats，防止局部骨骼 VRMA 片段暴露原始 T-pose
   sampleHumanoidMotion(
@@ -870,7 +903,8 @@ function createVrmRigAdapter(
     // 睡觉：先站着揉眼睛打哈欠，过一会儿坐下来（地上坐椅子、窗沿上坐窗沿）低头打盹
     const dozing = currentAnim === 'sleep' && animElapsed >= SLEEP_SIT_AFTER_SEC;
     const sitting = (currentAnim === 'sit' || dozing) && supported;
-    const leaving = currentAnim === 'sit' || currentAnim === 'idle' || currentAnim === 'sleep';
+    // 坐着时来了问题要站起来想，也得慢慢撑起来，不能一下弹直
+    const leaving = currentAnim === 'sit' || currentAnim === 'idle' || currentAnim === 'sleep' || currentAnim === 'thinking';
     // 坐下、起身各约 0.8 秒，看得清弯腿、落座、撑起来的过程
     seated = supported && leaving
       ? THREE.MathUtils.clamp(seated + (sitting ? dt / SIT_DOWN_SEC : -dt / STAND_UP_SEC), 0, 1)
@@ -894,7 +928,10 @@ function createVrmRigAdapter(
     idleDriftWeight = dt > 0 ? THREE.MathUtils.damp(idleDriftWeight, driftTarget, 2.5, dt) : idleDriftWeight;
     walkLook = dt > 0 ? THREE.MathUtils.damp(walkLook, anim === 'walk' ? 1 : 0, 6, dt) : anim === 'walk' ? 1 : 0;
     const physicsLocked = PHYSICS_LOCKED_ANIMS.has(anim) || seatBlend > 0.01;
-    if (physicsLocked) {
+    // 坐着时来了问题、正撑起来想，回答就到了还要跳舞：先记着，站稳了再跳，不能丢掉
+    if (seated <= 0 || sitting) risingToThink = false;
+    else if (currentAnim === 'thinking') risingToThink = true;
+    if (physicsLocked && (PHYSICS_LOCKED_ANIMS.has(anim) || !risingToThink)) {
       overrideClipId = null;
       overrideFadeSec = undefined;
     }
@@ -999,6 +1036,29 @@ function createVrmRigAdapter(
       );
     }
 
+    // 手势刚换（开始挥手、挥完放下、换成敬礼）：记下手臂现在的位置，从这里慢慢加速过去。
+    // 想完了把托腮的手放下来也一样；但被拎起来、掉下去要马上变，不等它慢慢放
+    const doneThinking = armAnim === 'thinking' && (anim === 'idle' || anim === 'sit');
+    for (const side of ['left', 'right'] as const) {
+      const overridden = side === 'left' ? leftOverride : rightOverride;
+      if (immediateVrmaInit) {
+        gestureBlend[side] = 1;
+        continue;
+      }
+      if (doneThinking || !sameArmGesture(armPose, currentPose, side)) {
+        gestureBlend[side] = 0;
+        for (const bone of armBoneMap[side]) gestureFromQuats.get(bone)?.copy(smoothedOutputQuats.get(bone)!);
+      }
+      if (gestureBlend[side] < 1) {
+        gestureBlend[side] = Math.min(
+          1,
+          gestureBlend[side] + dt / (overridden ? ARM_GESTURE_RAISE_SEC : ARM_GESTURE_LOWER_SEC)
+        );
+      }
+    }
+    armPose = currentPose;
+    armAnim = anim;
+
     // 3. 分层合成底部姿态到 finalBaseQuats，并施加自适应平滑阻尼以消除动作切换瞬间的骨骼抽搐
     const outSpeed = anim === 'walk' || anim === 'stumble' ? 32 : 26;
     const outAlpha = !immediateVrmaInit && dt > 0 ? 1 - Math.exp(-outSpeed * dt) : 1;
@@ -1025,6 +1085,15 @@ function createVrmRigAdapter(
         }
       }
 
+      const armSide = armBoneMap.left.includes(bone) ? 'left' : armBoneMap.right.includes(bone) ? 'right' : null;
+      if (armSide && gestureBlend[armSide] < 1) {
+        const from = gestureFromQuats.get(bone)!;
+        const forearm = bone === bones[`${armSide}LowerArm`] || bone === bones[`${armSide}Hand`];
+        const lead = forearm && (armSide === 'left' ? leftOverride : rightOverride) ? ARM_GESTURE_ELBOW_LEAD : 1;
+        tmpQuat.copy(finalQ);
+        finalQ.copy(from).slerp(tmpQuat, easeMotion(gestureBlend[armSide] * lead));
+      }
+
       if (outAlpha >= 0.999) {
         smoothQ.copy(finalQ);
       } else {
@@ -1045,6 +1114,9 @@ function createVrmRigAdapter(
       // 所以之后整棵树一直是同步的，不用每个修正、以及修正之后再各刷一遍整棵树（以前每帧多刷 3 次，约 700 个节点）。
       root.updateWorldMatrix(true, true);
       syncRootInverse();
+      // 手势放下的那半秒里慢慢加上修正：手还举在脸旁边就全力“往下压、往里收”，会一帧把手甩到身前
+      correctionShare.left = easeMotion(gestureBlend.left) ** 2;
+      correctionShare.right = easeMotion(gestureBlend.right) ** 2;
       keepArmsOutOfTPose(dt, { left: leftOverride, right: rightOverride });
       keepHandsOffFace(dt, vrmaWeight, !!def?.handsNearFace, { left: leftOverride, right: rightOverride });
       // 坐着时裙摆摊在腿上，手本来就放在腿上，不用往外推
@@ -1328,6 +1400,8 @@ function createVrmRigAdapter(
         : splitTarget[side];
     }
     const target = tPoseSharedTargets(tPoseRaw.left, tPoseRaw.right, tPoseEligible.left, tPoseEligible.right);
+    target.left *= correctionShare.left;
+    target.right *= correctionShare.right;
     // 两只手都侧伸时，“往上抬还是往前收”也左右一样（取朝前少的那只）：
     // relax 里右手比左手多朝前一点，各算各的就一只抬成 V、另一只折在胸前
     // 正在快速抬起 / 放下的胳膊不往里弯手肘（两只手都侧伸时取快的那只，左右一样）
@@ -1390,14 +1464,15 @@ function createVrmRigAdapter(
     if ((allow || weight <= 0.001) && faceGuard.left < 1e-3 && faceGuard.right < 1e-3) return;
     const alpha = dt > 0 ? 1 - Math.exp(-14 * dt) : 1;
     for (const side of ['left', 'right'] as const) {
-      const need = allow || skip[side] || weight <= 0.001 ? 0 : faceDropAngle(side) * weight;
+      const strength = weight * correctionShare[side];
+      const need = allow || skip[side] || weight <= 0.001 ? 0 : faceDropAngle(side) * strength;
       // 往下压要快（别让手先盖住脸），松开回原位慢一点
       const rate = need > faceGuard[side] ? alpha : alpha * 0.45;
       faceGuard[side] += (need - faceGuard[side]) * rate;
       if (faceGuard[side] > 1e-3) {
         rotateUpperArmDown(side, faceGuard[side]);
         // 再查一遍，单步小角度近似不够时补齐，保证这一帧就不挡脸
-        const rest = allow || skip[side] ? 0 : faceDropAngle(side) * weight;
+        const rest = allow || skip[side] ? 0 : faceDropAngle(side) * strength;
         if (rest > 0.01) {
           rotateUpperArmDown(side, rest);
           faceGuard[side] += rest;

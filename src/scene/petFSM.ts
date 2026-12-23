@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { BoneController } from './boneController';
+import { BASE_ANIM_TO_VRMA } from './animationRegistry';
 import type { FormCoordinator } from './formCoordinator';
 import type { HeixiuEffect } from './heixiuEffect';
 import type {
@@ -28,6 +29,9 @@ export interface PetFSMDeps {
 
 const MAX_FRAME_DT = 0.1;
 const IDLE_THROTTLE_SEC = 10;
+const PETTING_SEC = 1.6;
+/** 待机、走路、打盹自带的片段；除此之外的片段在放，就是在跳舞或表演 */
+const BASE_CLIP_IDS = new Set(Object.values(BASE_ANIM_TO_VRMA));
 const RAPID_CLICK_WINDOW_MS = 1400;
 const RAPID_CLICK_THRESHOLD = 4;
 const DEFAULT_VIEWPORT_W = 1280;
@@ -362,6 +366,7 @@ export class PetFSM {
   private setBaseAnimSafe(anim: BaseAnimType): void {
     const prev = this.baseAnim;
     this.baseAnim = anim;
+    if (prev === 'sleep' && anim !== 'sleep') this.boneController.clearFlash();
     if (!this.motionAnimation) this.formCoordinator.getAdapter()?.setBaseAnim(anim);
     if (!this.externalPoseActive && !this.thinkingActive && this.state === 'idle') {
       if (anim === 'sleep' && prev !== 'sleep') {
@@ -459,6 +464,11 @@ export class PetFSM {
   setDesktopAnimation(anim?: BaseAnimType): void {
     if (this.motionAnimation === anim) return;
     this.motionAnimation = anim;
+    if (anim === 'drag') {
+      // 正摸着头就被拎起来：享受的表情和“好舒服”马上收掉，不能一边吃惊一边挂着
+      if (this.state === 'petting') this.finishReaction();
+      this.boneController.clearFlash();
+    }
     this.formCoordinator.getAdapter()?.setBaseAnim(anim ?? this.baseAnim);
     this.notifyActivity();
   }
@@ -472,6 +482,7 @@ export class PetFSM {
     if (active) {
       this.idleSec = 0;
       this.boneController.clearGaze();
+      this.boneController.clearFlash();
     }
   }
 
@@ -556,14 +567,28 @@ export class PetFSM {
     this.screenY = clampFinite(screenY, 0, this.viewportHeight, this.groundY);
   }
 
+  /** 正在说话、跳舞、演动作（导演安排的，或设置里点的预览） */
+  private isPerforming(): boolean {
+    if (this.externalPoseActive) return true;
+    if (this.state !== 'idle') return false;
+    const clip = this.formCoordinator.getAdapter()?.getActiveClip?.();
+    return Boolean(clip && !BASE_CLIP_IDS.has(clip));
+  }
+
   onPetHead(): void {
     if (this.disposed || this.thinkingActive) {
       return;
     }
     this.idleSec = 0;
+    if (this.isPerforming() || this.baseAnim === 'sleep') {
+      // 舞照跳、觉照睡，只眯眼、抖耳朵、冒爱心；动作、姿势和它举的牌子都不碰
+      this.onSound?.('pet');
+      this.boneController.flashExpression('happy_squint', 'twitch', PETTING_SEC);
+      return;
+    }
     this.heixiu.setSignText('好舒服');
     this.state = 'petting';
-    this.stateTimer = 1.6;
+    this.stateTimer = PETTING_SEC;
     this.onSound?.('pet');
 
     const keepAnim: BaseAnimType = this.baseAnim === 'sit' ? 'sit' : 'idle';
@@ -677,6 +702,15 @@ export class PetFSM {
     }
   }
 
+  /** 摸头、打招呼这些反应演完：原来坐着的继续坐着（和菜单里“起来走走”对得上），别的回到站着 */
+  private finishReaction(): void {
+    this.state = 'idle';
+    this.setBaseAnimSafe(this.cornerMini || this.baseAnim === 'sit' ? 'sit' : 'idle');
+    this.boneController.setTargetPose(undefined);
+    this.formCoordinator.getAdapter()?.stopClip?.();
+    this.heixiu.setSignText(undefined);
+  }
+
   step(rawDt: number): void {
     if (
       this.disposed ||
@@ -710,13 +744,7 @@ export class PetFSM {
       case 'startled':
       case 'ai_action': {
         this.stateTimer -= dt;
-        if (this.stateTimer <= 0) {
-          this.state = 'idle';
-          this.setBaseAnimSafe(this.cornerMini ? 'sit' : 'idle');
-          this.boneController.setTargetPose(undefined);
-          this.formCoordinator.getAdapter()?.stopClip?.();
-          this.heixiu.setSignText(undefined);
-        }
+        if (this.stateTimer <= 0) this.finishReaction();
         break;
       }
       case 'idle':
