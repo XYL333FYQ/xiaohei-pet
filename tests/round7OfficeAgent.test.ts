@@ -208,7 +208,7 @@ describe('整理文件：从头走到尾', () => {
 });
 
 describe('整理文件：信任档位和对话', () => {
-  it('三档来回切；「不用问我」先确认；忙的时候都切不了', async () => {
+  it('三档来回切；「不用问我」先确认；忙的时候换不了「只出主意」和对话', async () => {
     await openConnected();
     const trust = (t: string) => $<HTMLButtonElement>(`[data-trust="${t}"]`)!;
     trust('plan').click();

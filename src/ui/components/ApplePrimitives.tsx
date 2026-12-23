@@ -246,6 +246,8 @@ export const AppleSwitch: React.FC<AppleSwitchProps> = ({
 interface SegmentedOption<T extends string> {
   value: T;
   label: string;
+  /** 只有这一项现在不能选 */
+  disabled?: boolean;
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -294,6 +296,7 @@ export function SegmentedControl<T extends string>({
         return;
     }
     e.preventDefault();
+    if (options[next].disabled) return;
     buttonRefs.current[next]?.focus();
     if (options[next].value !== value) onChange(options[next].value);
   };
@@ -322,7 +325,7 @@ export function SegmentedControl<T extends string>({
             aria-selected={active}
             aria-pressed={active}
             tabIndex={idx === tabStop ? 0 : -1}
-            disabled={disabled}
+            disabled={disabled || opt.disabled}
             {...(dataPrefix ? { [`data-${dataPrefix}`]: opt.value } : {})}
             onClick={() => onChange(opt.value)}
             className="whitespace-nowrap rounded-[8px] px-2 py-1.5 text-[12px] transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50"

@@ -12,6 +12,8 @@ export interface ApprovalDetails {
   diff: DiffLine[] | null;
   /** 太长没显示出来的行数 */
   hiddenLines: number;
+  /** 内容太长，后台只给了一部分（大文件只留改动附近的几行） */
+  shortened: boolean;
 }
 
 export interface DiffLine {
@@ -98,6 +100,7 @@ export function approvalDetails(request: { tool_name?: string; description?: str
     file: file && visibleText(file),
     diff: compared && compared.diff.length ? compared.diff : null,
     hiddenLines: compared?.hiddenLines ?? 0,
+    shortened: params.shortened === true,
   };
 }
 

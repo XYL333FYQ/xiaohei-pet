@@ -33,12 +33,22 @@ use tokio::{
     time::sleep,
 };
 use transport::{
-    identifier, message as display_message, prompt_body, DisplayMessage, SseFrames, Transport,
+    card_permission, identifier, message as display_message, prompt_body, DisplayMessage, SseFrames,
+    Transport,
 };
 use uuid::Uuid;
 
 const CRUSH_VERSION: &str = "0.102.0";
 const OFFICE_CREDENTIAL: &str = "office-provider";
+/// 派小帮手的工具都关掉。小帮手干活时窗口里看不到它在做什么；它要动手前问的那句也不会弹出来，
+/// 任务就一直干等；超过一分钟还会转到后台，窗口说“做完了”，文件却还在改。让小黑自己一步步做。
+const HELPER_TOOLS: [&str; 5] = [
+    "agent",
+    "agent_dispatch",
+    "agent_send",
+    "agent_status",
+    "agent_stop",
+];
 const HISTORY_LIMIT: usize = 240;
 const MESSAGE_THROTTLE: Duration = Duration::from_millis(60);
 /// “做完了”先到、最后一句话后到时，最多等这么久。
@@ -235,6 +245,7 @@ fn provider_configuration(profile: &ProviderProfile, model: &str) -> Value {
         "id": model, "name": model, "context_window": window, "default_max_tokens": reply
     });
     json!({
+        "options": { "disabled_tools": HELPER_TOOLS },
         "providers": {
             "xiaohei": {
                 "name": "Xiaohei", "type": "completions", "base_url": profile.base_url,
@@ -359,6 +370,11 @@ impl OfficeRuntime {
         let _ = lock(&self.job).take();
     }
 
+    /// 这个文件夹上次选的是哪一档。
+    fn trust_file(&self) -> PathBuf {
+        self.data_dir.join("xiaohei-trust.json")
+    }
+
     fn working(&self) -> bool {
         let view = lock(&self.view);
         view.busy || !view.permissions.is_empty() || !view.questions.is_empty()
@@ -426,17 +442,24 @@ impl OfficeRuntime {
                     &self.route(&format!("/sessions/{id}/messages")),
                     None,
                 )
-                .await?;
-            let mut messages: Vec<_> = value
-                .as_array()
-                .into_iter()
-                .flatten()
-                .rev()
-                .filter_map(display_message)
-                .take(HISTORY_LIMIT)
-                .collect();
-            messages.reverse();
-            messages
+                .await;
+            match value {
+                Ok(value) => {
+                    let mut messages: Vec<_> = value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .rev()
+                        .filter_map(display_message)
+                        .take(HISTORY_LIMIT)
+                        .collect();
+                    messages.reverse();
+                    messages
+                }
+                // 旧对话大到读不出来，不能让整个文件夹从此连不上：对话照样能接着说
+                Err(e) if e == transport::TOO_LONG => vec![transport::unreadable_history()],
+                Err(e) => return Err(e),
+            }
         };
         {
             let mut view = lock(&self.view);
@@ -754,7 +777,8 @@ async fn connect_workspace(
     runtime.attach_workspace().await?;
     let stream = runtime.subscribe().await?;
     runtime.restore().await?;
-    reset_trust(&runtime).await?;
+    let saved = read_json(&runtime.trust_file()).unwrap_or_default();
+    apply_trust(&runtime, saved).await?;
     write_json(&state.dir.join("workspace.json"), &path)?;
     *lock(&state.last_workspace) = Some(path);
     *lock(&state.active) = Some(runtime.clone());
@@ -768,20 +792,89 @@ async fn connect_workspace(
     Ok(snapshot)
 }
 
-/// 刚连上时界面显示的是「动手前问我」，办公助手那边也要真的在这一档：
-/// 它会记住上次选的 plan，不改回来就会变成界面说能动手、实际只会出主意。
-async fn reset_trust(runtime: &OfficeRuntime) -> Result<(), String> {
-    for (route, body) in [
-        ("/permissions/mode", json!({ "mode": "normal" })),
-        ("/agent/main", json!({ "agent_id": "coder" })),
-    ] {
+/// 让 Crush 真的进到这一档，界面跟着一起变。任务在做的时候 Crush 不让换“动手的人”，
+/// 所以那时只能在「先问我」和「不用问我」之间换。
+async fn apply_trust(runtime: &OfficeRuntime, trust: Trust) -> Result<(), String> {
+    set_permission_mode(runtime, trust).await?;
+    if !runtime.working() {
+        let agent = if trust == Trust::Plan { "plan" } else { "coder" };
         runtime
             .transport
-            .json(Method::POST, &runtime.route(route), Some(body))
+            .json(
+                Method::POST,
+                &runtime.route("/agent/main"),
+                Some(json!({ "agent_id": agent })),
+            )
             .await?;
     }
-    lock(&runtime.view).trust = Trust::Ask;
+    lock(&runtime.view).trust = trust;
     Ok(())
+}
+
+async fn set_permission_mode(runtime: &OfficeRuntime, trust: Trust) -> Result<(), String> {
+    let mode = if trust == Trust::Full { "sysadmin" } else { "normal" };
+    runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route("/permissions/mode"),
+            Some(json!({ "mode": mode })),
+        )
+        .await
+        .map(|_| ())
+}
+
+/// 用户选了另一档。选好的档位按文件夹记住：以前每次重开小黑、换模型、换文件夹都会悄悄回到
+/// 「先问我」，用户以为开着「不用问我」，改一点东西就被问一次。
+async fn change_trust(runtime: &OfficeRuntime, trust: Trust) -> Result<(), String> {
+    let old = lock(&runtime.view).trust;
+    if runtime.working() && (trust == Trust::Plan) != (old == Trust::Plan) {
+        return Err("等这个任务做完，再换成别的".into());
+    }
+    if let Err(error) = apply_trust(runtime, trust).await {
+        if set_permission_mode(runtime, old).await.is_err() {
+            runtime.stop();
+            lock(&runtime.view).connected = false;
+        }
+        return Err(error);
+    }
+    if trust == Trust::Full {
+        // 正等着点头的那几步也不用再点了
+        let waiting = lock(&runtime.view).permissions.clone();
+        for permission in waiting {
+            // 放不行的那张卡片还留着，照样能点
+            let _ = allow_step(runtime, &permission).await;
+        }
+    }
+    write_json(&runtime.trust_file(), &trust)
+        .map_err(|e| format!("已经改好了，但没能记住，下次打开要再选一次。{e}"))
+}
+
+/// 放行一步，并把它的卡片收起来。
+async fn allow_step(runtime: &OfficeRuntime, permission: &Value) -> Result<(), String> {
+    runtime
+        .transport
+        .json(
+            Method::POST,
+            &runtime.route("/permissions/grant"),
+            Some(json!({"permission": permission, "action": "allow"})),
+        )
+        .await?;
+    lock(&runtime.view)
+        .permissions
+        .retain(|request| request["id"] != permission["id"]);
+    Ok(())
+}
+
+/// 「不用问我」时不该有审批卡。Crush 那边一般不会问，但换档那一刻已经排着队的几步还是会问过来，
+/// 这里替用户放行，返回要放行的那一步。
+fn step_to_allow(view: &OfficeView, event: &Value) -> Option<Value> {
+    let payload = &event["payload"]["payload"];
+    (view.trust == Trust::Full
+        && event["type"] == "permission_request"
+        && payload["id"].is_string()
+        && payload["session_id"].as_str() == view.session.as_deref())
+    .then(|| card_permission(payload))
 }
 
 async fn consume_stream(
@@ -836,6 +929,7 @@ async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: I
         broadcast(&app, &runtime);
         let mut reconnected = None;
         let mut exited = false;
+        let mut reattached = false;
         for _ in 0..8 {
             if runtime.closed.load(Ordering::Acquire) {
                 return;
@@ -849,14 +943,18 @@ async fn watch_events(app: AppHandle, runtime: Arc<OfficeRuntime>, mut stream: I
                 Ok(body) => Ok(body),
                 Err(_) => match runtime.attach_workspace().await {
                     Ok(()) => {
-                        lock(&runtime.view).trust = Trust::Ask;
+                        reattached = true;
                         runtime.subscribe().await
                     }
                     Err(err) => Err(err),
                 },
             };
             if let Ok(body) = candidate {
-                if runtime.restore().await.is_ok() {
+                let trust = lock(&runtime.view).trust;
+                // 重新接上的是一份新的工作区，档位要照原来的再设一遍，设好了才算连上
+                if runtime.restore().await.is_ok()
+                    && (!reattached || apply_trust(&runtime, trust).await.is_ok())
+                {
                     reconnected = Some(body);
                     break;
                 }
@@ -931,7 +1029,7 @@ fn record_event(
         Some("permission_request") if is_current && payload["id"].is_string() => {
             view.permissions
                 .retain(|request| request["id"] != payload["id"]);
-            view.permissions.push(payload.clone());
+            view.permissions.push(card_permission(payload));
             Some("waiting")
         }
         Some("permission_notification") if is_current => {
@@ -951,6 +1049,13 @@ fn record_event(
             Some("")
         }
         Some("run_complete") if is_current => view.finish_run(run, payload),
+        Some(transport::OVERSIZED) if view.busy => {
+            view.problem = Some(
+                "有一步的内容太大，这里显示不出来。要是一直没动静，就点「停止任务」，让小黑分几次做。"
+                    .into(),
+            );
+            Some("")
+        }
         _ => None,
     }
 }
@@ -973,11 +1078,24 @@ fn settle_run(view: &mut OfficeView) -> &'static str {
 
 fn apply_event(app: &AppHandle, runtime: &Arc<OfficeRuntime>, event: &Value) {
     let event_type = event["type"].as_str();
-    let status = record_event(
-        &mut lock(&runtime.view),
-        &mut lock(&runtime.run),
-        event,
-    );
+    let status = {
+        // 看档位和记卡片要在同一把锁里：中间换了档，卡片会漏在界面上
+        let mut view = lock(&runtime.view);
+        if let Some(permission) = step_to_allow(&view, event) {
+            drop(view);
+            let (app, runtime) = (app.clone(), runtime.clone());
+            tauri::async_runtime::spawn(async move {
+                if allow_step(&runtime, &permission).await.is_err() {
+                    // 没放行成功就老实弹卡片，不能让任务干等
+                    lock(&runtime.view).permissions.push(permission);
+                    broadcast(&app, &runtime);
+                    notify_companion(&app, "waiting");
+                }
+            });
+            return;
+        }
+        record_event(&mut view, &mut lock(&runtime.run), event)
+    };
     if let Some(status) = status {
         if event_type == Some("message") {
             let mut last = lock(&runtime.last_message_broadcast);
@@ -1473,61 +1591,10 @@ pub async fn office_set_trust(
     office_only(&window)?;
     let _command = state.command.lock().await;
     let runtime = state.current()?;
-    if runtime.working() {
-        return Err("等这个任务做完，再改「小黑动手前要不要问你」".into());
-    }
-    let old_trust = lock(&runtime.view).trust;
-    let mode = if trust == Trust::Full {
-        "sysadmin"
-    } else {
-        "normal"
-    };
-    let agent = if trust == Trust::Plan {
-        "plan"
-    } else {
-        "coder"
-    };
-    runtime
-        .transport
-        .json(
-            Method::POST,
-            &runtime.route("/permissions/mode"),
-            Some(json!({ "mode": mode })),
-        )
-        .await?;
-    let changed = runtime
-        .transport
-        .json(
-            Method::POST,
-            &runtime.route("/agent/main"),
-            Some(json!({
-                "agent_id": agent
-            })),
-        )
-        .await;
-    if let Err(error) = changed {
-        let old_mode = if old_trust == Trust::Full {
-            "sysadmin"
-        } else {
-            "normal"
-        };
-        if runtime
-            .transport
-            .json(
-                Method::POST,
-                &runtime.route("/permissions/mode"),
-                Some(json!({ "mode": old_mode })),
-            )
-            .await
-            .is_err()
-        {
-            runtime.stop();
-            lock(&runtime.view).connected = false;
-            broadcast(window.app_handle(), &runtime);
-        }
-        return Err(error);
-    }
-    lock(&runtime.view).trust = trust;
+    let result = change_trust(&runtime, trust).await;
+    // 就算出了岔子，也把现在真正的样子推给窗口
+    broadcast(window.app_handle(), &runtime);
+    result?;
     Ok(fresh_snapshot(&runtime))
 }
 
@@ -1716,6 +1783,57 @@ mod tray_tests {
         assert_eq!(limits("https://api.deepseek.com/v1"), (256_000, 32_768));
         assert_eq!(limits("https://deepseek.com.example.org/v1"), (64_000, 8_192));
         assert_eq!(limits("http://127.0.0.1:11434/v1"), (64_000, 8_192));
+    }
+
+    /// 审批卡事件，`id` 是哪一步。
+    fn asks(id: &str) -> Value {
+        json!({"type":"permission_request","payload":{"type":"created","payload":{
+            "id":id,"session_id":"s1","tool_call_id":id,"tool_name":"bash","action":"execute",
+            "params":{"command":"del a.txt"}}}})
+    }
+
+    #[test]
+    fn only_full_trust_answers_for_the_user() {
+        for (trust, answered) in [(Trust::Plan, false), (Trust::Ask, false), (Trust::Full, true)] {
+            let mut view = OfficeView {
+                session: Some("s1".into()),
+                busy: true,
+                trust,
+                ..Default::default()
+            };
+            assert_eq!(step_to_allow(&view, &asks("p1")).is_some(), answered, "{trust:?}");
+            // 问的问题不是审批，哪一档都要用户自己答
+            let question = json!({"type":"question_batch_request","payload":{"payload":{"id":"q1","session_id":"s1"}}});
+            assert!(step_to_allow(&view, &question).is_none());
+            if !answered {
+                assert_eq!(record_event(&mut view, &mut None, &asks("p1")), Some("waiting"));
+                assert_eq!(view.permissions.len(), 1);
+            }
+        }
+        // 别的对话里的不替它做主
+        let elsewhere = OfficeView {
+            session: Some("s2".into()),
+            trust: Trust::Full,
+            ..Default::default()
+        };
+        assert!(step_to_allow(&elsewhere, &asks("p1")).is_none());
+    }
+
+    #[test]
+    fn trust_levels_survive_a_restart_and_broken_files_fall_back_to_asking() {
+        let dir = std::env::temp_dir().join(format!("xiaohei-trust-{}", Uuid::new_v4()));
+        let file = dir.join("xiaohei-trust.json");
+        let saved = || read_json::<Trust>(&file).unwrap_or_default();
+        assert_eq!(saved(), Trust::Ask);
+        for trust in [Trust::Full, Trust::Plan, Trust::Ask] {
+            write_json(&file, &trust).unwrap();
+            assert_eq!(saved(), trust);
+        }
+        for broken in ["", "\"sysadmin\"", "{}", "\"ful"] {
+            fs::write(&file, broken).unwrap();
+            assert_eq!(saved(), Trust::Ask, "{broken}");
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -142,7 +142,7 @@ const INITIAL_VIEW: OfficeView = {
 const TRUST_DESCRIPTIONS: Record<Trust, string> = {
   plan: '只帮你看、出主意，不动文件夹里的任何文件。',
   ask: '改文件或运行命令之前，先弹出卡片问你。',
-  full: '小黑会直接改文件、运行一部分命令，不再先问你。只在你放心的文件夹里打开。',
+  full: '小黑会直接改文件、运行命令，不再先问你。只在你放心的文件夹里打开。',
 };
 
 /**
@@ -365,10 +365,16 @@ const ApprovalCard: React.FC<{
           ))}
           {step.hiddenLines > 0 && (
             <div className="px-3 pt-1" style={{ color: 'var(--text-tertiary)' }}>
-              还有 {step.hiddenLines} 行没显示，点「查看详细内容」能看到全部。
+              还有 {step.hiddenLines} 行没显示{step.shortened ? '。' : '，点「查看详细内容」能看到全部。'}
             </div>
           )}
         </div>
+      )}
+
+      {step.shortened && (
+        <p data-ui="shortened-note" className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+          内容很长，这里只显示了一部分。
+        </p>
       )}
 
       {details && (
@@ -840,7 +846,6 @@ const OfficeWindowApp: React.FC<{
   const reconnectWithFreshProvider = useCallback(
     async (path: string) => {
       const profile = providerRef.current ?? (await invoke<ProviderView>('office_get_provider'));
-      const keepPlan = viewRef.current.trust === 'plan';
       await invoke<ProviderView>('office_save_provider', {
         shared: profile.shared,
         baseUrl: profile.baseUrl,
@@ -849,10 +854,8 @@ const OfficeWindowApp: React.FC<{
       });
       await connectPath(path);
       staleProviderRef.current = false;
-      // 重连后会回到「先问我」。选的是「只出主意」就换回去，别悄悄变成能动手
-      if (keepPlan) applyView(await invoke<OfficeView>('office_set_trust', { trust: 'plan' }));
     },
-    [applyView, connectPath]
+    [connectPath]
   );
 
   useEffect(() => {
@@ -973,7 +976,8 @@ const OfficeWindowApp: React.FC<{
   const permissions = view.permissions.filter((req) => !handledIds.has(req.id));
   const questions = view.questions.filter((q) => !handledIds.has(q.id));
   const reviewCount = permissions.length + questions.length;
-  const blocked = pending || view.busy || reviewCount > 0;
+  const working = view.busy || reviewCount > 0;
+  const blocked = pending || working;
   // 只要已连接目录，即使暂未显式切换会话也可直接输入（发送时后端会自动补建默认会话）
   const promptDisabled = !view.connected;
   const promptTooLong = useMemo(() => officePromptTooLongHint(prompt), [prompt]);
@@ -1220,7 +1224,7 @@ const OfficeWindowApp: React.FC<{
             <SegmentedControl
               ariaLabel="小黑动手前要不要问你"
               dataPrefix="trust"
-              disabled={blocked || !view.connected}
+              disabled={pending || !view.connected}
               value={view.trust}
               onChange={(nextTrust) => {
                 if (nextTrust === view.trust) {
@@ -1238,9 +1242,10 @@ const OfficeWindowApp: React.FC<{
                 });
               }}
               options={[
-                { value: 'plan', label: '只出主意' },
-                { value: 'ask', label: '先问我' },
-                { value: 'full', label: '不用问我' },
+                // 正做着事时也能换「先问我」和「不用问我」：嫌一步步点太烦，不用先等它做完
+                { value: 'plan', label: '只出主意', disabled: working && view.trust !== 'plan' },
+                { value: 'ask', label: '先问我', disabled: working && view.trust === 'plan' },
+                { value: 'full', label: '不用问我', disabled: working && view.trust === 'plan' },
               ]}
             />
             {confirmFullTrustFor !== null && confirmFullTrustFor === view.path && view.trust !== 'full' && view.connected ? (
@@ -1263,6 +1268,10 @@ const OfficeWindowApp: React.FC<{
                 <p className="mt-1">
                   改了以后，小黑会直接新建、修改、删除文件，还可能运行一些命令，动手前不再先问你。这个文件夹外面的文件也拦不住。改错了不一定能撤回，只在你放心的时候这样用。
                 </p>
+                <p className="mt-1">
+                  {permissions.length > 0 ? '现在等你点头的这一步也会直接做。' : ''}
+                  这个文件夹以后都会这样，关掉小黑再打开也一样，想改随时能改回来。
+                </p>
                 <div className="mt-2 flex justify-end gap-2">
                   <button
                     type="button"
@@ -1276,7 +1285,7 @@ const OfficeWindowApp: React.FC<{
                   <button
                     type="button"
                     data-action="confirm-full-trust"
-                    disabled={blocked}
+                    disabled={pending || (working && view.trust === 'plan')}
                     onClick={() => {
                       setConfirmFullTrustFor(null);
                       void runOperation(async () => {
@@ -1711,6 +1720,11 @@ const OfficeWindowApp: React.FC<{
               className="apple-scroll xoffice-review flex max-h-[45%] shrink-0 flex-col gap-2.5 overflow-y-auto border-t px-4 py-3"
               style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
             >
+              {permissions.length > 0 && confirmFullTrustFor === null && (
+                <p data-ui="skip-asking-hint" className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                  不想一步步点？把左边的「小黑动手前要不要问你」改成「不用问我」，现在就能改。
+                </p>
+              )}
               {permissions.map((req) => (
                 <ApprovalCard
                   key={req.id}

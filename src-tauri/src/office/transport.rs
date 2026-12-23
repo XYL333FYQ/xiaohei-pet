@@ -1,4 +1,4 @@
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::client::conn::http1;
 use hyper::{Method, Request};
@@ -10,9 +10,19 @@ use std::time::Duration;
 use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::time::timeout;
 
-const MAX_FRAME: usize = 2 * 1024 * 1024;
-const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+/// 改一个大文件时，一条事件里带着新旧两份全文（工具结果里还有一份差异），比文件本身大好几倍。
+/// 以前是 2 MB：改 1 MB 的文本就超了，连接被掐断，重连后同一条又发来，永远连不上。
+const MAX_FRAME: usize = 64 * 1024 * 1024;
+/// 一段对话里每次改文件都存着新旧全文，改几十次大文件就能上百 MB。
+const MAX_RESPONSE: usize = 128 * 1024 * 1024;
+/// 审批卡上新旧两份加起来最多带这么多字；再长就只留改动附近的。
+const CARD_TEXT: usize = 60_000;
+/// 改动前后各多留几行，看得出改在哪。
+const CARD_CONTEXT: usize = 3;
 const IPC_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const TOO_LONG: &str = "整理文件那边的回复太长了，这里读不出来";
+/// 有一条事件大得离谱，跳过了：告诉界面，但不断开。
+pub(super) const OVERSIZED: &str = "xiaohei_oversized";
 const BROKEN: &str = "整理文件那边连接断了，请稍后再试";
 
 /// 命名管道打不开时给用户看的话：不带系统错误码。
@@ -125,7 +135,13 @@ impl Transport {
         let collected = timeout(IPC_TIMEOUT, Limited::new(body, MAX_RESPONSE).collect())
             .await
             .map_err(|_| "等整理文件那边回复超时了，请再试一次")?
-            .map_err(|_| "整理文件那边的回复太长，或者中途断了，请再试一次".to_string())?
+            .map_err(|e| {
+                if e.is::<LengthLimitError>() {
+                    TOO_LONG.to_string()
+                } else {
+                    "整理文件那边的回复中途断了，请再试一次".to_string()
+                }
+            })?
             .to_bytes();
         if collected.is_empty() {
             return Ok(Value::Null);
@@ -138,17 +154,36 @@ impl Transport {
 pub(super) struct SseFrames {
     incomplete_line: Vec<u8>,
     data: Vec<u8>,
+    /// 正在跳过一条太大的事件，直到它后面的空行。
+    skipping: bool,
+    skipped_line_has_text: bool,
 }
 
 impl SseFrames {
     pub(super) fn push(&mut self, bytes: &[u8]) -> Result<Vec<Value>, String> {
         let mut events = Vec::new();
         for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
-            self.incomplete_line.extend_from_slice(chunk);
-            if self.incomplete_line.len() + self.data.len() > MAX_FRAME {
-                return Err("整理文件那边发来的内容太长了".into());
+            let ended = chunk.last() == Some(&b'\n');
+            if self.skipping {
+                self.skipped_line_has_text |= chunk.iter().any(|b| !matches!(b, b'\r' | b'\n'));
+                if ended && !std::mem::take(&mut self.skipped_line_has_text) {
+                    self.skipping = false;
+                    events.push(json!({ "type": OVERSIZED }));
+                }
+                continue;
             }
-            if chunk.last() != Some(&b'\n') {
+            self.incomplete_line.extend_from_slice(chunk);
+            if self.incomplete_line.len() > 2
+                && self.incomplete_line.len() + self.data.len() > MAX_FRAME
+            {
+                // 断开没用：重连以后同一条还会再发来。跳过这一条，后面的照常收
+                self.incomplete_line = Vec::new();
+                self.data = Vec::new();
+                self.skipping = true;
+                self.skipped_line_has_text = !ended;
+                continue;
+            }
+            if !ended {
                 continue;
             }
             let line = self.incomplete_line.strip_suffix(b"\n").unwrap_or_default();
@@ -252,6 +287,68 @@ pub(super) fn message(raw: &Value) -> Option<DisplayMessage> {
         text: truncate(&text, 32_000),
         tools,
     })
+}
+
+/// 记录大到读不出来时，对话里放这一句，不让整个文件夹因此连不上。
+pub(super) fn unreadable_history() -> DisplayMessage {
+    DisplayMessage {
+        id: "xiaohei-history-too-long".into(),
+        role: "assistant".into(),
+        text: "这段对话的记录太大，之前的内容这里显示不出来了。可以接着说，也可以新开一段对话。".into(),
+        tools: Vec::new(),
+    }
+}
+
+/// 审批卡要显示的那一份。Crush 发来的卡片里带着整个文件的新旧全文，大文件只留改动附近的几行，
+/// 不然每次刷新窗口都要搬好几 MB。点允许时 Crush 只认编号，动手用的还是它自己手里的全文。
+pub(super) fn card_permission(raw: &Value) -> Value {
+    let mut card = raw.clone();
+    let Some(params) = card.get_mut("params").and_then(Value::as_object_mut) else {
+        return card;
+    };
+    let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
+    let (old, new) = (text("old_content"), text("new_content"));
+    let mut shortened = false;
+    if old.len() + new.len() > CARD_TEXT {
+        let (near_old, near_new) = around_change(old, new);
+        for (key, near) in [("old_content", near_old), ("new_content", near_new)] {
+            if params.contains_key(key) {
+                params.insert(key.into(), Value::String(near));
+            }
+        }
+        shortened = true;
+    }
+    for value in params.values_mut() {
+        if let Some(long) = value.as_str().filter(|s| s.len() > CARD_TEXT * 2) {
+            *value = Value::String(truncate(long, CARD_TEXT / 2));
+            shortened = true;
+        }
+    }
+    if shortened {
+        params.insert("shortened".into(), Value::Bool(true));
+    }
+    card
+}
+
+/// 去掉前后一模一样的行，只留改动和旁边几行。
+fn around_change(old: &str, new: &str) -> (String, String) {
+    let (a, b): (Vec<_>, Vec<_>) = (
+        old.split_inclusive('\n').collect(),
+        new.split_inclusive('\n').collect(),
+    );
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let start = head.saturating_sub(CARD_CONTEXT);
+    let near = |lines: &[&str]| {
+        let end = (lines.len() - tail + CARD_CONTEXT).min(lines.len());
+        truncate(&lines[start..end].concat(), CARD_TEXT / 2)
+    };
+    (near(&a), near(&b))
 }
 
 /// 跟办公窗口审批卡同一套判断：带 danger 说明，或工具名/动作里有 bash、rm、delete 之类的词，

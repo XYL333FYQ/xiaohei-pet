@@ -36,6 +36,8 @@ export class FakeOffice {
   answered: Array<{ id: string; responses: unknown }> = [];
   private disk = new Map<string, Map<string, { title: string; messages: any[] }>>();
   private ambient = new Map<string, boolean>();
+  /** 每个文件夹上次选的档位，重连、重启后照旧 */
+  trusts = new Map<string, OfficeView['trust']>();
   private listeners = new Map<string, Set<Listener>>();
   private seq = 0;
 
@@ -118,8 +120,14 @@ export class FakeOffice {
       }
       case 'office_set_trust': {
         const rt = this.need();
-        if (this.working()) throw '等这个任务做完，再改「小黑动手前要不要问你」';
+        if (this.working() && (args.trust === 'plan') !== (rt.view.trust === 'plan')) throw '等这个任务做完，再换成别的';
         rt.view.trust = args.trust;
+        this.trusts.set(rt.view.path!, args.trust);
+        if (args.trust === 'full') {
+          this.granted.push(...rt.view.permissions.map((p) => ({ id: p.id, action: 'allow' })));
+          rt.view.permissions = [];
+        }
+        this.broadcast();
         return rt.view;
       }
       case 'office_set_ambient': {
@@ -167,7 +175,7 @@ export class FakeOffice {
       model: this.provider.model,
       run: null,
       sessions,
-      view: { ...blankView(), path, ambientAllowed: this.ambient.get(path) ?? false, revision: ++this.revision },
+      view: { ...blankView(), path, trust: this.trusts.get(path) ?? 'ask', ambientAllowed: this.ambient.get(path) ?? false, revision: ++this.revision },
     };
     this.show(rt, [...sessions.keys()].pop() ?? this.newSession(rt));
     rt.view.connected = true;
@@ -220,7 +228,9 @@ export class FakeOffice {
     this.broadcast();
   }
   ask(...cards: Json[]): void {
-    this.active!.view.permissions.push(...(cards as any[]));
+    const { view } = this.active!;
+    if (view.trust === 'full') this.granted.push(...cards.map((c) => ({ id: c.id, action: 'allow' })));
+    else view.permissions.push(...(cards as any[]));
     this.broadcast();
   }
   question(q: Json): void {

@@ -343,6 +343,8 @@ fn answer(
             vec![("view", json!({"file_path":folder.join("没有这个文件.txt")}).to_string())]
         } else if marker("UNKNOWN") {
             vec![("no_such_tool", "{}".to_owned())]
+        } else if marker("BIGEDIT") {
+            vec![("view", json!({"file_path":folder.join("novel.txt"),"limit":5}).to_string())]
         } else if marker("SHELL") {
             vec![("bash", json!({"command":"del made.txt","description":"删除文件"}).to_string())]
         } else {
@@ -351,6 +353,28 @@ fn answer(
         if !calls.is_empty() {
             return call_tools(&mut socket, round, &calls);
         }
+    }
+    if marker("STEPS") && round < 5 {
+        // 一步一步来：新建、改、再改子文件夹里的、跑命令
+        let (a, b) = (folder.join("步骤.txt"), folder.join("子文件夹").join("里面.txt"));
+        let edit = |file: &Path, from: &str, to: &str| {
+            json!({"file_path":file,"old_string":from,"new_string":to}).to_string()
+        };
+        let step = match round {
+            0 => ("write", write_args(&a, "第一版")),
+            1 => ("edit", edit(&a, "第一版", "第二版")),
+            2 => ("write", write_args(&b, "里面一")),
+            3 => ("edit", edit(&b, "里面一", "里面二")),
+            _ => ("bash", json!({"command":"echo done > shell.txt","description":"写个标记"}).to_string()),
+        };
+        thread::sleep(Duration::from_millis(150));
+        return call_tools(&mut socket, round, &[step]);
+    }
+    if marker("BIGEDIT") && round == 1 {
+        let (from, to) = text.split_once("把").and_then(|(_, rest)| rest.split_once("改成")).unwrap();
+        let to = to.split("。").next().unwrap();
+        return call_tools(&mut socket, round, &[("edit",
+            json!({"file_path":folder.join("novel.txt"),"old_string":from,"new_string":to}).to_string())]);
     }
     say(&mut socket, "都弄好了");
 }
@@ -361,6 +385,8 @@ struct Flow {
     events: Incoming,
     frames: SseFrames,
     log: PathBuf,
+    /// 一共弹出来过几张审批卡
+    cards: usize,
 }
 
 impl Flow {
@@ -420,12 +446,14 @@ impl Flow {
         runtime.attach_workspace().await?;
         let events = runtime.subscribe().await?;
         runtime.restore().await?;
-        reset_trust(&runtime).await?;
+        let saved = read_json(&runtime.trust_file()).unwrap_or_default();
+        apply_trust(&runtime, saved).await?;
         Ok(Self {
             runtime,
             events,
             frames: SseFrames::default(),
             log,
+            cards: 0,
         })
     }
 
@@ -457,6 +485,13 @@ impl Flow {
                     .map_err(|e| e.to_string())?;
                 if let Some(bytes) = frame.data_ref() {
                     for event in self.frames.push(bytes)? {
+                        // 和 apply_event 一样：「不用问我」时先替用户放行
+                        let allowed = step_to_allow(&lock(&self.runtime.view), &event);
+                        if let Some(permission) = allowed {
+                            allow_step(&self.runtime, &permission).await?;
+                            continue;
+                        }
+                        self.cards += usize::from(event["type"] == "permission_request");
                         record_event(
                             &mut lock(&self.runtime.view),
                             &mut lock(&self.runtime.run),
@@ -764,7 +799,7 @@ fn agent_stops_switches_sessions_and_keeps_trust_after_restart() {
         eprintln!("OBS plan tools {:?}", tool_names(&planned));
         assert!(!tool_names(&planned).iter().any(|t| matches!(t.as_str(), "write" | "edit" | "multiedit" | "bash" | "download")));
 
-        // 关掉再打开：界面回到“动手前问我”，模型那边也必须真的回到这一档
+        // 关掉再打开：没在这里选过档位（上面是直接改 Crush 的），界面是“动手前问我”，模型那边也必须真的是这一档
         flow.runtime.remember_session()?;
         flow.runtime.stop();
         sleep(Duration::from_millis(500)).await;
@@ -781,6 +816,146 @@ fn agent_stops_switches_sessions_and_keeps_trust_after_restart() {
         reopened.decide(&ask, "allow").await?;
         reopened.finished("重开后写文件", 20).await?;
         assert!(workspace.join("made.txt").exists());
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore = "needs pnpm run prepare:crush; uses only a loopback mock model"]
+fn agent_never_asks_again_once_told_not_to() {
+    with_crush(async |flow, model, scratch, workspace| {
+        let steps_done = |folder: &Path| {
+            assert_eq!(fs::read_to_string(folder.join("步骤.txt")).unwrap(), "第二版");
+            assert_eq!(fs::read_to_string(folder.join("子文件夹/里面.txt")).unwrap(), "里面二");
+            assert!(folder.join("shell.txt").exists());
+            for name in ["步骤.txt", "子文件夹/里面.txt", "shell.txt"] {
+                fs::remove_file(folder.join(name)).unwrap();
+            }
+        };
+        assert_eq!(lock(&flow.runtime.view).trust, Trust::Ask, "没选过就该先问");
+
+        // 先问我：五步问五次，一次都不能少
+        flow.send("STEPS 先问").await?;
+        for step in 1..=5 {
+            let card = flow.asked(&format!("第 {step} 步")).await?;
+            assert!(step < 5 || !workspace.join("shell.txt").exists());
+            flow.decide(&card, "allow").await?;
+        }
+        let view = flow.finished("五步做完", 30).await?;
+        assert!(view.completed, "{:?}", view.problem);
+        assert_eq!(flow.cards, 5);
+        steps_done(workspace);
+
+        // 做到一半嫌烦：当场换成「不用问我」，眼前这张和后面的都不用再点
+        flow.send("STEPS 半路换档").await?;
+        flow.asked("第一步").await?;
+        assert!(change_trust(&flow.runtime, Trust::Plan).await.is_err(), "做到一半不能换成只出主意");
+        change_trust(&flow.runtime, Trust::Full).await?;
+        assert!(lock(&flow.runtime.view).permissions.is_empty());
+        let view = flow.finished("换档后自己做完", 30).await?;
+        assert!(view.completed, "{:?}", view.problem);
+        assert_eq!(flow.cards, 6);
+        steps_done(workspace);
+
+        // 换档时已经并排等着的几步，也不能再冒出来
+        change_trust(&flow.runtime, Trust::Ask).await?;
+        flow.send("MANY 半路换档").await?;
+        flow.asked("两张里的第一张").await?;
+        change_trust(&flow.runtime, Trust::Full).await?;
+        let view = flow.finished("两个文件都写完", 30).await?;
+        assert!(view.completed && workspace.join("one.txt").exists() && workspace.join("two.txt").exists());
+        assert_eq!(flow.cards, 7);
+
+        // 从头到尾都开着：连着几件事、换对话，一张卡都不弹
+        for marker in ["STEPS 全程", "WRITE", "AGAIN"] {
+            flow.send(marker).await?;
+            let view = flow.finished(marker, 30).await?;
+            assert!(view.completed, "{marker}: {:?}", view.problem);
+        }
+        steps_done(workspace);
+        let created = flow.runtime.transport.json(Method::POST, &flow.runtime.route("/sessions"), Some(json!({"title":"新任务"}))).await?;
+        flow.runtime.show_session(created["id"].as_str().map(str::to_owned)).await?;
+        flow.send("STEPS 新对话").await?;
+        flow.finished("新对话", 30).await?;
+        steps_done(workspace);
+        assert_eq!(flow.cards, 7);
+        let offered = lock(&model.requests).iter().rev().find(|r| has_tools(r)).map(tool_names).unwrap();
+        assert!(!offered.iter().any(|t| HELPER_TOOLS.contains(&t.as_str())), "{offered:?}");
+
+        // 关掉小黑再打开（换模型、点重新连接也是这条路）：还是「不用问我」
+        flow.runtime.remember_session()?;
+        flow.runtime.stop();
+        sleep(Duration::from_millis(500)).await;
+        let mut reopened = Flow::open(scratch, workspace, &model.endpoint).await?;
+        assert_eq!(lock(&reopened.runtime.view).trust, Trust::Full);
+        reopened.send("STEPS 重开").await?;
+        let view = reopened.finished("重开之后", 30).await?;
+        assert!(view.completed, "{:?}", view.problem);
+        assert_eq!(reopened.cards, 0, "重开以后又开始问了");
+        steps_done(workspace);
+
+        // 做到一半想收紧，马上就开始问
+        reopened.send("STEPS 收紧").await?;
+        reopened.until("开始动手", 15, |v| texts(v).contains("write")).await?;
+        change_trust(&reopened.runtime, Trust::Ask).await?;
+        let card = reopened.asked("收紧以后要问").await?;
+        reopened.decide(&card, "deny").await?;
+        reopened.finished("拒绝以后停下", 20).await?;
+
+        // 收紧和「只出主意」同样记住：重开后不能自己放开
+        change_trust(&reopened.runtime, Trust::Plan).await?;
+        reopened.runtime.stop();
+        sleep(Duration::from_millis(500)).await;
+        let mut planning = Flow::open(scratch, workspace, &model.endpoint).await?;
+        assert_eq!(lock(&planning.runtime.view).trust, Trust::Plan);
+        planning.send("PLAIN 只看看").await?;
+        planning.finished("只出主意", 20).await?;
+        let offered = lock(&model.requests).iter().rev().find(|r| has_tools(r)).map(tool_names).unwrap();
+        assert!(!offered.iter().any(|t| matches!(t.as_str(), "write" | "edit" | "bash")), "{offered:?}");
+        change_trust(&planning.runtime, Trust::Ask).await?;
+        fs::remove_file(workspace.join("made.txt")).unwrap();
+        planning.send("WRITE 又能动手").await?;
+        planning.asked("换回先问我").await?;
+        planning.runtime.stop();
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore = "needs pnpm run prepare:crush; uses only a loopback mock model"]
+fn agent_edits_a_big_text_file_without_losing_the_connection() {
+    with_crush(async |flow, model, scratch, workspace| {
+        let novel: String = (0..60_000).map(|i| format!("第{i}行，写了一些字\n")).collect();
+        assert!(novel.len() > 1_500_000);
+        let file = workspace.join("novel.txt");
+        fs::write(&file, &novel).unwrap();
+        for (turn, trust) in [Trust::Ask, Trust::Ask, Trust::Full, Trust::Full].into_iter().enumerate() {
+            change_trust(&flow.runtime, trust).await?;
+            let line = 30_000 + turn;
+            flow.send(&format!("BIGEDIT 把第{line}行改成第{line}号。")).await?;
+            if trust == Trust::Ask {
+                let card = flow.asked("大文件的审批卡").await?;
+                let size = card.to_string().len();
+                assert!(size < 10_000, "卡片太大：{size}");
+                assert!(card["params"]["new_content"].as_str().unwrap().contains(&format!("第{line}号")));
+                assert_eq!(card["params"]["shortened"], true);
+                flow.decide(&card, "allow").await?;
+            }
+            let view = flow.finished("改完大文件", 40).await?;
+            assert!(view.completed && view.problem.is_none(), "{:?} {:?}", view.problem, model.agent_requests("BIGEDIT").last().map(tool_results));
+            let now = fs::read_to_string(&file).unwrap();
+            assert!(now.contains(&format!("第{line}号")), "第 {turn} 次没改上");
+            assert_eq!(now.lines().count(), 60_000);
+        }
+        // 旧新全文都存在对话里，几次就十几 MB 了：重开还得读得回来
+        let raw = raw_messages(flow).await.to_string().len();
+        eprintln!("OBS BIGEDIT history bytes={raw}");
+        flow.runtime.remember_session()?;
+        flow.runtime.stop();
+        sleep(Duration::from_millis(500)).await;
+        let reopened = Flow::open(scratch, workspace, &model.endpoint).await?;
+        assert!(texts(&lock(&reopened.runtime.view)).contains("BIGEDIT"));
+        reopened.runtime.stop();
         Ok(())
     });
 }
