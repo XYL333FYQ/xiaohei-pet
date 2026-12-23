@@ -235,6 +235,42 @@ function putDraft(id: number | null, text: string): void {
   writeLocal(localDraftKey(id), text || null);
 }
 
+/**
+ * 发送失败的原话在失败那一刻就记下来，和打字时随手存草稿一样：
+ * 关窗、从托盘退出都可能来不及收尾，等到那时再存就晚了。截图不写进硬盘，只记“带过图”。
+ */
+interface FailedText {
+  text: string;
+  image: boolean;
+}
+
+function failedKey(id: number | null): string {
+  return `xiaohei.chat.failed.${id ?? 'new'}`;
+}
+
+function putFailedText(id: number | null, value: FailedText | null): void {
+  writeLocal(failedKey(id), value && JSON.stringify(value));
+}
+
+function readFailedText(id: number | null): FailedText | null {
+  try {
+    const value = JSON.parse(readLocal(failedKey(id)) ?? 'null') as Partial<FailedText> | null;
+    return typeof value?.text === 'string' ? { text: value.text, image: value.image === true } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 没发出去的原话放回输入栏：已经写了别的就放在它前面，两句都留着；本来就有这句则不重复放 */
+function withFailedText(draft: string, failed: string): string {
+  const text = failed.trim();
+  if (!text || draft.includes(text)) return draft;
+  return draft.trim() ? `${failed.trimEnd()}\n${draft}` : failed;
+}
+
+const FAILED_IMAGE_LOST = '上次没发出去的那条，截图没留住，需要的话请重新截一次。';
+const FAILED_IN_NEW_CHAT = '上次有一句话没发出去，打开「历史」点「新对话」就能看到。';
+
 function filteredScene(raw: unknown, shareTitles: boolean): unknown {
   if (shareTitles || !raw || typeof raw !== 'object') return raw;
   const scene = raw as Record<string, unknown>;
@@ -361,6 +397,8 @@ const ChatWindowApp: React.FC<{
   const expiryTimerRef = useRef<number | undefined>(undefined);
   const imageGenerationRef = useRef(0);
   const cachedImagesRef = useRef(new Map<number | null, { value: Attachment; at: number; timer: number }>());
+  /** 切到别的对话时，还没处理的失败卡片（连同截图）先收在这里，切回来再摆出来 */
+  const failedTurnsRef = useRef(new Map<number | null, TurnErrorState>());
   const cloudRef = useRef(cloud);
   const presenceRef = useRef(presence);
   const feedRef = useRef<HTMLDivElement>(null);
@@ -538,21 +576,41 @@ const ChatWindowApp: React.FC<{
   );
 
   /**
-   * 发送失败的那条还挂在对话里时切走：把原话和截图收回这个对话的草稿，
-   * 不然切回来那条话就没了，只能重打。输入栏里已经有字或图时不覆盖。
+   * 发送失败的那条还挂在对话里时切走：输入栏空着就把原话和截图收回这个对话的草稿；
+   * 已经写了别的话，就把整张卡片收起来，切回来再摆出来——不然截图会挂到另一条话上。
    */
   const parkFailedTurn = useCallback(() => {
     const failed = turnErrorRef.current;
-    // 输入栏里已经写了别的话：原话和截图都不收回，免得没发出去的截图挂到另一条话上
-    if (!failed || draftTextRef.current.trim()) return;
-    if (failed.rawInput.trim()) {
-      draftTextRef.current = failed.rawInput;
-      putDraft(conversationIdRef.current, failed.rawInput);
+    if (!failed) return;
+    const convId = conversationIdRef.current;
+    if (draftTextRef.current.trim() || attachmentRef.current) {
+      failedTurnsRef.current.set(convId, failed);
+      return;
     }
-    if (failed.attachment && !attachmentRef.current) {
-      setImage(failed.attachment, failed.attachedAt);
-    }
+    draftTextRef.current = failed.rawInput;
+    putDraft(convId, failed.rawInput);
+    putFailedText(convId, null);
+    if (failed.attachment) setImage(failed.attachment, failed.attachedAt);
   }, [setImage]);
+
+  /**
+   * 打开一个对话时，把它没发出去的那句话找回来：刚切走的直接摆回失败卡片；
+   * 窗口关过一次的，把原话放回输入栏。返回要跟用户说的话。
+   */
+  const recoverFailedTurn = useCallback((convId: number | null): string => {
+    const parked = failedTurnsRef.current.get(convId) ?? null;
+    failedTurnsRef.current.delete(convId);
+    turnErrorRef.current = parked;
+    setTurnError(parked);
+    const saved = parked ? null : readFailedText(convId);
+    if (!saved) return '';
+    putFailedText(convId, null);
+    const next = withFailedText(draftTextRef.current, saved.text);
+    draftTextRef.current = next;
+    setDraftText(next);
+    putDraft(convId, next);
+    return saved.image ? FAILED_IMAGE_LOST : '';
+  }, []);
 
   /**
    * 历史列表只认最后一次请求的结果：打字搜索时先发的请求可能后回来，不能把新结果盖掉。
@@ -600,12 +658,27 @@ const ChatWindowApp: React.FC<{
         setConversationId(history.conversation_id);
         setMessages(history.messages);
         restoreDraft(history.conversation_id);
-        setTurnError(null);
+        const recovered = recoverFailedTurn(history.conversation_id);
         setStoppedTurn(null);
         setRemembered([]);
-        say(interrupted);
+        let elsewhere = '';
+        const inNewChat = initial && history.conversation_id !== null ? readFailedText(null) : null;
+        if (inNewChat?.text.trim()) {
+          // 新对话第一句就没发出去时，重开窗口会落在以前的对话里：告诉用户那句话在哪，只说一次
+          putDraft(null, withFailedText(readLocal(localDraftKey(null)) ?? '', inNewChat.text));
+          putFailedText(null, null);
+          elsewhere = FAILED_IN_NEW_CHAT;
+        }
+        say(interrupted || recovered || elsewhere);
       } catch (err) {
-        if (rev === historyVersionRef.current) say(err);
+        if (rev === historyVersionRef.current) {
+          // 没切成，还留在原来的对话：刚才收起来的卡片、原话和截图照原样摆回去
+          if (!initial) {
+            restoreDraft(conversationIdRef.current);
+            recoverFailedTurn(conversationIdRef.current);
+          }
+          say(err);
+        }
       } finally {
         if (rev === historyVersionRef.current && !disposedRef.current) {
           loadingRef.current = false;
@@ -613,7 +686,7 @@ const ChatWindowApp: React.FC<{
         }
       }
     },
-    [cancelActiveTurn, parkFailedTurn, restoreDraft, saveDraft, say]
+    [cancelActiveTurn, parkFailedTurn, recoverFailedTurn, restoreDraft, saveDraft, say]
   );
 
   const handleNewConversation = useCallback(() => {
@@ -631,13 +704,13 @@ const ChatWindowApp: React.FC<{
     setConversationId(null);
     setMessages([]);
     restoreDraft(null);
-    setTurnError(null);
+    const recovered = recoverFailedTurn(null);
     setStoppedTurn(null);
     setRemembered([]);
-    say(interrupted);
+    say(interrupted || recovered);
     setOpenPanel(null);
     window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, [cancelActiveTurn, parkFailedTurn, restoreDraft, saveDraft, say]);
+  }, [cancelActiveTurn, parkFailedTurn, recoverFailedTurn, restoreDraft, saveDraft, say]);
 
   /**
    * 关面板。面板会把焦点还给打开它的按钮；可那个按钮可能已经不在了
@@ -853,6 +926,7 @@ const ChatWindowApp: React.FC<{
       clearImage();
     }
     setTurnError(null);
+    putFailedText(previousConvId, null);
     setStoppedTurn(null);
     setCanRetry(false);
     setRemembered([]);
@@ -959,6 +1033,7 @@ const ChatWindowApp: React.FC<{
           attachment: captured,
           attachedAt: captureTime,
         });
+        putFailedText(previousConvId, { text: raw, image: Boolean(captured) });
         setCanRetry(false);
         say('');
         window.requestAnimationFrame(scrollFeedToBottom);
@@ -1076,6 +1151,8 @@ const ChatWindowApp: React.FC<{
         handleNewConversation();
       }
       writeLocal(localDraftKey(id), null);
+      putFailedText(id, null);
+      failedTurnsRef.current.delete(id);
       const cached = cachedImagesRef.current.get(id);
       if (cached) {
         window.clearTimeout(cached.timer);
@@ -1494,11 +1571,15 @@ const ChatWindowApp: React.FC<{
                             data-ui="error-restore"
                             onClick={() => {
                               const failed = turnError;
-                              if (failed.rawInput) {
-                                draftTextRef.current = failed.rawInput;
-                                setDraftText(failed.rawInput);
-                                putDraft(conversationIdRef.current, failed.rawInput);
+                              if (failed.attachment && attachmentRef.current) {
+                                say('输入栏里已经有一张图了，先发出去或移除它，再放回这条。');
+                                return;
                               }
+                              const next = withFailedText(draftTextRef.current, failed.rawInput);
+                              draftTextRef.current = next;
+                              setDraftText(next);
+                              putDraft(conversationIdRef.current, next);
+                              putFailedText(conversationIdRef.current, null);
                               if (failed.attachment) {
                                 setImage(failed.attachment, failed.attachedAt);
                               }
@@ -1682,7 +1763,7 @@ const ChatWindowApp: React.FC<{
                   setCanRetry(false);
                   say('');
                 }
-                if (turnError) setTurnError(null);
+                // 发送失败的卡片不跟着收：没发出去的那句话只在卡片里，收掉就找不回来了
               }}
               onKeyDown={(e) => {
                 if (
