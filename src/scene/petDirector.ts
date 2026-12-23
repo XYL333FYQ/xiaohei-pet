@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { MathUtils } from 'three';
 import { DesktopMotionBridge, getDesktopScene, type DesktopPhase } from '../bridge/desktopBridge';
 import { moveToTarget, stable } from './moveToTarget';
-import { Choreography } from './choreography';
+import { Choreography, parseMotionPlan } from './choreography';
 import { CompanionController } from './companion';
 import type { BoneController } from './boneController';
 import type { FormCoordinator } from './formCoordinator';
@@ -460,7 +460,8 @@ export class PetDirector {
         }
       }).then(attach),
       listen<{turn_id: string}>('evt_chat_cancelled', ({ payload }) => {
-        if (payload.turn_id === this.directTurn) this.interrupt();
+        // 停下回答、断网出错都走这里，不算“叫它起来”：坐着休息时问的，停了还坐回去
+        if (payload.turn_id === this.directTurn) this.interrupt(false);
       }).then(attach),
       listen<{turn_id: string; speech?: string; action?: Record<string, unknown>}>(
         'evt_cloud_pet_reply', ({ payload }) => {
@@ -550,6 +551,20 @@ export class PetDirector {
     this.options.bones.setTargetPose(undefined);
     this.options.pet.setPerformanceBase(this.restPose());
     this.autonomy(true);
+  }
+
+  /**
+   * 要开口了：先把托腮的手放下来，头也摆正。不然它会一直捂着嘴说话，挥手时另一只手还托着腮。
+   * 坐着休息时问的，说话时就坐回去；但坐着放不了动捕片段（跳舞、拍手），这种先站着演完再坐。
+   */
+  private lowerThinkingHand(action: unknown): void {
+    if (this.thinkingActive || this.options.pet.getBaseAnim() !== 'thinking') return;
+    const plan = parseMotionPlan(action);
+    const hasClip = Boolean(
+      plan && (plan.initialClip || plan.steps.some(step => step.kind === 'clip') || plan.cues?.some(cue => cue.step.kind === 'clip')),
+    );
+    this.options.pet.setPerformanceBase(hasClip ? 'idle' : this.restPose());
+    this.applyPose();
   }
 
   private exitThinking(): void {
@@ -662,10 +677,14 @@ export class PetDirector {
     // 提醒还没读完，闲聊就不插嘴了
     if (!direct && this.noticeUnread()) return false;
     if (!stable(this.phase)) {
-      if (direct) this.pending = { action, direct };
+      if (direct) {
+        this.pending = { action, direct };
+        this.lowerThinkingHand(action);
+      }
       return false;
     }
     this.choreography.cancel();
+    if (direct) this.lowerThinkingHand(action);
     // 点击、摸头的反应还没演完就来了回复：它的计时马上会被清掉，片段和小牌子先在这里收走
     if (this.options.pet.getState() !== 'idle') {
       this.options.model.getAdapter()?.stopClip?.();
