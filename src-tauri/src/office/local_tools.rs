@@ -1,11 +1,12 @@
-use super::{lock, office_only, OfficeState};
+use super::{lock, office_only, read_json, write_json, OfficeState};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
-    time::UNIX_EPOCH,
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{State, WebviewWindow};
 
@@ -36,18 +37,99 @@ const SKIP_DIRS: &[&str] = &[
     ".venv",
 ];
 
+/// 各种语言和工具靠固定文件名认的工程文件：搬走一个，项目就编译不了。
+/// 比较时文件名已经转成小写。
 const PROTECTED_TOP_LEVEL_FILES: &[&str] = &[
-    "package.json",
-    "pnpm-lock.yaml",
-    "package-lock.json",
-    "yarn.lock",
-    "cargo.toml",
-    "cargo.lock",
-    "tsconfig.json",
-    "readme.md",
-    "license",
-    "third_party_licenses.md",
+    // 前端
+    "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "package-lock.json",
+    "npm-shrinkwrap.json", "yarn.lock", "bun.lockb", "deno.json", "deno.jsonc", "tsconfig.json",
+    "jsconfig.json", "lerna.json", "nx.json", "turbo.json", "angular.json", "vercel.json",
+    "netlify.toml", "manifest.json", "project.config.json",
+    // Rust、Go
+    "cargo.toml", "cargo.lock", "rust-toolchain", "rust-toolchain.toml", "clippy.toml",
+    "rustfmt.toml", "go.mod", "go.sum", "go.work", "go.work.sum",
+    // Python
+    "requirements.txt", "constraints.txt", "pyproject.toml", "setup.cfg", "pipfile",
+    "pipfile.lock", "poetry.lock", "uv.lock", "pdm.lock", "environment.yml", "environment.yaml",
+    "tox.ini", "pytest.ini", "manifest.in",
+    // Java、安卓
+    "pom.xml", "build.xml", "ivy.xml", "gradle.properties", "gradlew", "mvnw",
+    "androidmanifest.xml",
+    // C、C++
+    "cmakelists.txt", "cmakepresets.json", "cmakeuserpresets.json", "makefile", "gnumakefile",
+    "makefile.am", "makefile.in", "configure", "configure.ac", "meson.build", "meson_options.txt",
+    "conanfile.txt", "vcpkg.json", "sconstruct", "build.ninja", "compile_commands.json",
+    "platformio.ini",
+    // .NET
+    "nuget.config", "packages.config", "global.json", "app.config", "web.config",
+    "appsettings.json",
+    // 其他语言
+    "gemfile", "gemfile.lock", "rakefile", "podfile", "podfile.lock", "cartfile",
+    "package.resolved", "composer.json", "composer.lock", "phpunit.xml", "mix.lock",
+    "pubspec.yaml", "pubspec.lock",
+    // 部署和自动化
+    "dockerfile", "containerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yml",
+    "compose.yaml", "jenkinsfile", "vagrantfile", "procfile", "justfile", "taskfile.yml",
+    "azure-pipelines.yml", "mkdocs.yml",
+    // 说明和许可：很多文件夹都有，不能拿来判断“这是个项目”，见 COMMON_FILES
+    "readme.md", "license", "third_party_licenses.md",
 ];
+
+/// 上面名单里哪儿都可能有的，光有它们不算代码项目。
+const COMMON_FILES: &[&str] = &["readme.md", "license", "third_party_licenses.md"];
+
+/// 名字中间会变的工程文件：requirements-dev.txt、tsconfig.node.json、Dockerfile.prod。
+const PROTECTED_NAME_SHAPES: &[(&str, &str)] = &[
+    ("requirements-", ".txt"),
+    ("requirements_", ".txt"),
+    ("tsconfig.", ".json"),
+    ("appsettings.", ".json"),
+    ("docker-compose.", ".yml"),
+    ("docker-compose.", ".yaml"),
+    ("dockerfile.", ""),
+];
+
+/// 名字随便起、靠扩展名认的工程文件（VS、Keil、CubeMX、Dev-C++、Qt、Gradle 等）。
+const PROJECT_EXTS: &[&str] = &[
+    "sln", "slnx", "csproj", "vbproj", "fsproj", "vcxproj", "vcproj", "dsw", "dsp", "gradle",
+    "sbt", "pro", "qbs", "uproject", "godot", "ino", "cabal", "gemspec", "podspec", "nuspec",
+    "code-workspace", "uvproj", "uvprojx", "ioc", "ewp", "eww", "dev", "cbp",
+];
+
+/// 源代码。classify_extension 只认最常见的几种，这些没认出来的会被当成“其他”搬走。
+const SOURCE_EXTS: &[&str] = &[
+    "py", "c", "cpp", "h", "java", "go", "rs", "ts", "tsx", "jsx", "cc", "cxx", "hpp", "hh", "hxx",
+    "cs", "vb", "fs", "kt", "kts", "swift", "rb", "php", "lua", "pl", "r", "m", "mm", "scala",
+    "dart", "vue", "svelte", "ipynb", "asm", "s", "v", "sv", "vhd", "vhdl",
+];
+/// 跟着项目走的零碎：构建脚本、资源清单、论文的 LaTeX 源文件。
+const PROTECTED_EXTS: &[&str] = &[
+    "mjs", "cjs", "scss", "sass", "less", "bat", "cmd", "cmake", "mk", "mak", "props", "targets",
+    "filters", "user", "lock", "rc", "resx", "qrc", "proto", "bazel", "tex", "bib", "cls", "sty",
+];
+
+/// 有这些文件夹就是代码项目。
+const PROJECT_DIRS: &[&str] = &[".git", ".svn", ".hg", ".vs", "node_modules", ".venv"];
+
+/// 项目和软件会按固定名字去读的设置文件。
+const CONFIG_EXTS: &[&str] = &[
+    "json", "yaml", "yml", "toml", "xml", "sql", "ini", "cfg", "conf", "config", "properties",
+];
+/// 免安装软件的零件。单独一个 exe 多半是下载来的安装包，照常归类。
+const SOFTWARE_EXTS: &[&str] = &[
+    "exe", "com", "dll", "ocx", "sys", "drv", "pyd", "pak", "asar", "bin", "dat", "db", "sqlite",
+    "manifest", "mui", "lic", "ico", "jar", "pdb", "node",
+];
+/// 和 exe 放在一起，就说明这个 exe 不是安装包，而是装好能直接用的软件。
+const SOFTWARE_COMPANION_EXTS: &[&str] = &["dll", "ocx", "pyd", "pak", "asar"];
+const SOFTWARE_COMPANION_DIRS: &[&str] = &["_internal", "locales", "jre"];
+/// 在代码项目里，不认识的文件都留在原处；这些除外，它们一看就是另外下载来的。
+const DOWNLOAD_EXTS: &[&str] = &[
+    "exe", "msi", "msix", "apk", "dmg", "iso", "deb", "rpm", "epub", "mobi", "azw3", "torrent",
+];
+
+const PROJECT_WARNING: &str = "这个文件夹看着像一个代码项目。项目自己的文件不会动，但图片、文档它可能也在用，挪了可能会出错。拿不准就先别归类。";
+const SOFTWARE_WARNING: &str = "这个文件夹里像是放着一个能直接打开的软件。程序和它的设置不会动，但图片、文档它可能也在用，挪了可能会出错。拿不准就先别归类。";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +173,9 @@ pub struct OrganizeMove {
     pub from_rel: String,
     pub to_rel: String,
     pub category: String,
+    /// 对整个文件夹的提醒。方案是一个列表，没有别处可放，就只挂在第一条上
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -98,6 +183,61 @@ pub struct OrganizeMove {
 pub struct OrganizeApplyResult {
     pub moved: usize,
     pub skipped: Vec<String>,
+    /// 现在能撤销的那次归类；没有就不带这一项
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<UndoInfo>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoInfo {
+    pub count: usize,
+    pub at_epoch: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizeUndoResult {
+    pub restored: usize,
+    pub skipped: Vec<String>,
+    /// 还能再试的（比如正被别的程序打开着），留着下次撤销
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<UndoInfo>,
+}
+
+/// 每个文件夹只记最近一次归类，最多记这么多个文件夹。
+const MAX_UNDO_FOLDERS: usize = 20;
+/// 记录是“读出来、改、写回去”，归类和撤销不能同时进行。
+static UNDO_FILE: Mutex<()> = Mutex::new(());
+
+/// 文件夹的真实路径 → 在它里面做的最近一次归类。
+type UndoStore = BTreeMap<String, UndoRecord>;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct UndoRecord {
+    /// 文件多时界面会分几批搬，同一次的几批要记在一起
+    run_id: Option<String>,
+    at_epoch: u64,
+    moves: Vec<UndoMove>,
+    /// 这次归类时新建的归档文件夹
+    created_dirs: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UndoMove {
+    from_rel: String,
+    to_rel: String,
+}
+
+impl UndoRecord {
+    fn info(&self) -> Option<UndoInfo> {
+        (!self.moves.is_empty()).then_some(UndoInfo {
+            count: self.moves.len(),
+            at_epoch: self.at_epoch,
+        })
+    }
 }
 
 fn strip_win_verbatim(path: &Path) -> PathBuf {
@@ -599,8 +739,75 @@ fn leave_alone(lower_name: &str, ext: &str) -> bool {
     lower_name.starts_with('.')
         || lower_name.starts_with("~$")
         || PROTECTED_TOP_LEVEL_FILES.contains(&lower_name)
+        || PROTECTED_NAME_SHAPES
+            .iter()
+            .any(|(head, tail)| lower_name.starts_with(head) && lower_name.ends_with(tail))
+        || [PROJECT_EXTS, SOURCE_EXTS, PROTECTED_EXTS]
+            .iter()
+            .any(|exts| exts.contains(&ext))
         || LEAVE_ALONE_FILES.contains(&lower_name)
         || LEAVE_ALONE_EXTS.contains(&ext)
+}
+
+/// 选中的文件夹看着像什么。像项目或软件时，里面更多的文件要留在原处。
+#[derive(Clone, Copy, Default)]
+struct FolderKind {
+    project: bool,
+    software: bool,
+}
+
+impl FolderKind {
+    /// 两个参数都是第一层的名字，已经转成小写
+    fn detect(files: &[String], dirs: &[String]) -> Self {
+        let has_dir = |name: &str| dirs.iter().any(|d| d == name);
+        let count_ext = |exts: &[&str]| files.iter().filter(|f| exts.contains(&ext_of(f))).count();
+        let sources = count_ext(SOURCE_EXTS);
+        let project = PROJECT_DIRS.iter().any(|d| has_dir(d))
+            || count_ext(PROJECT_EXTS) > 0
+            || files.iter().any(|f| {
+                PROTECTED_TOP_LEVEL_FILES.contains(&f.as_str()) && !COMMON_FILES.contains(&f.as_str())
+            })
+            // 没有工程文件的小作业：源代码占了不少才算，「下载」里夹着几个不算
+            || (sources >= 3 && sources * 3 >= files.len());
+        let mut exes = files.iter().filter_map(|f| f.strip_suffix(".exe")).peekable();
+        let software = exes.peek().is_some()
+            && (count_ext(SOFTWARE_COMPANION_EXTS) > 0
+                || SOFTWARE_COMPANION_DIRS.iter().any(|d| has_dir(d))
+                || exes.any(|stem| {
+                    has_dir(&format!("{stem}_data"))
+                        || files.iter().any(|f| {
+                            f.strip_prefix(stem)
+                                .and_then(|rest| rest.strip_prefix('.'))
+                                .is_some_and(|ext| {
+                                    ext == "exe.config" || ext == "dat" || CONFIG_EXTS.contains(&ext)
+                                })
+                        })
+                }));
+        Self { project, software }
+    }
+
+    fn keeps(self, lower_name: &str, ext: &str, category: &str) -> bool {
+        if !self.project && !self.software {
+            return false;
+        }
+        let stem = lower_name.split('.').next().unwrap_or("");
+        CONFIG_EXTS.contains(&ext)
+            || matches!(stem, "readme" | "license" | "licence" | "copying" | "notice" | "changelog" | "robots")
+            || (self.software && SOFTWARE_EXTS.contains(&ext))
+            || (self.project && category == "其他" && !DOWNLOAD_EXTS.contains(&ext))
+    }
+
+    fn warning(self) -> Option<&'static str> {
+        if self.project {
+            Some(PROJECT_WARNING)
+        } else {
+            self.software.then_some(SOFTWARE_WARNING)
+        }
+    }
+}
+
+fn ext_of(name: &str) -> &str {
+    Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("")
 }
 
 #[cfg(windows)]
@@ -647,27 +854,32 @@ fn preview_organize(root: &Path) -> Result<Vec<OrganizeMove>, String> {
     let mut taken = std::collections::HashSet::new();
     let entries =
         fs::read_dir(root).map_err(|e| format!("读不了这个文件夹（{}）", friendly_io(&e)))?;
+    // 先把第一层看全，才知道这是普通文件夹，还是一个项目、一个软件
+    let mut files = Vec::new();
+    let mut lower_files = Vec::new();
+    let mut lower_dirs = Vec::new();
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else {
             continue;
         };
-        if !ft.is_file() || ft.is_symlink() {
-            continue;
+        let lower_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if ft.is_dir() {
+            lower_dirs.push(lower_name);
+        } else if ft.is_file() && !ft.is_symlink() {
+            files.push(entry);
+            lower_files.push(lower_name);
         }
+    }
+    let kind = FolderKind::detect(&lower_files, &lower_dirs);
+    for (entry, lower_name) in files.iter().zip(&lower_files) {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        let lower_name = name_str.to_ascii_lowercase();
-        let ext = entry
-            .path()
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if leave_alone(&lower_name, &ext) || is_hidden_or_system(&entry) {
+        let ext = ext_of(lower_name);
+        if leave_alone(lower_name, ext) || is_hidden_or_system(entry) {
             continue;
         }
-        let category = classify_extension(&ext);
-        if category == "代码与脚本" {
+        let category = classify_extension(ext);
+        if category == "代码与脚本" || kind.keeps(lower_name, ext, category) {
             continue;
         }
         let target_folder = format!("{ARCHIVE_PREFIX}{category}");
@@ -686,17 +898,96 @@ fn preview_organize(root: &Path) -> Result<Vec<OrganizeMove>, String> {
             from_rel: name_str.into_owned(),
             to_rel,
             category: category.to_string(),
+            warning: None,
         });
     }
     plan.sort_by(|a, b| a.to_rel.cmp(&b.to_rel));
+    if let Some(first) = plan.first_mut() {
+        first.warning = kind.warning().map(Into::into);
+    }
     Ok(plan)
 }
 
-fn apply_organize(root: &Path, moves: &[OrganizeMove]) -> Result<OrganizeApplyResult, String> {
+/// 归类，并把搬了什么记进 `store`，之后可以撤销。
+/// 先记后搬：搬到一半小黑被关掉、电脑断电，重开以后也能把已经搬走的放回来。
+fn apply_organize(
+    store: &Path,
+    root: &Path,
+    moves: &[OrganizeMove],
+    run_id: Option<String>,
+) -> Result<OrganizeApplyResult, String> {
     if moves.len() > 200 {
         return Err("一次最多归类 200 个文件，请分几次来".into());
     }
-    let mut moved = 0usize;
+    let _one_at_a_time = lock(&UNDO_FILE);
+    let before: UndoStore = read_json(store).unwrap_or_default();
+    let key = undo_key(root);
+    // 同一次归类的后面几批接着记；新的一次把旧的顶掉
+    let base = before
+        .get(&key)
+        .filter(|old| run_id.is_some() && old.run_id == run_id)
+        .cloned()
+        .unwrap_or_else(|| UndoRecord {
+            run_id,
+            at_epoch: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            ..UndoRecord::default()
+        });
+    let mut new_dirs: Vec<String> = Vec::new();
+    for folder in moves
+        .iter()
+        .filter(|m| is_archive_target(&m.to_rel))
+        .filter_map(|m| m.to_rel.split(['/', '\\']).next())
+    {
+        if !new_dirs.iter().any(|d| d == folder) && fs::symlink_metadata(root.join(folder)).is_err() {
+            new_dirs.push(folder.to_owned());
+        }
+    }
+    let mut planned = base.clone();
+    planned.moves.extend(moves.iter().map(UndoMove::from));
+    planned.created_dirs.extend(new_dirs.iter().cloned());
+    let mut all = before.clone();
+    all.insert(key.clone(), planned);
+    drop_oldest_records(&mut all);
+    write_json(store, &all).map_err(|_| {
+        "没法记下搬了哪些文件，怕之后放不回去，所以没有动。可能是磁盘满了，腾点地方再试"
+            .to_string()
+    })?;
+
+    let (done, skipped) = move_into_archive(root, moves);
+
+    // 只留真的搬成了的。一个都没搬成的话，之前那次归类仍然可以撤销
+    let mut record = base;
+    let moved = done.len();
+    record.moves.extend(done);
+    new_dirs.retain(|dir| !remove_if_empty_archive(root, dir));
+    record.created_dirs.extend(new_dirs);
+    if record.moves.is_empty() {
+        all = before;
+    } else {
+        all.insert(key.clone(), record);
+    }
+    // 这一步没写成也不要紧：记录里多出来的那几条，撤销时会发现文件本来就在原处
+    let _ = write_json(store, &all);
+    Ok(OrganizeApplyResult {
+        moved,
+        skipped,
+        undo: all.get(&key).and_then(UndoRecord::info),
+    })
+}
+
+impl From<&OrganizeMove> for UndoMove {
+    fn from(item: &OrganizeMove) -> Self {
+        Self {
+            from_rel: item.from_rel.clone(),
+            to_rel: item.to_rel.clone(),
+        }
+    }
+}
+
+fn move_into_archive(root: &Path, moves: &[OrganizeMove]) -> (Vec<UndoMove>, Vec<String>) {
+    let mut done = Vec::new();
     let mut skipped = Vec::new();
     for item in moves {
         // 预览以后被换成了链接：搬过去的会是链接指着的那个文件，不是用户看到的这个
@@ -738,11 +1029,138 @@ fn apply_organize(root: &Path, moves: &[OrganizeMove]) -> Result<OrganizeApplyRe
             }
         }
         match move_without_overwrite(&src, &dest) {
-            Ok(()) => moved += 1,
+            Ok(()) => done.push(item.into()),
             Err(err) => skipped.push(format!("{}（{}）", item.from_rel, friendly_io(&err))),
         }
     }
-    Ok(OrganizeApplyResult { moved, skipped })
+    (done, skipped)
+}
+
+fn undo_key(root: &Path) -> String {
+    strip_win_verbatim(root).to_string_lossy().into_owned()
+}
+
+fn drop_oldest_records(all: &mut UndoStore) {
+    while all.len() > MAX_UNDO_FOLDERS {
+        let Some(oldest) = all
+            .iter()
+            .min_by_key(|(_, record)| record.at_epoch)
+            .map(|(key, _)| key.clone())
+        else {
+            return;
+        };
+        all.remove(&oldest);
+    }
+}
+
+/// 只删归档文件夹，而且只删空的。换成了链接的不碰：删掉的会是用户自己放的链接。
+fn remove_if_empty_archive(root: &Path, folder: &str) -> bool {
+    let ours = folder
+        .strip_prefix(ARCHIVE_PREFIX)
+        .is_some_and(|category| CATEGORIES.contains(&category));
+    let path = root.join(folder);
+    ours && fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        && fs::remove_dir(&path).is_ok()
+}
+
+enum Restore {
+    Done,
+    /// 本来就在原处：用户自己搬回来了，或者当时没搬成
+    AlreadyBack,
+    /// 没什么可放回的了，不用再记着
+    Gone(String),
+    /// 这次放不回去，处理好以后还能再撤销
+    Blocked(String),
+}
+
+/// 记录文件可能被改坏，里面每个路径都当成不可信的重新检查一遍：
+/// 只能从归档文件夹搬回第一层，两头都不能出选中的文件夹。
+fn restore_one(root: &Path, item: &UndoMove) -> Restore {
+    let bad_record = || Restore::Gone("记录对不上，没有动".into());
+    if !is_archive_target(&item.to_rel) || is_windows_unsafe_name(&item.from_rel) {
+        return bad_record();
+    }
+    // 上面已经挡掉了斜杠，再确认它是一个普通名字，不是 “..”
+    let Ok(name) = validate_clean_relative(&item.from_rel) else {
+        return bad_record();
+    };
+    let original = root.join(name);
+    let original_taken = fs::symlink_metadata(&original).is_ok();
+    let archived = root.join(&item.to_rel);
+    match fs::symlink_metadata(&archived) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return if original_taken {
+                Restore::AlreadyBack
+            } else {
+                Restore::Gone("归档文件夹里找不到它了，可能改了名、挪走或删掉了".into())
+            };
+        }
+        Err(e) => return Restore::Blocked(friendly_io(&e)),
+        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
+            return Restore::Gone("已经不是原来那个文件了".into());
+        }
+        Ok(_) => {}
+    }
+    // 归档文件夹本身被换成了指向别处的链接时，会在这里挡下来
+    let src = match resolve_confined_existing(root, &item.to_rel) {
+        Ok(path) => path,
+        Err(err) => return Restore::Blocked(err),
+    };
+    let taken = || Restore::Blocked("原来的位置已经有同名文件了，没有覆盖它".into());
+    if original_taken {
+        return taken();
+    }
+    match move_without_overwrite(&src, &original) {
+        Ok(()) => Restore::Done,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => taken(),
+        Err(e) => Restore::Blocked(friendly_io(&e)),
+    }
+}
+
+fn undo_info(store: &Path, root: &Path) -> Option<UndoInfo> {
+    let _one_at_a_time = lock(&UNDO_FILE);
+    read_json::<UndoStore>(store)?.get(&undo_key(root))?.info()
+}
+
+/// 把最近一次归类搬走的文件放回原处。
+fn undo_organize(store: &Path, root: &Path) -> Result<OrganizeUndoResult, String> {
+    let _one_at_a_time = lock(&UNDO_FILE);
+    let mut all: UndoStore = read_json(store).unwrap_or_default();
+    let key = undo_key(root);
+    let mut record = all
+        .remove(&key)
+        .filter(|record| !record.moves.is_empty())
+        .ok_or("这个文件夹没有可以撤销的归类")?;
+    let mut restored = 0usize;
+    let mut skipped = Vec::new();
+    let mut left = Vec::new();
+    for item in std::mem::take(&mut record.moves) {
+        // 改过名字才归进去的（比如加了 “(2)”），也按原来的名字说
+        match restore_one(root, &item) {
+            Restore::Done => restored += 1,
+            Restore::AlreadyBack => {}
+            Restore::Gone(why) => skipped.push(format!("{}（{why}）", item.from_rel)),
+            Restore::Blocked(why) => {
+                skipped.push(format!("{}（{why}）", item.from_rel));
+                left.push(item);
+            }
+        }
+    }
+    record
+        .created_dirs
+        .retain(|dir| !remove_if_empty_archive(root, dir));
+    record.moves = left;
+    let undo = record.info();
+    if undo.is_some() {
+        all.insert(key, record);
+    }
+    // 没写成也不要紧：再撤销一次，会发现文件都已经在原处
+    let _ = write_json(store, &all);
+    Ok(OrganizeUndoResult {
+        restored,
+        skipped,
+        undo,
+    })
 }
 
 // 这几个都要翻硬盘，文件多时要好几秒。加 (async) 让它们在后台线程跑，
@@ -788,10 +1206,38 @@ pub fn office_local_organize_apply(
     state: State<'_, OfficeState>,
     workspace_path: Option<String>,
     moves: Vec<OrganizeMove>,
+    run_id: Option<String>,
 ) -> Result<OrganizeApplyResult, String> {
     office_only(&window)?;
     let root = resolve_workspace_root(&state, workspace_path)?;
-    apply_organize(&root, &moves)
+    apply_organize(&undo_store(&state), &root, &moves, run_id)
+}
+
+fn undo_store(state: &OfficeState) -> PathBuf {
+    state.dir.join("organize-undo.json")
+}
+
+/// 这个文件夹现在有没有能撤销的归类。重启小黑、换回这个文件夹时，界面靠它把撤销按钮找回来。
+#[tauri::command(async)]
+pub fn office_local_organize_undo_info(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+    workspace_path: Option<String>,
+) -> Result<Option<UndoInfo>, String> {
+    office_only(&window)?;
+    let root = resolve_workspace_root(&state, workspace_path)?;
+    Ok(undo_info(&undo_store(&state), &root))
+}
+
+#[tauri::command(async)]
+pub fn office_local_organize_undo(
+    window: WebviewWindow,
+    state: State<'_, OfficeState>,
+    workspace_path: Option<String>,
+) -> Result<OrganizeUndoResult, String> {
+    office_only(&window)?;
+    let root = resolve_workspace_root(&state, workspace_path)?;
+    undo_organize(&undo_store(&state), &root)
 }
 
 #[tauri::command]
@@ -849,6 +1295,12 @@ mod tests {
         }
     }
 
+    /// 不关心撤销的测试用这个；走的仍然是真正带记录的那条路
+    fn apply_organize(root: &Path, moves: &[OrganizeMove]) -> Result<OrganizeApplyResult, String> {
+        let elsewhere = TempDir::new();
+        super::apply_organize(&elsewhere.0.join("undo.json"), root, moves, None)
+    }
+
     #[test]
     fn second_organize_numbers_same_named_files_instead_of_skipping() {
         let dir = TempDir::new();
@@ -884,11 +1336,13 @@ mod tests {
                     from_rel: "a.txt".into(),
                     to_rel: ".git/hooks/pre-commit".into(),
                     category: "文档".into(),
+                    warning: None,
                 },
                 OrganizeMove {
                     from_rel: "a.txt".into(),
                     to_rel: "整理归档-文档/sub/a.txt".into(),
                     category: "文档".into(),
+                    warning: None,
                 },
             ],
         )
@@ -977,6 +1431,7 @@ mod tests {
                 from_rel: "note.md".into(),
                 to_rel: "整理归档-文档/note.md".into(),
                 category: "文档".into(),
+                warning: None,
             }],
         )
         .unwrap();
@@ -990,6 +1445,7 @@ mod tests {
             from_rel: from.into(),
             to_rel: to.into(),
             category: "文档".into(),
+            warning: None,
         }
     }
 
@@ -1125,6 +1581,442 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("c.txt")).unwrap(), "c.txt");
     }
 
+    fn touch(root: &Path, names: &[&str]) {
+        for name in names {
+            fs::write(root.join(name), *name).unwrap();
+        }
+    }
+
+    fn planned(root: &Path) -> Vec<String> {
+        let mut names: Vec<_> = preview_organize(root)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.from_rel)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn project_files_never_leave_the_project() {
+        let key_files = [
+            "pom.xml", "requirements.txt", "requirements-dev.txt", "Dockerfile", "Dockerfile.prod",
+            "docker-compose.override.yml", "CMakeLists.txt", "Makefile", "作业.SLN", "作业.csproj",
+            "作业.vcxproj.filters", "build.gradle", "build.gradle.kts", "gradlew.bat", "go.mod",
+            "go.sum", "Gemfile", "Rakefile", "composer.json", "pyproject.toml", "Pipfile", "setup.cfg",
+            "pnpm-workspace.yaml", "tsconfig.node.json", "appsettings.Development.json", "nuget.config",
+            "pubspec.yaml", "板子.uvprojx", "板子.ioc", "窗口.dev", "PACKAGE.JSON", "Program.cs", "App.vue",
+            "Main.kt", "实验.ipynb", "论文.tex",
+        ];
+        // 每个单独放都要认得，不能靠旁边别的项目文件“沾光”
+        for name in key_files {
+            let dir = TempDir::new();
+            let root = fs::canonicalize(&dir.0).unwrap();
+            touch(&root, &[name]);
+            assert!(planned(&root).is_empty(), "{name} 会被搬走");
+        }
+    }
+
+    #[test]
+    fn project_folder_keeps_its_config_and_unknown_files() {
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        touch(
+            &root,
+            &["pom.xml", "config.yaml", "schema.sql", "db.properties", "数据.proto", "LICENSE.txt",
+                "README.txt", "README", "robots.txt", "截图.png", "需求说明.docx", "安装包.exe"],
+        );
+        assert_eq!(planned(&root), ["安装包.exe", "截图.png", "需求说明.docx"]);
+    }
+
+    #[test]
+    fn portable_software_stays_in_one_piece_but_installers_still_get_sorted() {
+        // 免安装软件：exe 和 dll、配置在一起
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        touch(&root, &["Tool.EXE", "core.DLL", "config.json", "settings.ini", "lang.dat", "说明书.pdf"]);
+        assert_eq!(planned(&root), ["说明书.pdf"]);
+        // 没有 dll，但有一份跟它同名的配置
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        touch(&root, &["frpc.exe", "frpc.toml"]);
+        assert!(planned(&root).is_empty());
+        // 「下载」文件夹：一堆安装包，照常归类
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        touch(&root, &["WeChatSetup.exe", "QQ9.9.exe", "node.msi", "成绩.json", "书.epub", "照片.jpg"]);
+        assert_eq!(planned(&root).len(), 6);
+    }
+
+    #[test]
+    fn warning_comes_with_the_plan_only_when_the_folder_looks_special() {
+        let warn = |names: &[&str], dirs: &[&str]| {
+            let dir = TempDir::new();
+            let root = fs::canonicalize(&dir.0).unwrap();
+            touch(&root, names);
+            for d in dirs {
+                fs::create_dir(root.join(d)).unwrap();
+            }
+            let plan = preview_organize(&root).unwrap();
+            assert!(plan.iter().skip(1).all(|m| m.warning.is_none()));
+            plan[0].warning.clone()
+        };
+        assert_eq!(warn(&["pom.xml", "a.png"], &[]).as_deref(), Some(PROJECT_WARNING));
+        assert_eq!(warn(&["a.png", "b.png"], &[".git"]).as_deref(), Some(PROJECT_WARNING));
+        assert_eq!(
+            warn(&["a.py", "b.py", "c.py", "图.png"], &[]).as_deref(),
+            Some(PROJECT_WARNING)
+        );
+        assert_eq!(warn(&["x.exe", "x.dll", "a.png"], &[]).as_deref(), Some(SOFTWARE_WARNING));
+        assert_eq!(warn(&["x.exe", "a.png"], &["_internal"]).as_deref(), Some(SOFTWARE_WARNING));
+        assert_eq!(warn(&["安装.exe", "README.md", "a.png", "b.pdf"], &["照片"]), None);
+        // 没有提醒时，发给界面的数据和以前一模一样
+        let json = serde_json::to_string(&mv("a.txt", "整理归档-文档/a.txt")).unwrap();
+        assert_eq!(json, r#"{"fromRel":"a.txt","toRel":"整理归档-文档/a.txt","category":"文档"}"#);
+    }
+
+    /// 文件夹里的所有东西：相对路径 → 内容（文件夹是 None）
+    fn tree(root: &Path) -> BTreeMap<String, Option<(Vec<u8>, SystemTime)>> {
+        let mut out = BTreeMap::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                let rel = rel_display(root, &path);
+                if path.is_dir() {
+                    out.insert(rel, None);
+                    stack.push(path);
+                } else {
+                    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+                    out.insert(rel, Some((fs::read(&path).unwrap(), modified)));
+                }
+            }
+        }
+        out
+    }
+
+    struct Sandbox {
+        dir: TempDir,
+        store_dir: TempDir,
+    }
+    impl Sandbox {
+        fn new() -> Self {
+            Self {
+                dir: TempDir::new(),
+                store_dir: TempDir::new(),
+            }
+        }
+        fn root(&self) -> PathBuf {
+            fs::canonicalize(&self.dir.0).unwrap()
+        }
+        fn store(&self) -> PathBuf {
+            self.store_dir.0.join("office/organize-undo.json")
+        }
+        fn organize(&self, run: &str) -> OrganizeApplyResult {
+            let plan = preview_organize(&self.root()).unwrap();
+            let mut last = None;
+            let (mut moved, mut skipped) = (0, Vec::new());
+            for batch in plan.chunks(200) {
+                let res =
+                    super::apply_organize(&self.store(), &self.root(), batch, Some(run.into())).unwrap();
+                moved += res.moved;
+                skipped.extend(res.skipped);
+                last = res.undo;
+            }
+            OrganizeApplyResult {
+                moved,
+                skipped,
+                undo: last,
+            }
+        }
+        fn undo(&self) -> OrganizeUndoResult {
+            undo_organize(&self.store(), &self.root()).unwrap()
+        }
+        fn info(&self) -> Option<usize> {
+            undo_info(&self.store(), &self.root()).map(|i| i.count)
+        }
+        /// 直接改记录文件，模拟断电或者被人动过手脚
+        fn write_record(&self, moves: &[(&str, &str)], created_dirs: &[&str]) {
+            let record = UndoRecord {
+                run_id: None,
+                at_epoch: 1,
+                moves: moves.iter().map(|(from, to)| (&mv(from, to)).into()).collect(),
+                created_dirs: created_dirs.iter().map(|d| (*d).into()).collect(),
+            };
+            write_json(&self.store(), &UndoStore::from([(undo_key(&self.root()), record)])).unwrap();
+        }
+    }
+
+    #[test]
+    fn thousands_of_random_files_come_back_exactly_as_they_were() {
+        // 固定种子，失败了能重现
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut rand = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let exts = [
+            "txt", "md", "PDF", "docx", "xlsx", "json", "PNG", "jpg", "mp3", "mp4", "zip", "tar.gz",
+            "exe", "epub", "", "py", "lnk", "tmp", "iso",
+        ];
+        let words = ["报告", "photo", "a b", "最终版", "数据 (2)", "x.y", "Ünï", "名字", "🎵歌", "note"];
+        let mut total = 0;
+        for round in 0..6 {
+            let sandbox = Sandbox::new();
+            let root = sandbox.root();
+            let before_dirs = ["整理归档-文档", "整理归档-图片", "照片/旅行"];
+            for dir in &before_dirs[..round % 4] {
+                fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            for i in 0..1200 {
+                let ext = exts[rand(exts.len())];
+                let word = words[rand(words.len())];
+                let mut name = if rand(3) == 0 { format!("{word} (2)") } else { format!("{word}{}", rand(400)) };
+                if !ext.is_empty() {
+                    name = format!("{name}.{ext}");
+                }
+                // 有的放进已经存在的归档文件夹，逼出撞名
+                let folder = match rand(8) {
+                    0 if round % 4 > 0 => "整理归档-文档/",
+                    1 if round % 4 > 1 => "整理归档-图片/",
+                    2 if round % 4 > 2 => "照片/旅行/",
+                    _ => "",
+                };
+                fs::write(root.join(format!("{folder}{name}")), format!("{round}-{i}-{}", rand(9999))).unwrap();
+            }
+            let before = tree(&root);
+            let res = sandbox.organize("一次");
+            assert!(res.skipped.is_empty(), "{:?}", res.skipped);
+            assert!(res.moved > 200, "要跨好几批才测得到");
+            assert_eq!(res.undo.unwrap().count, res.moved);
+            assert_ne!(tree(&root), before);
+            let undone = sandbox.undo();
+            assert_eq!((undone.restored, undone.skipped.len()), (res.moved, 0), "{:?}", undone.skipped);
+            assert!(tree(&root) == before, "第 {round} 轮撤销后和原来不一样");
+            assert_eq!(sandbox.info(), None);
+            total += res.moved;
+        }
+        assert!(total > 3000, "只搬了 {total} 个");
+    }
+
+    #[test]
+    fn undo_never_overwrites_and_says_what_stayed() {
+        let sandbox = Sandbox::new();
+        let root = sandbox.root();
+        touch(&root, &["a.txt", "b.txt", "c.txt", "d.txt", "图.png"]);
+        assert_eq!(sandbox.organize("1").moved, 5);
+        fs::write(root.join("a.txt"), "搬完以后新建的").unwrap();
+        fs::rename(root.join("整理归档-文档/b.txt"), root.join("整理归档-文档/改名.txt")).unwrap();
+        fs::remove_file(root.join("整理归档-文档/c.txt")).unwrap();
+        fs::write(root.join("整理归档-文档/d.txt"), "搬完以后改过").unwrap();
+        let res = sandbox.undo();
+        assert_eq!(res.restored, 2);
+        assert_eq!(
+            res.skipped,
+            [
+                "a.txt（原来的位置已经有同名文件了，没有覆盖它）",
+                "b.txt（归档文件夹里找不到它了，可能改了名、挪走或删掉了）",
+                "c.txt（归档文件夹里找不到它了，可能改了名、挪走或删掉了）",
+            ]
+        );
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "搬完以后新建的");
+        assert_eq!(fs::read_to_string(root.join("d.txt")).unwrap(), "搬完以后改过");
+        assert!(root.join("整理归档-文档/改名.txt").exists());
+        assert!(!root.join("整理归档-图片").exists(), "新建的空文件夹要顺手删掉");
+        // 挡路的挪开以后，剩下的那个还能再撤销
+        assert_eq!(res.undo.unwrap().count, 1);
+        fs::remove_file(root.join("a.txt")).unwrap();
+        let again = sandbox.undo();
+        assert_eq!((again.restored, again.undo), (1, None));
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "a.txt");
+        assert!(undo_organize(&sandbox.store(), &root).is_err());
+    }
+
+    #[test]
+    fn undo_only_touches_this_run_and_keeps_folders_it_did_not_create() {
+        let sandbox = Sandbox::new();
+        let root = sandbox.root();
+        fs::create_dir(root.join("整理归档-图片")).unwrap();
+        touch(&root, &["旧.txt", "旧.png"]);
+        sandbox.organize("1");
+        touch(&root, &["新.txt", "新.zip"]);
+        sandbox.organize("2");
+        assert_eq!(sandbox.info(), Some(2), "只记最近一次");
+        assert_eq!(sandbox.undo().restored, 2);
+        assert!(root.join("新.txt").exists() && root.join("新.zip").exists());
+        assert!(root.join("整理归档-文档/旧.txt").exists());
+        assert!(!root.join("整理归档-压缩包").exists());
+        // 用户原来就有的文件夹，空了也不删
+        let sandbox = Sandbox::new();
+        let root = sandbox.root();
+        fs::create_dir(root.join("整理归档-图片")).unwrap();
+        touch(&root, &["a.png"]);
+        sandbox.organize("1");
+        sandbox.undo();
+        assert!(root.join("整理归档-图片").exists());
+    }
+
+    #[test]
+    fn a_run_that_moved_nothing_keeps_the_previous_undo() {
+        let sandbox = Sandbox::new();
+        let root = sandbox.root();
+        touch(&root, &["a.txt"]);
+        sandbox.organize("1");
+        let res = super::apply_organize(
+            &sandbox.store(),
+            &root,
+            &[mv("没有.zip", "整理归档-压缩包/没有.zip")],
+            Some("2".into()),
+        )
+        .unwrap();
+        assert_eq!((res.moved, res.undo.unwrap().count), (0, 1));
+        assert!(!root.join("整理归档-压缩包").exists(), "没搬成就别留下空文件夹");
+        assert_eq!(sandbox.undo().restored, 1);
+    }
+
+    #[test]
+    fn records_are_kept_per_folder() {
+        let first = Sandbox::new();
+        let other = TempDir::new();
+        let other_root = fs::canonicalize(&other.0).unwrap();
+        touch(&first.root(), &["a.txt"]);
+        touch(&other_root, &["b.txt"]);
+        first.organize("1");
+        super::apply_organize(
+            &first.store(),
+            &other_root,
+            &[mv("b.txt", "整理归档-文档/b.txt")],
+            Some("2".into()),
+        )
+        .unwrap();
+        assert_eq!(first.undo().restored, 1);
+        assert!(first.root().join("a.txt").exists());
+        assert!(!other_root.join("b.txt").exists());
+        assert_eq!(undo_organize(&first.store(), &other_root).unwrap().restored, 1);
+        // 记得太多时丢掉最早的
+        let mut all = UndoStore::new();
+        for i in 0..30 {
+            all.insert(format!("{i}"), UndoRecord { at_epoch: i, ..Default::default() });
+        }
+        drop_oldest_records(&mut all);
+        assert_eq!(all.len(), MAX_UNDO_FOLDERS);
+        assert!(!all.contains_key("0") && all.contains_key("29"));
+    }
+
+    #[test]
+    fn power_cut_halfway_can_still_be_undone() {
+        let sandbox = Sandbox::new();
+        let root = sandbox.root();
+        touch(&root, &["a.txt", "b.txt"]);
+        // 记录先写好了两个，只搬了一个就断电
+        sandbox.write_record(
+            &[("a.txt", "整理归档-文档/a.txt"), ("b.txt", "整理归档-文档/b.txt")],
+            &["整理归档-文档", "整理归档-图片"],
+        );
+        fs::create_dir(root.join("整理归档-文档")).unwrap();
+        fs::rename(root.join("a.txt"), root.join("整理归档-文档/a.txt")).unwrap();
+        let res = sandbox.undo();
+        assert_eq!((res.restored, res.skipped.len()), (1, 0), "{:?}", res.skipped);
+        assert_eq!(tree(&root).keys().collect::<Vec<_>>(), ["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn nothing_moves_when_the_record_cannot_be_saved() {
+        let sandbox = Sandbox::new();
+        let root = sandbox.root();
+        touch(&root, &["a.txt"]);
+        // 该放记录文件夹的地方被一个文件占住
+        fs::write(sandbox.store_dir.0.join("office"), "").unwrap();
+        let plan = preview_organize(&root).unwrap();
+        let err = super::apply_organize(&sandbox.store(), &root, &plan, None).err().unwrap();
+        assert!(err.contains("没有动"), "{err}");
+        assert_eq!(tree(&root).keys().collect::<Vec<_>>(), ["a.txt"]);
+    }
+
+    #[test]
+    fn tampered_record_cannot_move_anything_outside() {
+        let sandbox = Sandbox::new();
+        let outside = TempDir::new();
+        let root = sandbox.root();
+        fs::create_dir_all(root.join("整理归档-文档")).unwrap();
+        fs::create_dir_all(root.join("子")).unwrap();
+        fs::create_dir_all(root.join("空的")).unwrap();
+        fs::write(root.join("整理归档-文档/a.txt"), "a").unwrap();
+        fs::write(root.join("子/b.txt"), "b").unwrap();
+        fs::write(outside.0.join("别动.txt"), "x").unwrap();
+        let out_file = outside.0.join("别动.txt").to_string_lossy().into_owned();
+        let out_new = outside.0.join("偷.txt").to_string_lossy().into_owned();
+        let up = format!("../{}", outside.0.file_name().unwrap().to_string_lossy());
+        let up_file = format!("{up}/别动.txt");
+        let good = "整理归档-文档/a.txt";
+        let before = (tree(&root), tree(&outside.0));
+        for (from, to) in [
+            ("../偷.txt", good),
+            ("..", good),
+            (".", good),
+            ("", good),
+            ("子/a.txt", good),
+            (r"..\偷.txt", good),
+            (r"C:\偷.txt", good),
+            ("C:偷.txt", good),
+            ("a.txt:藏", good),
+            ("NUL", good),
+            (out_new.as_str(), good),
+            ("c.txt", out_file.as_str()),
+            ("c.txt", up_file.as_str()),
+            ("c.txt", "子/b.txt"),
+            ("c.txt", "整理归档-文档/../子/b.txt"),
+            ("c.txt", "整理归档-文档"),
+        ] {
+            sandbox.write_record(&[(from, to)], &[&up, "空的", "..", "", "子"]);
+            let res = sandbox.undo();
+            assert_eq!((res.restored, res.skipped.len()), (0, 1), "{from} ← {to}");
+            assert!((tree(&root), tree(&outside.0)) == before, "{from} ← {to}");
+        }
+        // 整个文件是乱的：当作没有记录，归类照常能用
+        for junk in ["", "{", "[]", "null", r#"{"x":{"moves":3}}"#] {
+            fs::write(sandbox.store(), junk).unwrap();
+            assert_eq!(sandbox.info(), None);
+            assert!(undo_organize(&sandbox.store(), &root).is_err());
+        }
+        touch(&root, &["新.zip"]);
+        assert_eq!(sandbox.organize("1").moved, 1);
+        assert_eq!(sandbox.undo().restored, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_does_not_follow_links_out_of_the_folder() {
+        use std::os::unix::fs::symlink;
+        let sandbox = Sandbox::new();
+        let outside = TempDir::new();
+        let root = sandbox.root();
+        touch(&root, &["a.txt", "b.png"]);
+        sandbox.organize("1");
+        // 搬完以后，归档文件夹被换成指向外面的链接，里面正好有同名文件
+        fs::rename(root.join("整理归档-文档"), root.join("挪走")).unwrap();
+        fs::write(outside.0.join("a.txt"), "外面的").unwrap();
+        symlink(&outside.0, root.join("整理归档-文档")).unwrap();
+        // 归档的文件被换成链接
+        fs::remove_file(root.join("整理归档-图片/b.png")).unwrap();
+        symlink(outside.0.join("a.txt"), root.join("整理归档-图片/b.png")).unwrap();
+        let res = sandbox.undo();
+        assert_eq!((res.restored, res.skipped.len()), (0, 2), "{:?}", res.skipped);
+        assert_eq!(fs::read_to_string(outside.0.join("a.txt")).unwrap(), "外面的");
+        assert!(!root.join("a.txt").exists() && !root.join("b.png").exists());
+        assert!(fs::symlink_metadata(root.join("整理归档-文档")).unwrap().is_symlink());
+        // 原来的位置被一个断掉的链接占着，也算有东西
+        let sandbox = Sandbox::new();
+        let root = sandbox.root();
+        touch(&root, &["a.txt"]);
+        sandbox.organize("1");
+        symlink(root.join("没有"), root.join("a.txt")).unwrap();
+        assert_eq!(sandbox.undo().restored, 0);
+        assert!(root.join("整理归档-文档/a.txt").exists());
+    }
+
     #[test]
     fn utf16_and_bom_text_can_be_found() {
         let dir = TempDir::new();
@@ -1196,6 +2088,39 @@ mod tests {
         let res = apply_organize(&root, &plan).unwrap();
         assert_eq!(res.moved, 1);
         assert_eq!(res.skipped, ["a.txt（正被别的程序打开着，关掉它再试）"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn undo_on_windows_keeps_locked_files_for_later_and_refuses_junctions() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let sandbox = Sandbox::new();
+        let outside = TempDir::new();
+        let root = sandbox.root();
+        touch(&root, &["a.txt", "b.png"]);
+        sandbox.organize("1");
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(root.join("整理归档-文档/a.txt"))
+            .unwrap();
+        fs::rename(root.join("整理归档-图片"), root.join("挪走")).unwrap();
+        fs::write(outside.0.join("b.png"), "外面的").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(strip_win_verbatim(&root).join("整理归档-图片"))
+            .arg(&outside.0)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let res = sandbox.undo();
+        assert_eq!((res.restored, res.skipped.len()), (0, 2), "{:?}", res.skipped);
+        assert!(outside.0.join("b.png").exists() && !root.join("b.png").exists());
+        drop(held);
+        assert_eq!(sandbox.undo().restored, 1);
+        assert!(root.join("a.txt").exists());
+        // 先拆掉 junction，清理临时文件夹时才不会碰到外面
+        fs::remove_dir(root.join("整理归档-图片")).unwrap();
     }
 
     #[test]

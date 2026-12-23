@@ -68,8 +68,9 @@ describe('第 2 轮：离线小工具换文件夹', () => {
     expect(msg()!.getAttribute('role')).toBe('alert');
     expect(msg()!.style.color).toBe('var(--danger)');
 
-    tauri.invoke.mockResolvedValueOnce([]);
     click(host, '[data-tool-tab="organize"]');
+    // 切到这页时会先查一次有没有能撤销的归类，所以假结果放在切页之后
+    tauri.invoke.mockResolvedValueOnce([]);
     click(host, '[data-action="local-organize-preview"]');
     await vi.waitFor(() => expect(msg()?.textContent).toContain('已经很整齐'));
     expect(msg()!.getAttribute('role')).toBe('status');
