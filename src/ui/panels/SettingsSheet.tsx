@@ -1121,7 +1121,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </legend>
               <AppleSwitch
                 label="久坐提醒"
-                description="连续用电脑一段时间后，提醒你起来活动一下"
+                description="连续用电脑一段时间后，提醒你起来活动一下；开着「一直专注」或番茄钟时，等结束了再说"
                 checked={care.sedentaryEnabled}
                 dataField="care-sedentary"
                 onChange={(checked) => updateCare({ sedentaryEnabled: checked })}

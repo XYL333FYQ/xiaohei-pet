@@ -240,6 +240,8 @@ export async function bootstrapPetWindow(): Promise<void> {
   let director: PetDirector | undefined;
   let menuResting = false;
   let menuQuiet = false;
+  /** 专注档位选的是“自动”：这时的安静是小黑自己猜的，不是用户要求的 */
+  let focusAuto = false;
   let menuWatch: 'off' | 'active' | 'paused' = 'off';
   let menuBossHidden = false;
   let liveShortcuts: Record<string, string | null> = {};
@@ -734,7 +736,7 @@ export async function bootstrapPetWindow(): Promise<void> {
         else syncTrayPomodoro();
       } else if (event.kind === 'care') {
         // 深夜提醒一晚只有一次：正好在思考、或别的提醒没读完时，等两分钟内有空再说
-        director?.speakLocalNotice(event.message, 5.0, false, false, undefined, { keepSec: 120 });
+        director?.speakLocalNotice(event.message, 5.0, event.duringFocus === true, false, undefined, { keepSec: 120 });
       }
     },
   });
@@ -818,8 +820,8 @@ export async function bootstrapPetWindow(): Promise<void> {
     const names = droppedPaths.map((p) => p.split(/[\\/]/).pop() || p).join('、');
     const summary = `我拖给你看这几个本地文件：${names}\n路径参考：${droppedPaths.slice(0, 3).join('\n')}`;
     closeDropPrompt();
-    void invoke('cmd_open_chat')
-      .then(() => emit('evt_cloud_clipboard', { text: summary }))
+    // 内容跟着命令一起交过去排队：聊天窗口没开着时要先加载，打开后马上发事件它还听不到，内容就丢了
+    void invoke('cmd_open_chat', { text: summary })
       .catch(console.warn);
   };
   dropOfficeBtn.onclick = () => {
@@ -866,6 +868,8 @@ export async function bootstrapPetWindow(): Promise<void> {
   // 计时器按墙上时钟走：渲染循环和这个后台定时器都会调用 tick，但时间只算一遍
   // （以前两边各加一份，小黑可见时番茄钟快一倍）。小黑隐藏、渲染暂停时靠这里继续走。
   let inputIdleSec = 0;
+  const tickCompanion = (hidden: boolean): void =>
+    companionTimer.tick({ quiet: menuQuiet, autoQuiet: focusAuto, hidden, idleSec: inputIdleSec });
   const backgroundTimerId = window.setInterval(() => {
     if (disposed) return;
     if (inTauri) {
@@ -875,7 +879,7 @@ export async function bootstrapPetWindow(): Promise<void> {
         })
         .catch(() => undefined);
     }
-    companionTimer.tick({ quiet: menuQuiet, hidden: isEffectivelyHidden() || cornerMiniActive, idleSec: inputIdleSec });
+    tickCompanion(isEffectivelyHidden() || cornerMiniActive);
     syncTrayPomodoro();
   }, 15_000);
 
@@ -1193,7 +1197,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     const rawDt = Math.min(0.05, Math.max(0.001, elapsed / 1000));
 
     director?.step(rawDt, nowMs);
-    companionTimer.tick({ quiet: menuQuiet, hidden: cornerMiniActive, idleSec: inputIdleSec });
+    tickCompanion(cornerMiniActive);
     petFSM.step(rawDt);
     emoteOverlay.setEmotion(boneController.getCurrentEye());
     emoteOverlay.updateAnchor(cachedPetHitbox);
@@ -1426,10 +1430,11 @@ export async function bootstrapPetWindow(): Promise<void> {
             })
           ),
           registerListener(
-            listen<{ quiet?: boolean; watch?: 'off' | 'active' | 'paused' }>(
+            listen<{ focus?: string; quiet?: boolean; watch?: 'off' | 'active' | 'paused' }>(
               'evt_presence_changed',
               ({ payload }) => {
                 if (typeof payload.quiet === 'boolean') menuQuiet = payload.quiet;
+                if (payload.focus) focusAuto = payload.focus === 'auto';
                 if (payload.watch) menuWatch = payload.watch;
               }
             )
@@ -1521,6 +1526,7 @@ export async function bootstrapPetWindow(): Promise<void> {
     const presenceInit = await director?.start();
     if (presenceInit && !disposed) {
       menuQuiet = Boolean(presenceInit.quiet);
+      focusAuto = (presenceInit as { focus?: string }).focus === 'auto';
       menuWatch = presenceInit.watch ?? 'off';
     }
     const customAnims = await invoke<CustomAnimationInfo[]>(

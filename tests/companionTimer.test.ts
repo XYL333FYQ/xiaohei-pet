@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AWAY_IDLE_SEC, CompanionTimer, type CompanionTimerEvent, formatReminderMinutes, normalizeReminderRequest, reminderListItems } from '../src/scene/companionTimer';
+import { AUTO_QUIET_PATIENCE_SEC, AWAY_IDLE_SEC, CompanionTimer, type CompanionTimerEvent, formatReminderMinutes, normalizeReminderRequest, reminderListItems } from '../src/scene/companionTimer';
 
 describe('CompanionTimer', () => {
   it('transitions pomodoro focus -> break -> idle even while quiet mode is active', () => {
@@ -69,13 +69,13 @@ describe('CompanionTimer', () => {
 
     const lateNight = new Date(2026, 5, 1, 23, 40, 0);
 
-    // 先累计 50 秒活跃，再进入 quiet 模式，应清空累计时长且不触发任何 care
+    // 专注时照样累计、但不出声；小黑藏起来（全屏、老板键）时才从头算
     timer.step(50, { quiet: false, hidden: false, nowDate: new Date(2026, 5, 1, 14, 0, 0) });
-    timer.step(60, { quiet: true, hidden: false, nowDate: lateNight });
+    for (let i = 0; i < 5; i++) timer.step(60, { quiet: true, hidden: false, nowDate: lateNight });
     timer.step(60, { quiet: false, hidden: true, nowDate: lateNight });
     expect(events.filter((e) => e.kind === 'care')).toHaveLength(0);
 
-    // 恢复正常且到达深夜时段，因为之前累计已重置，需再满 120 秒才触发久坐，而深夜提醒会触发一次
+    // 恢复正常且到达深夜时段：刚藏过，需再满 120 秒才触发久坐，而深夜提醒会触发一次
     timer.step(60, { quiet: false, hidden: false, nowDate: lateNight });
     expect(events.filter((e) => e.kind === 'care')).toHaveLength(1);
     expect(events[0].message).toContain('夜深了');
@@ -86,6 +86,118 @@ describe('CompanionTimer', () => {
     expect(careMessages).toHaveLength(2);
     expect(careMessages[1]).toContain('伸个懒腰');
   });
+
+  it('用户自己开的专注：时间照样累计，但安静到结束；结束后提醒一次，不连着催', () => {
+    const events: CompanionTimerEvent[] = [];
+    const timer = new CompanionTimer({ sedentaryIntervalSec: 50 * 60, onEvent: (e) => events.push(e) });
+    const at = new Date(2026, 5, 1, 14, 0, 0);
+    // 一直专注了 3 小时，早就坐够了
+    for (let i = 0; i < 180; i++) timer.step(60, { quiet: true, hidden: false, nowDate: at });
+    expect(events).toHaveLength(0);
+    // 专注结束那一下先缓几秒，然后说一次
+    timer.step(1, { quiet: false, hidden: false, nowDate: at });
+    expect(events).toHaveLength(0);
+    timer.step(3, { quiet: false, hidden: false, nowDate: at });
+    expect(events.map((e) => e.kind)).toEqual(['care']);
+    expect(events[0].duringFocus).toBe(false);
+    // 攒了 3 小时也只说这一次，下一次要再坐满 50 分钟
+    for (let i = 0; i < 49; i++) timer.step(60, { quiet: false, hidden: false, nowDate: at });
+    expect(events).toHaveLength(1);
+    timer.step(60, { quiet: false, hidden: false, nowDate: at });
+    expect(events).toHaveLength(2);
+  });
+
+  it('专注时真的离开了电脑，久坐才从头算', () => {
+    const events: CompanionTimerEvent[] = [];
+    const timer = new CompanionTimer({ sedentaryIntervalSec: 50 * 60, onEvent: (e) => events.push(e) });
+    const at = new Date(2026, 5, 1, 14, 0, 0);
+    for (let i = 0; i < 60; i++) timer.step(60, { quiet: true, hidden: false, nowDate: at });
+    timer.step(60, { quiet: true, hidden: false, idleSec: AWAY_IDLE_SEC, nowDate: at });
+    for (let i = 0; i < 49; i++) timer.step(60, { quiet: false, hidden: false, nowDate: at });
+    expect(events).toHaveLength(0);
+    timer.step(60, { quiet: false, hidden: false, nowDate: at });
+    expect(events).toHaveLength(1);
+  });
+
+  it('自动专注一直不结束：先等它停下来，最多多等 10 分钟就轻轻说一句', () => {
+    const events: CompanionTimerEvent[] = [];
+    const timer = new CompanionTimer({ sedentaryIntervalSec: 50 * 60, onEvent: (e) => events.push(e) });
+    const ctx = { quiet: true, autoQuiet: true, hidden: false, nowDate: new Date(2026, 5, 1, 14, 0, 0) };
+    for (let i = 0; i < 50 + AUTO_QUIET_PATIENCE_SEC / 60 - 1; i++) timer.step(60, ctx);
+    expect(events).toHaveLength(0);
+    timer.step(60, ctx);
+    expect(events).toHaveLength(1);
+    expect(events[0].duringFocus).toBe(true);
+  });
+
+  it('番茄钟专注期间不提醒久坐，哪怕换了窗口；转到休息时那句话就够了', () => {
+    const events: CompanionTimerEvent[] = [];
+    const timer = new CompanionTimer({ sedentaryIntervalSec: 50 * 60, onEvent: (e) => events.push(e) });
+    const at = new Date(2026, 5, 1, 14, 0, 0);
+    timer.startPomodoro(90, 5);
+    for (let i = 0; i < 90; i++) {
+      timer.step(60, { quiet: i % 3 !== 0, autoQuiet: true, hidden: false, nowDate: at });
+    }
+    expect(events.map((e) => e.phase)).toEqual(['focus', 'break']);
+    for (let i = 0; i < 40; i++) timer.step(60, { quiet: false, hidden: false, nowDate: at });
+    expect(events.filter((e) => e.kind === 'care')).toHaveLength(0);
+  });
+
+  it('深夜和久坐一起到点：先说深夜，久坐隔一会儿再说，不一句接一句', () => {
+    const events: CompanionTimerEvent[] = [];
+    const timer = new CompanionTimer({ sedentaryIntervalSec: 50 * 60, onEvent: (e) => events.push(e) });
+    const at = new Date(2026, 5, 1, 23, 40, 0);
+    for (let i = 0; i < 80; i++) timer.step(60, { quiet: true, hidden: false, nowDate: at });
+    for (let i = 0; i < 59; i++) timer.step(1, { quiet: false, hidden: false, nowDate: at });
+    expect(events.map((e) => e.message)).toEqual(['夜深了，早点休息，身体要紧。']);
+    for (let i = 0; i < 5; i++) timer.step(1, { quiet: false, hidden: false, nowDate: at });
+    expect(events).toHaveLength(2);
+    expect(events[1].message).toContain('伸个懒腰');
+  });
+
+  // presence.rs 的 Session::focus 照搬过来（没开陪看）：换窗口或 40 秒没动就退出，同一窗口 45 秒又在动就进入
+  function eightHours(meanSwitchSec: number, focus: 'auto' | 'quiet' | 'normal') {
+    let seed = 7;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    let nowMs = Date.UTC(2026, 11, 22, 1);
+    const said: number[] = [];
+    let second = 0;
+    const timer = new CompanionTimer({
+      now: () => nowMs,
+      lateNightEnabled: false,
+      onEvent: (e) => e.kind === 'care' && said.push(second),
+    });
+    let auto = false;
+    let since = 0;
+    let next = 0;
+    let idle = 0;
+    for (; second < 8 * 3600; second++, nowMs += 1000) {
+      const changed = second >= next;
+      if (changed) {
+        since = second;
+        next = second + 1 + Math.round(-Math.log(1 - random()) * meanSwitchSec);
+      }
+      idle = random() < 0.25 ? 0 : idle + 1;
+      if (changed || idle >= 40) auto = false;
+      else if (!auto) auto = second - since >= 45 && idle <= 12;
+      const quiet = focus === 'quiet' || (focus === 'auto' && auto);
+      timer.tick({ quiet, autoQuiet: focus === 'auto', hidden: false, idleSec: idle });
+    }
+    return said;
+  }
+
+  it('连续用 8 小时：默认的自动专注下也隔 50～60 分钟提醒一次；一直专注 0 次', () => {
+    expect(eightHours(180, 'normal')).toHaveLength(9);
+    expect(eightHours(180, 'quiet')).toHaveLength(0);
+    for (const mean of [20, 60, 180, 600, 1e9]) {
+      const said = eightHours(mean, 'auto');
+      // 一整天只用一个窗口时每 60 分钟一次，第 8 次正好落在 8 小时整之后
+      expect(said.length, `平均 ${mean} 秒换一次窗口`).toBeGreaterThanOrEqual(7);
+      expect(said.length, `平均 ${mean} 秒换一次窗口`).toBeLessThanOrEqual(9);
+      said.forEach((at, i) => expect(at - (said[i - 1] ?? 0)).toBeGreaterThanOrEqual(50 * 60 - 1));
+      said.forEach((at, i) => expect(at - (said[i - 1] ?? 0)).toBeLessThanOrEqual(60 * 60 + 1));
+    }
+  }, 30_000);
 
   it('respects dispose and stopPomodoro', () => {
     const onEvent = vi.fn();

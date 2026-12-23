@@ -120,7 +120,11 @@ fn main() {
     tauri::Builder::default()
         // 单实例插件必须最先注册：重复启动时不再多开桌宠，而是唤出已运行实例的聊天窗口。
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = ui_windows::open_chat(app);
+            // 这个回调跑在主线程上，直接新建窗口在 Windows 里会卡死，放到异步里开
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = ui_windows::open_chat(&app);
+            });
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
