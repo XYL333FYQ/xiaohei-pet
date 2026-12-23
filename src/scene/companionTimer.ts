@@ -5,6 +5,8 @@ export interface CompanionTimerEvent {
   message: string;
   phase?: PomodoroPhase;
   pomodoroCompleted?: boolean;
+  /** 自动专注里等了很久才说的那句：显示的地方要放行，不然会被“专注时不说话”挡掉 */
+  duringFocus?: boolean;
 }
 
 export interface CompanionReminder {
@@ -26,6 +28,11 @@ export interface CompanionTimerOptions {
 
 export interface CompanionTimerContext {
   quiet: boolean;
+  /**
+   * 这会儿的安静是小黑自己猜的（自动专注），不是用户要求的。
+   * 不填就当作用户要求的：安静到结束，绝不插话。
+   */
+  autoQuiet?: boolean;
   hidden: boolean;
   /** 键盘鼠标已经闲置的秒数；离开电脑时久坐计时清零 */
   idleSec?: number;
@@ -56,6 +63,18 @@ export function isLateNight(minutesOfDay: number, startMinutes: number): boolean
 export const AWAY_IDLE_SEC = 5 * 60;
 
 /**
+ * 自动专注里久坐到点了，最多再等这么久。平时一换窗口、一停手自动专注就结束，那时说最不打扰；
+ * 可有人几个小时只用一个窗口，自动专注一直不结束，不设上限就永远等不到。
+ */
+export const AUTO_QUIET_PATIENCE_SEC = 10 * 60;
+
+/** 刚说完别的话（夜深了、番茄钟、自定义提醒）不到这么久，久坐提醒先等等，不一句接一句 */
+const CARE_GAP_SEC = 60;
+
+/** 专注刚结束先缓几秒再说：头顶气泡要稍后才知道专注已经结束，抢在它前面说会被挡掉，这句就白说了 */
+const AFTER_QUIET_SEC = 3;
+
+/**
  * 纯本地零 Token 陪伴定时器：支持番茄钟、轻量提醒与非打扰式久坐/深夜关怀。
  */
 export class CompanionTimer {
@@ -76,6 +95,10 @@ export class CompanionTimer {
   private nextReminderSeq = 1;
 
   private activeElapsedSec = 0;
+  /** 离上一次开口过了多久 */
+  private sinceSaidSec = Infinity;
+  /** 专注结束多久了；还在专注时是 0 */
+  private sinceQuietSec = Infinity;
   private lastLateNightDateKey: string | null = null;
   private disposed = false;
   private readonly now: () => number;
@@ -88,7 +111,10 @@ export class CompanionTimer {
     this.lateNightStartMinutes = startH * 60 + startM;
     this.sedentaryEnabled = options.sedentaryEnabled ?? true;
     this.lateNightEnabled = options.lateNightEnabled ?? true;
-    this.onEvent = options.onEvent;
+    this.onEvent = (event) => {
+      this.sinceSaidSec = 0;
+      options.onEvent(event);
+    };
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -191,6 +217,8 @@ export class CompanionTimer {
 
   private advance(dt: number, ctx: CompanionTimerContext): void {
     if (this.disposed) return;
+    this.sinceSaidSec += dt;
+    this.sinceQuietSec = ctx.quiet ? 0 : this.sinceQuietSec + dt;
 
     // 1. 番茄钟计时（用户主动开启的任务，即使开启专注模式也要准时通知切换休息；
     //    电脑睡眠醒来后也按真实时间算）
@@ -210,6 +238,8 @@ export class CompanionTimer {
             });
           } else if (this.breakDurationSec > 0) {
             this.phase = 'break';
+            // 这句本身就在叫人起来歇会儿，久坐从头算，不紧跟着再催一遍
+            this.activeElapsedSec = 0;
             // 超出的那一点从休息里扣，后台每 15 秒才走一次也不会越走越晚
             this.phaseRemainingSec += this.breakDurationSec;
             this.onEvent({
@@ -253,23 +283,33 @@ export class CompanionTimer {
       }
     }
 
-    // 3. 久坐 / 深夜本地轻关怀：严格尊重 quiet（勿扰/专注）与隐藏状态；
-    //    离开电脑（键鼠闲置 5 分钟，或电脑睡了一大段）时久坐计时清零
+    // 3. 久坐 / 深夜本地轻关怀。真的离开电脑（键鼠闲置 5 分钟，或电脑睡了一大段）或小黑藏着时，
+    //    久坐从头算；专注时人还坐在电脑前，照样累计，只是先不出声
     const away = (ctx.idleSec ?? 0) >= AWAY_IDLE_SEC || dt >= AWAY_IDLE_SEC;
-    if (ctx.quiet || ctx.hidden || away) {
+    if (ctx.hidden || away) {
       this.activeElapsedSec = 0;
       return;
     }
-
     if (this.sedentaryEnabled) this.activeElapsedSec += dt;
-    if (this.sedentaryEnabled && this.activeElapsedSec >= this.sedentaryIntervalSec) {
-      this.activeElapsedSec = 0;
-      this.onEvent({
-        kind: 'care',
-        message: '已经对着屏幕很久了，站起来伸个懒腰，看看远处吧。',
-      });
-    }
+    if (!ctx.quiet && this.sinceQuietSec >= AFTER_QUIET_SEC) this.careForLateNight(ctx);
+    this.careForSitting(ctx);
+  }
 
+  private careForSitting(ctx: CompanionTimerContext): void {
+    const overdue = this.activeElapsedSec - this.sedentaryIntervalSec;
+    if (!this.sedentaryEnabled || overdue < 0 || this.sinceSaidSec < CARE_GAP_SEC) return;
+    // 番茄钟的专注是用户自己开的，说好了安静陪着，就等到这一轮结束
+    if (this.phase === 'focus') return;
+    if (ctx.quiet ? !ctx.autoQuiet || overdue < AUTO_QUIET_PATIENCE_SEC : this.sinceQuietSec < AFTER_QUIET_SEC) return;
+    this.activeElapsedSec = 0;
+    this.onEvent({
+      kind: 'care',
+      message: '已经对着屏幕很久了，站起来伸个懒腰，看看远处吧。',
+      duringFocus: ctx.quiet,
+    });
+  }
+
+  private careForLateNight(ctx: CompanionTimerContext): void {
     const now = ctx.nowDate ?? new Date(this.now());
     const minutesOfDay = now.getHours() * 60 + now.getMinutes();
     if (this.lateNightEnabled && isLateNight(minutesOfDay, this.lateNightStartMinutes)) {

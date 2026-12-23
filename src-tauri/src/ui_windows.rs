@@ -23,12 +23,28 @@ pub enum Input {
     },
 }
 
+/// 正在新建窗口时别人先等着：连点两下气泡会几乎同时来两次，
+/// 两边都以为窗口还没有，就会开出两个聊天窗口。
+/// 主线程不能来等这把锁（新建窗口要靠主线程干活），所以各个入口都放在异步里。
+static OPENING: Mutex<()> = Mutex::new(());
+
+/// 会新建窗口的命令必须是 async：同步命令跑在主线程上，在 Windows 里新建窗口会整个卡死。
+///
+/// `text` 是要放进聊天输入栏的话（拖文件给小黑时用）。走排队，新窗口准备好了自己来取；
+/// 打开窗口后再发事件的话，新窗口那时还没开始听，内容就丢了。
 #[tauri::command]
-pub fn cmd_open_chat(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+pub async fn cmd_open_chat(
+    window: WebviewWindow,
+    app: AppHandle,
+    text: Option<String>,
+) -> Result<(), String> {
     if !matches!(window.label(), "main" | "chat" | "office") {
         return Err("当前窗口无权打开聊天窗口".into());
     }
-    open_chat(&app)
+    match text.filter(|text| !text.trim().is_empty()) {
+        Some(text) => push_chat_input(&app, Input::Clipboard { text }),
+        None => open_chat(&app),
+    }
 }
 
 /// 新窗口在网页画出来之前的底色，跟网页里的窗口底色（apple-ui.css 的 --bg-canvas）一致。
@@ -47,6 +63,7 @@ pub fn window_backdrop(app: &AppHandle) -> tauri::webview::Color {
 
 pub fn open_chat(app: &AppHandle) -> Result<(), String> {
     crate::sensors::remember_active_window();
+    let _opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
     let window = if let Some(window) = app.get_webview_window("chat") {
         window
     } else {
@@ -138,7 +155,7 @@ pub fn attach_clipboard(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn cmd_open_capture(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+pub async fn cmd_open_capture(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     if !matches!(window.label(), "main" | "chat") {
         return Err("当前窗口无权发起框选截图".into());
     }
@@ -146,6 +163,7 @@ pub fn cmd_open_capture(window: WebviewWindow, app: AppHandle) -> Result<(), Str
 }
 
 pub fn open_capture(app: &AppHandle) -> Result<(), String> {
+    let _opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(current) = app.get_webview_window("capture") {
         return current.set_focus().map_err(|e| e.to_string());
     }
@@ -275,7 +293,7 @@ pub fn cmd_take_chat_input(
 }
 
 #[tauri::command]
-pub fn cmd_open_preferences(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+pub async fn cmd_open_preferences(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     if !matches!(window.label(), "main" | "chat" | "office") {
         return Err("当前窗口无权打开设置".into());
     }
