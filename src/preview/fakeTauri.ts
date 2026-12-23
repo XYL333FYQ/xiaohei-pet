@@ -49,6 +49,18 @@ const firstRun = view.startsWith('first-');
 let previewOfficeTrust: 'plan' | 'ask' | 'full' = 'ask';
 let previewOfficeRevision = 1;
 
+const PREVIEW_MOVES = [
+  {
+    fromRel: '界面截图.png',
+    toRel: '整理归档-图片/界面截图.png',
+    category: '图片',
+    warning:
+      '这个文件夹看着像一个代码项目。项目自己的文件不会动，但图片、文档它可能也在用，挪了可能会出错。拿不准就先别归类。',
+  },
+  { fromRel: '需求说明.docx', toRel: '整理归档-文档/需求说明.docx', category: '文档' },
+];
+let previewOrganized: { count: number; atEpoch: number } | null = null;
+
 function officeSample() {
   return {
     path: 'D:\\作业\\软件工程',
@@ -135,6 +147,19 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
   },
   office_get_provider: () => ({ shared: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', hasKey: !firstRun }),
   office_check_binary_status: () => ({ ok: true }),
+  // 离线小工具的归类和撤销：能完整点一遍，看提醒和撤销按钮长什么样
+  office_local_organize_preview: () => (previewOrganized ? [] : PREVIEW_MOVES),
+  office_local_organize_apply: (args) => {
+    const moves = (args?.moves ?? []) as unknown[];
+    previewOrganized = { count: moves.length, atEpoch: Math.floor(Date.now() / 1000) };
+    return { moved: moves.length, skipped: [], undo: previewOrganized };
+  },
+  office_local_organize_undo_info: () => previewOrganized,
+  office_local_organize_undo: () => {
+    const restored = previewOrganized?.count ?? 0;
+    previewOrganized = null;
+    return { restored, skipped: [] };
+  },
 };
 
 export async function invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> {

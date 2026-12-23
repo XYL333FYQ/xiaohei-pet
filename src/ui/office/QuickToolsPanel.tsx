@@ -8,6 +8,7 @@ import {
   HardDrive,
   Search,
   Sparkles,
+  Undo2,
 } from 'lucide-react';
 
 export interface BinaryStatus {
@@ -49,11 +50,25 @@ interface OrganizeMove {
   fromRel: string;
   toRel: string;
   category: string;
+  /** 对整个文件夹的提醒（像代码项目、像软件），只会挂在第一条上 */
+  warning?: string;
+}
+
+interface UndoInfo {
+  count: number;
+  atEpoch: number;
 }
 
 interface OrganizeApplyResult {
   moved: number;
   skipped: string[];
+  undo?: UndoInfo;
+}
+
+interface OrganizeUndoResult {
+  restored: number;
+  skipped: string[];
+  undo?: UndoInfo;
 }
 
 /** 后端一次最多搬 200 个；多了就分几批，用户只点一次确认。 */
@@ -68,6 +83,15 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatWhen(epoch: number): string {
+  return new Date(epoch * 1000).toLocaleString('zh-CN', {
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export const QuickToolsPanel: React.FC<{
@@ -92,6 +116,8 @@ export const QuickToolsPanel: React.FC<{
   const [organizePlan, setOrganizePlan] = useState<OrganizeMove[] | null>(null);
   /** 归类时没动的文件和原因 */
   const [skipped, setSkipped] = useState<string[]>([]);
+  /** 能撤销的那次归类。justNow：刚在这里归类的；否则是以前的，按钮上要写明是哪天的 */
+  const [undo, setUndo] = useState<(UndoInfo & { justNow: boolean }) | null>(null);
 
   // 换了文件夹：上一个文件夹的结果（尤其是归类方案）全部作废，免得把 A 文件夹的方案用到 B 文件夹上
   const pathRef = useRef(workspacePath);
@@ -101,8 +127,28 @@ export const QuickToolsPanel: React.FC<{
     setMatches([]);
     setOrganizePlan(null);
     setSkipped([]);
+    setUndo(null);
     setMsg('');
   }, [workspacePath]);
+
+  // 重启小黑、换回这个文件夹以后，上次的归类也还能撤销
+  const organizeShown = open && tab === 'organize';
+  useEffect(() => {
+    if (!organizeShown || !workspacePath) return;
+    let stale = false;
+    void (async () => {
+      try {
+        const info = await invoke<UndoInfo | null>('office_local_organize_undo_info', { workspacePath });
+        // 查的时候用户可能已经又归类了一次，那次的结果更新，别盖掉
+        if (!stale && info?.count) setUndo((now) => now ?? { ...info, justNow: false });
+      } catch {
+        // 查不到就不显示撤销按钮；文件夹打不开这类问题，点别的按钮时会说
+      }
+    })();
+    return () => {
+      stale = true;
+    };
+  }, [organizeShown, workspacePath]);
 
   /** fn 收到 isCurrent：请求回来时文件夹已经换了，就丢掉结果 */
   const runLocal = async (fn: (isCurrent: () => boolean) => Promise<void>) => {
@@ -125,6 +171,8 @@ export const QuickToolsPanel: React.FC<{
       let moved = 0;
       const left: string[] = [];
       let failure: unknown = null;
+      // 分几批搬的，撤销时要算成同一次
+      const runId = `${Date.now()}-${Math.random()}`;
       for (let i = 0; i < plan.length && !failure; i += ORGANIZE_BATCH) {
         // 中途换了文件夹就停：没搬的留在原处
         if (!isCurrent()) return;
@@ -132,8 +180,11 @@ export const QuickToolsPanel: React.FC<{
           const res = await invoke<OrganizeApplyResult>('office_local_organize_apply', {
             workspacePath,
             moves: plan.slice(i, i + ORGANIZE_BATCH),
+            runId,
           });
           moved += res.moved;
+          // 每批都更新：后面的批次出错时，已经搬走的照样能撤销
+          if (isCurrent()) setUndo(res.undo ? { ...res.undo, justNow: moved > 0 } : null);
           left.push(...res.skipped);
         } catch (err) {
           failure = err;
@@ -154,6 +205,22 @@ export const QuickToolsPanel: React.FC<{
       }
       setMsg(`已归类 ${moved} 个文件${left.length ? `，有 ${left.length} 个没动，还在原处：` : ''}${left.length ? '' : '。'}`);
     });
+
+  const undoOrganize = () => {
+    setSkipped([]);
+    void runLocal(async (isCurrent) => {
+      const res = await invoke<OrganizeUndoResult>('office_local_organize_undo', { workspacePath });
+      if (!isCurrent()) return;
+      setOverview(null);
+      setSkipped(res.skipped);
+      setUndo((now) => (res.undo ? { ...res.undo, justNow: now?.justNow ?? false } : null));
+      if (res.skipped.length) {
+        setMsg(`${res.restored ? `已把 ${res.restored} 个文件放回原处` : '没有文件放回去'}，有 ${res.skipped.length} 个没放回去：`);
+      } else {
+        setMsg(res.restored ? `已把 ${res.restored} 个文件放回原处。` : '这些文件本来就都在原处。');
+      }
+    });
+  };
 
   const revealItem = (relPath: string) => {
     void invoke('office_open_workspace_item', {
@@ -402,6 +469,19 @@ export const QuickToolsPanel: React.FC<{
 
               {organizePlan && organizePlan.length > 0 && (
                 <div className="flex flex-col gap-2 rounded-[8px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card)' }}>
+                  {organizePlan[0].warning && (
+                    <p
+                      data-ui="organize-warning"
+                      className="m-0 rounded-[8px] border px-2.5 py-2 text-[12px] leading-snug"
+                      style={{
+                        borderColor: 'var(--warning)',
+                        background: 'var(--warning-soft)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      {organizePlan[0].warning}
+                    </p>
+                  )}
                   <div className="apple-scroll flex max-h-32 flex-col gap-1 overflow-y-auto text-[11px] font-mono">
                     {organizePlan.slice(0, PLAN_ROWS).map((m) => (
                       <div key={m.fromRel} className="truncate" title={`${m.fromRel} → ${m.toRel}`}>
@@ -434,6 +514,23 @@ export const QuickToolsPanel: React.FC<{
                     </button>
                   </div>
                 </div>
+              )}
+
+              {undo && !organizePlan?.length && (
+                <button
+                  type="button"
+                  data-action="local-organize-undo"
+                  disabled={busy}
+                  onClick={undoOrganize}
+                  className="apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-45"
+                >
+                  <Undo2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {undo.justNow
+                      ? `撤销这次归类（${undo.count} 个文件）`
+                      : `撤销${formatWhen(undo.atEpoch)}的归类（${undo.count} 个文件）`}
+                  </span>
+                </button>
               )}
             </div>
           )}

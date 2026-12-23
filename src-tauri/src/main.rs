@@ -212,6 +212,8 @@ fn main() {
             office::local_tools::office_local_search,
             office::local_tools::office_local_organize_preview,
             office::local_tools::office_local_organize_apply,
+            office::local_tools::office_local_organize_undo_info,
+            office::local_tools::office_local_organize_undo,
             office::local_tools::office_open_workspace_item,
             cloud::cmd_cloud_status,
             cloud::cmd_cloud_configure,
