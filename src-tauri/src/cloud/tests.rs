@@ -467,6 +467,40 @@ fn enforces_300_memory_cap_and_evicts_low_priority_lru() {
 }
 
 #[test]
+fn eviction_keeps_manual_memories_before_chat_memories() {
+    let db = Connection::open_in_memory().unwrap();
+    init_db(&db).unwrap();
+
+    // 用户手动加的一条普通记忆（默认重要度 3），以及一条重要度最低的手动记忆
+    let manual = store_memory_with_meta(&db, "我的生日是三月十二号", None, None).unwrap();
+    let manual_low = store_memory_with_meta(&db, "手动记下的小事", None, Some(1)).unwrap();
+
+    // 小黑自己从聊天里记下的记忆，把库塞到上限
+    for i in 0..(MAX_STORED_MEMORIES - 2) {
+        db.execute(
+            "INSERT INTO memories(text,origin,category,importance,updated_at,last_used_at,hit_count)
+             VALUES (?1,'chat','companion',3,unixepoch(),unixepoch(),0)",
+            [format!("聊天里顺手记下的第 {i:03} 条")],
+        )
+        .unwrap();
+    }
+
+    for i in 0..5 {
+        store_memory_with_meta(&db, &format!("新加的手动记忆 {i}"), None, None).unwrap();
+    }
+
+    let all = list_memories(&db).unwrap();
+    assert_eq!(all.len(), MAX_STORED_MEMORIES);
+    assert!(all.iter().any(|m| m.id == manual.id), "手动记忆不该先于聊天记忆被删");
+    assert!(
+        all.iter().any(|m| m.id == manual_low.id),
+        "就算重要度最低，手动记忆也排在聊天记忆后面淘汰"
+    );
+    let chat_left = all.iter().filter(|m| m.text.starts_with("聊天里顺手")).count();
+    assert_eq!(chat_left, MAX_STORED_MEMORIES - 2 - 5);
+}
+
+#[test]
 fn relevant_memories_filters_chinese_stopwords_and_increments_hit_count() {
     let db = Connection::open_in_memory().unwrap();
     init_db(&db).unwrap();
@@ -591,4 +625,40 @@ fn parse_reply_gracefully_recovers_preambled_json_truncated_speech_and_plain_tex
 
     // 5. 毫无可读文本的结构残片仍清晰提示重发
     assert!(parse_reply(r#"{"action":{"steps":[{"#, ReplyContext::default()).is_err());
+}
+
+#[test]
+fn repeated_memories_at_full_capacity_do_not_evict_anything() {
+    let mut db = Connection::open_in_memory().unwrap();
+    init_db(&db).unwrap();
+    for i in 0..MAX_STORED_MEMORIES {
+        store_memory_with_meta(&db, &format!("已满的记忆 {i:03}"), None, Some(2)).unwrap();
+    }
+    // 模型在一轮里把已经记过的话又报了一遍（还重复两次），不该挤掉任何旧记忆
+    let repeat = vec!["已满的记忆 007".to_string(), "已满的记忆 007".to_string()];
+    let (_, _, _, added) = save_turn(&mut db, None, "你好", "嗨", &repeat, false).unwrap();
+    assert!(added.is_empty());
+    assert_eq!(list_memories(&db).unwrap().len(), MAX_STORED_MEMORIES);
+    assert!(list_memories(&db).unwrap().iter().any(|m| m.text == "已满的记忆 000"));
+
+    // 一新一旧：只给新的那条腾一个位置
+    let mixed = vec!["已满的记忆 008".to_string(), "全新的一条记忆".to_string()];
+    let (_, _, _, added) = save_turn(&mut db, None, "再聊", "好", &mixed, false).unwrap();
+    assert_eq!(added.len(), 1);
+    let all = list_memories(&db).unwrap();
+    assert_eq!(all.len(), MAX_STORED_MEMORIES);
+    assert!(all.iter().any(|m| m.text == "已满的记忆 008"));
+}
+
+#[test]
+fn editing_a_memory_into_an_existing_one_says_so() {
+    let db = Connection::open_in_memory().unwrap();
+    init_db(&db).unwrap();
+    let a = store_memory_with_meta(&db, "喜欢喝乌龙茶", None, None).unwrap();
+    let b = store_memory_with_meta(&db, "周末常去爬山", None, None).unwrap();
+    let err = update_memory_text(&db, b.id, "喜欢喝乌龙茶").err().unwrap();
+    assert_eq!(err, "已经有一条一模一样的记忆了");
+    assert_eq!(update_memory_text(&db, a.id, "喜欢喝乌龙茶").unwrap().id, a.id);
+    assert_eq!(update_memory_text(&db, b.id, "周末常去海边").unwrap().text, "周末常去海边");
+    assert_eq!(update_memory_text(&db, 9999, "不存在").err().unwrap(), "这条记忆已经不存在");
 }

@@ -60,10 +60,10 @@ pub fn cmd_open_log_dir(
     data_dir: tauri::State<'_, crate::DataDirectory>,
 ) -> Result<String, String> {
     if window.label() != "chat" {
-        return Err("只能在设置窗口中打开日志目录".into());
+        return Err("请在设置窗口里打开日志文件夹".into());
     }
     let dir = data_dir.0.clone();
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建日志目录：{e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("没能创建日志文件夹：{e}"))?;
     #[cfg(target_os = "windows")]
     {
         let explorer = std::env::var_os("SystemRoot")

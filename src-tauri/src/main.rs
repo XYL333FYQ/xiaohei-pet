@@ -9,8 +9,10 @@ mod desktop_world;
 mod diagnostics;
 mod office;
 mod presence;
+mod privacy;
 mod sensors;
 mod shell_preferences;
+mod shortcut_keys;
 mod shortcuts;
 mod storage;
 mod tray;
@@ -118,7 +120,11 @@ fn main() {
     tauri::Builder::default()
         // 单实例插件必须最先注册：重复启动时不再多开桌宠，而是唤出已运行实例的聊天窗口。
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = ui_windows::open_chat(app);
+            // 这个回调跑在主线程上，直接新建窗口在 Windows 里会卡死，放到异步里开
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = ui_windows::open_chat(&app);
+            });
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
@@ -160,6 +166,10 @@ fn main() {
             let tray_state = tray::setup_tray(app.handle(), initial.humanoid_variant)?;
             app.manage(tray_state);
 
+            // 开发版的程序位置是临时的，只有正式版才去改开机启动的路径
+            if !cfg!(debug_assertions) {
+                shell_preferences::repair_autostart();
+            }
             sensors::start(app.handle().clone());
             shortcuts::register(app.handle())?;
             win_platform::start_platform_loop(app.handle().clone(), hitboxes, overlay)?;
@@ -202,6 +212,8 @@ fn main() {
             office::local_tools::office_local_search,
             office::local_tools::office_local_organize_preview,
             office::local_tools::office_local_organize_apply,
+            office::local_tools::office_local_organize_undo_info,
+            office::local_tools::office_local_organize_undo,
             office::local_tools::office_open_workspace_item,
             cloud::cmd_cloud_status,
             cloud::cmd_cloud_configure,
@@ -220,6 +232,7 @@ fn main() {
             cloud::cmd_delete_chat_memory,
             cloud::cmd_ambient_plan,
             sensors::cmd_desktop_context,
+            sensors::cmd_input_idle,
             sensors::cmd_read_clipboard,
             capture::cmd_desktop_monitors,
             capture::cmd_capture_desktop,
@@ -238,6 +251,11 @@ fn main() {
             win_platform::cmd_begin_window_drag,
             win_platform::cmd_update_hitboxes,
             win_platform::cmd_adjust_system_volume,
+            win_platform::cmd_double_click_ms,
+            ui_windows::cmd_welcome_pending,
+            ui_windows::cmd_welcome_shown,
+            tray::cmd_tray_pomodoro,
+            tray::cmd_tray_rest,
             animations::cmd_list_custom_animations,
             animations::cmd_read_custom_animation,
             animations::cmd_open_animations_dir,
@@ -246,6 +264,13 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() == "chat" && matches!(event, tauri::WindowEvent::Destroyed) {
                 cloud::cancel_chat(&window.state::<cloud::CloudState>());
+            }
+            // 点过小黑再按 Alt+F4、或者安装包请它让位时，关掉的是桌宠窗口。
+            // 桌宠窗口没了就再也叫不回来，所以整个退出，不留一个只剩托盘的空壳。
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                window.app_handle().exit(0);
             }
         })
         .build(tauri::generate_context!())

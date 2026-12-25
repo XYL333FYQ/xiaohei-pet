@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Project Xiaohei</title>
+    <!-- 样式和脚本加载完之前，聊天、整理文件窗口先铺上对应的底色，深色模式下不会白一下 -->
+    <script src="/window-theme.js"></script>
     <style>
       html,
       body,
@@ -15,6 +17,17 @@
         overflow: hidden;
         background: transparent;
         user-select: none;
+      }
+      html[data-window] {
+        color-scheme: light dark;
+        background: #f5f5f7;
+        color: #1d1d1f;
+      }
+      @media (prefers-color-scheme: dark) {
+        html[data-window] {
+          background: #1e1e20;
+          color: #f5f5f7;
+        }
       }
     </style>
   </head>

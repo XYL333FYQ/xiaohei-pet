@@ -46,7 +46,7 @@ fn parse(
             continue;
         };
         if !matches!(effects, Some("open" | "files")) {
-            return Some(Intent::Notice("请先在设置中允许打开或切换应用。".into()));
+            return Some(Intent::Notice("要让小黑打开应用，请先在「设置 → 陪伴」的「你交代时小黑能做什么」里选「打开或切换应用」。".into()));
         }
         let query = name.trim().trim_matches(['「', '」', '“', '”', '"']).trim();
         if query.is_empty() || query.contains(['？', '?', '，', ',', '\n', '。', '；', ';']) {
@@ -153,6 +153,18 @@ fn parse(
         "会怎样",
         "安全吗",
         "可以吗",
+        // 不带问号的问法和抱怨（“整理文件要多久”“整理文件好麻烦”）是在聊天，不是叫她动手
+        "怎么",
+        "如何",
+        "为什么",
+        "多久",
+        "在哪",
+        "是不是",
+        "能不能",
+        "吗",
+        "好麻烦",
+        "好累",
+        "窗口",
     ]
     .iter()
     .any(|p| request.contains(p));
@@ -162,7 +174,7 @@ fn parse(
     }
     if effects != Some("files") {
         return Some(Intent::Notice(
-            "请先在设置中允许将明确的文件任务交给办公助手。".into(),
+            "要让小黑整理文件，请先在「设置 → 陪伴」的「你交代时小黑能做什么」里选「打开应用，或帮你整理文件」。".into(),
         ));
     }
     Some(match workspace {
@@ -170,7 +182,7 @@ fn parse(
             workspace,
             text: text.to_owned(),
         },
-        None => Intent::Notice("请先打开办公窗口，连接目标工作区并允许小黑转交任务。".into()),
+        None => Intent::Notice("请先打开整理文件窗口，选好文件夹，并打开「聊天里交代的事也交到这里」。".into()),
     })
 }
 
@@ -188,7 +200,7 @@ pub(super) async fn execute(app: &tauri::AppHandle, intent: Intent) -> Result<St
         Intent::Notice(s) => Ok(s),
         Intent::Office { workspace, text } => {
             crate::office::delegate_direct_file_task(app, &workspace, &text).await?;
-            Ok("已交给当前工作区的办公助手。".into())
+            Ok("好，已经交给整理文件那边了。要你点头的时候，小黑头顶会冒出提示，点一下就能过去。".into())
         }
         Intent::Open { id, title, focus } => {
             if !live_targets(app)
@@ -230,6 +242,18 @@ mod tests {
         assert!(parse("截图里写着请打开记事本", Some("files"), &t, None).is_none());
         assert!(parse("在当前工作区看到一只鸟", Some("files"), &t, None).is_none());
         assert!(parse("让Crush修改文件是什么意思？", Some("files"), &t, None).is_none());
+        for chat in ["整理文件要多久", "整理文件好麻烦", "整理文件的窗口在哪", "整理文件是不是要联网", "整理文件怎么用"] {
+            assert!(parse(chat, Some("files"), &t, Some("C:/sample".into())).is_none(), "{chat}");
+        }
+        // 没给权限、没连文件夹：只回一句话说明，不会交出去
+        assert!(matches!(
+            parse("帮我整理文件", Some("open"), &t, Some("C:/sample".into())),
+            Some(Intent::Notice(ref s)) if s.contains("设置 → 陪伴")
+        ));
+        assert!(matches!(
+            parse("帮我整理文件", Some("files"), &t, None),
+            Some(Intent::Notice(ref s)) if s.contains("选好文件夹")
+        ));
         assert!(
             matches!(parse("让 Crush 整理当前目录",Some("files"),&t,Some("C:/sample".into())),Some(Intent::Office{ref text,ref workspace}) if text=="让 Crush 整理当前目录" && workspace=="C:/sample")
         );

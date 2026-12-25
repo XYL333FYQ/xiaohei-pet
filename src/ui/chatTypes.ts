@@ -54,13 +54,24 @@ export interface Attachment extends Partial<DesktopRect> {
   image: string;
 }
 
-export type PanelKind = 'settings' | 'history' | 'watch' | 'onboarding';
+export type PanelKind = 'settings' | 'history' | 'watch' | 'onboarding' | 'reminder';
 export type SettingsTab = 'general' | 'cloud' | 'companion' | 'memory';
+
+/**
+ * 设置面板的页签和显示名。别处的提示文字（比如后端报错里的「去设置的『模型』」）
+ * 要引用页签名时以这里为准，测试会扫描源码确认没写错。
+ */
+export const SETTINGS_TABS: ReadonlyArray<{ value: SettingsTab; label: string }> = [
+  { value: 'general', label: '桌面' },
+  { value: 'cloud', label: '模型' },
+  { value: 'companion', label: '陪伴' },
+  { value: 'memory', label: '记忆' },
+];
 
 export type PendingChatInput =
   | ({ kind: 'attachment' } & Attachment)
   | { kind: 'clipboard'; text: string }
-  | { kind: 'settings' | 'onboarding' | 'watch' };
+  | { kind: 'settings' | 'onboarding' | 'watch' | 'reminder' };
 
 export interface StreamChunk {
   turn_id: string;

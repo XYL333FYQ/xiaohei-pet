@@ -529,7 +529,10 @@ describe('loadVrmRig', () => {
 
     // Verify happy_squint closes Blink morph target [0] without triggering mouth A [1]
     adapter.applyPose(createPose({ eye: 'happy_squint' }));
+    // 眼皮约 0.2 秒眯上（不再一帧之内啪地闭上）
     adapter.update(0.016);
+    expect(mesh.morphTargetInfluences![0]).toBeLessThan(0.8);
+    for (let i = 0; i < 18; i++) adapter.update(1 / 60);
     expect(mesh.morphTargetInfluences![0]).toBeGreaterThanOrEqual(0.8);
     expect(mesh.morphTargetInfluences![1]).toBe(0);
 
@@ -637,14 +640,18 @@ describe('loadVrmRig', () => {
     adapter.setBaseAnim('sit');
     adapter.update(0.016);
     expect(upperLegL.quaternion.angleTo(identity)).toBeLessThan(0.6);
-    for (let i = 0; i < 30; i++) adapter.update(1 / 60);
+    // 坐下放慢到约 0.8 秒，看得清弯腿落座
+    for (let i = 0; i < 55; i++) adapter.update(1 / 60);
     expect(upperLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
     expect(lowerLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
 
-    // Sleep must bow head and set blink = 1.0
+    // Sleep must bow head and close the eyes: first drowsy half-closed, fully shut within ~2.5 s
     adapter.setBaseAnim('sleep');
     for (let i = 0; i < 30; i++) adapter.update(1 / 60);
     expect(head.quaternion.angleTo(identity)).toBeGreaterThan(0.15);
+    expect(mesh.morphTargetInfluences![0]).toBeGreaterThan(0.4);
+    expect(mesh.morphTargetInfluences![0]).toBeLessThan(0.75);
+    for (let i = 0; i < 150; i++) adapter.update(1 / 60);
     expect(mesh.morphTargetInfluences![0]).toBe(1);
 
     // Walk / stretch stay finite and grounded
@@ -684,7 +691,13 @@ describe('loadVrmRig', () => {
     for (let i = 0; i < 10; i++) {
       adapter.update(0.05);
     }
-    expect(earL.quaternion.angleTo(identity)).toBeLessThan(0.25);
+    // 待机时耳朵会随机抖一下（几百毫秒），所以看接下来一秒里最贴近原位的那一刻
+    let restAngle = earL.quaternion.angleTo(identity);
+    for (let i = 0; i < 20; i++) {
+      adapter.update(0.05);
+      restAngle = Math.min(restAngle, earL.quaternion.angleTo(identity));
+    }
+    expect(restAngle).toBeLessThan(0.25);
 
     // NaN/negative dt and post-dispose calls remain safe no-ops
     adapter.update(Number.NaN);
@@ -732,8 +745,9 @@ describe('loadVrmRig', () => {
 
     for (let i = 0; i < 60; i++) {
       unsprungAdapter.update(1 / 60);
-      expect(wb.quaternion.angleTo(identity)).toBeLessThan(0.4);
-      expect(wb005.quaternion.angleTo(identity)).toBeLessThan(0.5);
+      // 尾巴根部固定往一侧弯约 0.8 弧度（正面也能看到尾巴尖），加上摆动也不会越转越多
+      expect(wb.quaternion.angleTo(identity)).toBeLessThan(1.1);
+      expect(wb005.quaternion.angleTo(identity)).toBeLessThan(0.75);
     }
 
     // Constant ear preset must hold exact same angle after 61 frames (zero accumulation)
@@ -762,8 +776,8 @@ describe('loadVrmRig', () => {
     partialAdapter.applyPose(createPose({ tail_speed: 3.0 }));
     for (let i = 0; i < 60; i++) {
       partialAdapter.update(1 / 60);
-      expect(partialWb.quaternion.angleTo(identity)).toBeLessThan(0.4);
-      expect(partialWb005.quaternion.angleTo(identity)).toBeLessThan(0.5);
+      expect(partialWb.quaternion.angleTo(identity)).toBeLessThan(1.1);
+      expect(partialWb005.quaternion.angleTo(identity)).toBeLessThan(0.75);
     }
     partialAdapter.dispose();
   });
@@ -883,12 +897,12 @@ describe('loadVrmRig', () => {
 
       // Sit bends legs, sleep closes eyes
       adapter.setBaseAnim('sit');
-      for (let i = 0; i < 30; i++) adapter.update(1 / 60);
+      for (let i = 0; i < 55; i++) adapter.update(1 / 60);
       expect(upperLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
       expect(lowerLegL.quaternion.angleTo(identity)).toBeGreaterThan(1.0);
 
       adapter.setBaseAnim('sleep');
-      adapter.update(0.016);
+      for (let i = 0; i < 180; i++) adapter.update(1 / 60);
       expect(faceMesh.morphTargetInfluences![0]).toBe(1);
 
       // Ears & tail update matrices even with matrixAutoUpdate=false on SpringBone joints
@@ -1112,7 +1126,8 @@ describe('loadVrmRig', () => {
       for (let i = 0; i < 20; i++) {
         rig.update(1 / 60);
       }
-      expect(rig.getActiveClip?.()).toBe('thinking');
+      // 思考改用程序化“托腮”姿势，不再播双手抱胸的 thinking 动捕
+      expect(rig.getActiveClip?.()).toBeNull();
 
       // 切回行走态，验证原生步进进度驱动混合不报错且双脚接地
       rig.setBaseAnim('walk');

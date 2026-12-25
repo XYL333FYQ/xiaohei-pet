@@ -17,7 +17,8 @@ export async function parseChairGroup(
 
 export interface ChairAndMaskController {
   readonly seatSurface: number;
-  update(seatBlend: number, motion: RigMotion, leaving: boolean): void;
+  /** lead：坐下前提前把椅子长出来的程度（0~1），先有椅子再坐 */
+  update(seatBlend: number, motion: RigMotion, leaving: boolean, lead?: number): void;
   expandBounds(bounds: THREE.Box3): void;
 }
 
@@ -30,11 +31,13 @@ export function createChairAndMask(
   const chairMaterials = new Set<THREE.Material>();
   let seatSurface = 0;
   let chairOpacity = 0;
+  let chairRestY = 0;
 
   if (chair) {
     chair.name = 'xiaohei-chair';
     chair.scale.setScalar(targetHeight);
     chair.visible = false;
+    chairRestY = chair.position.y;
     chair.traverse((object) => {
       if (object.userData.seatSurface === true) {
         seatSurface = new THREE.Box3().setFromObject(object).max.y;
@@ -66,11 +69,13 @@ export function createChairAndMask(
   ledgeMask.visible = false;
   root.add(ledgeMask);
 
+  let lastSeatBlend = 0;
+
   return {
     get seatSurface() {
       return seatSurface;
     },
-    update(seatBlend: number, motion: RigMotion, leaving: boolean): void {
+    update(seatBlend: number, motion: RigMotion, leaving: boolean, lead = 0): void {
       root.rotation.y =
         seatBlend *
         (motion.seatSupport === 'floor' ? -0.3 : -0.17) *
@@ -79,11 +84,21 @@ export function createChairAndMask(
       ledgeMask.rotation.y = -root.rotation.y;
 
       if (chair) {
-        const opacity =
+        // 坐下：椅子先从略小、略低处淡入长出来（lead，坐下前约 0.3 秒开始），小黑再弯腿坐上去；
+        // 以前等弯腿到一半才开始淡入，睡觉坐下时屁股都快到了椅子才冒出来。
+        // 起身：一离开椅面椅子就很快收掉，不再留下半透明的椅腿残影。
+        const standingUp = seatBlend < lastSeatBlend - 1e-4;
+        lastSeatBlend = seatBlend;
+        const appear =
           motion.seatSupport === 'floor' && leaving
-            ? easeMotion(seatBlend * 3.4)
+            ? standingUp
+              ? easeMotion((seatBlend - 0.45) / 0.3)
+              : Math.max(easeMotion(seatBlend / 0.25), easeMotion(lead))
             : 0;
+        const opacity = appear;
         chair.visible = opacity > 0.001;
+        chair.scale.setScalar(targetHeight * (0.86 + 0.14 * appear));
+        chair.position.y = chairRestY + (1 - appear) * 0.05 * targetHeight;
         if (opacity !== chairOpacity) {
           chairOpacity = opacity;
           for (const material of chairMaterials) {

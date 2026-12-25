@@ -139,6 +139,18 @@ export class SilhouetteReader {
     this.pendingLogicalHeight = 0;
   }
 
+  /**
+   * WebGL 上下文丢了（显卡驱动重启、睡眠唤醒）：旧的缓冲和离屏目标都作废。
+   * 不丢掉的话，恢复后会一直往作废的缓冲里读，点得到的范围就停在旧轮廓上。
+   */
+  contextLost(): void {
+    this.reset();
+    this.renderTarget?.dispose();
+    this.renderTarget = null;
+    this.buffer = null;
+    this.pixels = new Uint8Array(0);
+  }
+
   private ensureRenderTarget(width: number, height: number): THREE.WebGLRenderTarget {
     if (
       this.renderTarget &&
@@ -167,11 +179,16 @@ export class SilhouetteReader {
     logicalWidth: number,
     logicalHeight: number,
     idleLowRate = false,
-    hiddenObjects: readonly THREE.Object3D[] = []
+    hiddenObjects: readonly THREE.Object3D[] = [],
+    /**
+     * 调用方刚用同一场景、同一相机渲染完主画布（世界矩阵都是新的）时传 true：
+     * 离屏剪影这一遍就不再让 renderer 把整个场景的世界矩阵重算一遍。
+     */
+    matricesFresh = false
   ): HitboxRect[] | null {
     const gl = this.gl;
     if (gl.isContextLost()) {
-      this.reset();
+      this.contextLost();
       return null;
     }
 
@@ -223,7 +240,13 @@ export class SilhouetteReader {
     const prevClearAlpha = this.renderer.getClearAlpha();
 
     const prevVisibility = hiddenObjects.map((obj) => obj.visible);
+    const prevSceneAutoUpdate = scene.matrixWorldAutoUpdate;
+    const prevCameraAutoUpdate = camera.matrixWorldAutoUpdate;
     try {
+      if (matricesFresh) {
+        scene.matrixWorldAutoUpdate = false;
+        camera.matrixWorldAutoUpdate = false;
+      }
       for (const obj of hiddenObjects) {
         obj.visible = false;
       }
@@ -256,6 +279,8 @@ export class SilhouetteReader {
       }
       this.lastIssueTime = now;
     } finally {
+      scene.matrixWorldAutoUpdate = prevSceneAutoUpdate;
+      camera.matrixWorldAutoUpdate = prevCameraAutoUpdate;
       for (let i = 0; i < hiddenObjects.length; i++) {
         hiddenObjects[i].visible = prevVisibility[i];
       }

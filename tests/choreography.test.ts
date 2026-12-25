@@ -98,7 +98,8 @@ describe('cloud choreography', () => {
       { id: 'sign', start_ms: 100, duration_ms: 300, kind: 'heixiu', count: 2, sign_text: '小心' },
     ] } });
     expect(move).toHaveBeenCalledOnce();
-    expect(speak).toHaveBeenCalledExactlyOnceWith('来了', 0.2);
+    // 云端给的 200ms 来不及看清，气泡至少停留到能读完（短句 1.8 秒）
+    expect(speak).toHaveBeenCalledExactlyOnceWith('来了', 1.8);
     timeline.step(0.1);
     expect(heixiu).toHaveBeenCalledExactlyOnceWith({ count: 2, sign_text: '小心' });
     resolve('target_lost');
@@ -106,7 +107,41 @@ describe('cloud choreography', () => {
     timeline.step(0.2);
     timeline.step(0.2);
     expect(pose).not.toHaveBeenCalled();
+    // 话还没说完，演出等气泡读完再收尾
+    expect(timeline.running).toBe(true);
+    for (let i = 0; i < 8; i++) timeline.step(0.2);
     expect(timeline.running).toBe(false);
+  });
+
+  it('tells reset whether the show ended by itself or was cut short', () => {
+    const reset = vi.fn();
+    const timeline = new Choreography({ move: vi.fn(), speak: vi.fn(), applyPose: vi.fn(), playAnimation: vi.fn(), reset });
+    timeline.start({ speech: '你好', motion_plan: { version: 2, cues: [{ id: 'p', start_ms: 0, duration_ms: 200, kind: 'pose', pose: { nod: 4 } }] } });
+    for (let i = 0; i < 12; i++) timeline.step(0.2);
+    expect(reset).toHaveBeenLastCalledWith(true);
+    timeline.start({ speech: '再见', motion_plan: { version: 2, cues: [{ id: 'p', start_ms: 0, duration_ms: 200, kind: 'pose', pose: { nod: 4 } }] } });
+    timeline.cancel();
+    expect(reset).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps a say bubble up long enough to read, however short the cue', () => {
+    const long = '今天的任务我都帮你记下来了，下午三点提醒你开会，别忘了先把周报发给组长哦。';
+    const plan = parseMotionPlan({ motion_plan: { version: 2, cues: [
+      { id: 'a', start_ms: 0, duration_ms: 500, kind: 'say', text: long },
+      { id: 'b', start_ms: 0, duration_ms: 6000, kind: 'say', text: '好' },
+      { id: 'c', start_ms: 0, duration_ms: 300, kind: 'heixiu', count: 2, sign_text: '小心' },
+      { id: 'd', start_ms: 0, duration_ms: 300, kind: 'heixiu', count: 1 },
+    ] } });
+    const [a, b, c, d] = plan!.cues!.map(cue => cue.step as { seconds: number });
+    expect(a.seconds).toBeCloseTo(long.length * 0.075, 5);
+    expect(b.seconds).toBe(6);
+    // 小黑咻举的牌子同样要留够看清的时间；不举牌时照原时长
+    expect(c.seconds).toBe(1.8);
+    expect(d.seconds).toBe(0.3);
+    const signed = parseMotionPlan({ motion_plan: { version: 2, cues: [
+      { id: 's', start_ms: 0, duration_ms: 2000, kind: 'heixiu', count: 1, sign_text: '**加油**' },
+    ] } });
+    expect((signed!.cues![0].step as { input: { sign_text?: string } }).input.sign_text).toBe('加油');
   });
 
   it('parses and schedules registered VRMA clips, dance durations, and rejects unknown clips', () => {

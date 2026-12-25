@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Copy } from 'lucide-react';
+import { AlertCircle, Check, Copy } from 'lucide-react';
 import { marked, type Token, type Tokens } from 'marked';
+import { protectKaomojiAsterisks } from '../../scene/plainText';
 import { isTauriRuntime } from '../../bridge/tauriBridge';
 
 interface MarkdownViewProps {
@@ -36,7 +37,8 @@ function sanitizeUrl(href: string | null | undefined): string | null {
   }
 }
 
-async function copyTextSafe(text: string): Promise<boolean> {
+/** 先用系统剪贴板，权限不够时退回选中复制；返回到底复制上没有。 */
+export async function copyTextSafe(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
@@ -61,15 +63,26 @@ async function copyTextSafe(text: string): Promise<boolean> {
 }
 
 const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) => {
-  const [copied, setCopied] = useState(false);
+  // 复制结果：成功显示“已复制”，失败也要告诉用户，不能点了没反应
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1800);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (copyState === 'idle') return;
+    const timer = window.setTimeout(() => setCopyState('idle'), copyState === 'failed' ? 2600 : 1800);
     return () => window.clearTimeout(timer);
-  }, [copied]);
+  }, [copyState]);
 
   const label = lang?.trim() || 'code';
+  const copied = copyState === 'copied';
+  const failed = copyState === 'failed';
 
   return (
     <div
@@ -77,33 +90,42 @@ const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) =>
       style={{ borderColor: 'var(--border-subtle)', background: 'var(--code-bg)' }}
     >
       <div
-        className="flex items-center justify-between border-b px-3 py-1.5 text-[11px]"
+        className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px]"
         style={{
           borderColor: 'var(--border-subtle)',
           background: 'var(--code-header)',
           color: 'var(--text-secondary)',
         }}
       >
-        <span className="font-mono tracking-wide">{label}</span>
+        <span className="min-w-0 truncate font-mono tracking-wide">{label}</span>
         <button
           type="button"
+          data-action="copy-code"
+          data-copy-state={copyState}
           onClick={() => {
             void copyTextSafe(code).then((ok) => {
-              if (ok) setCopied(true);
+              if (mountedRef.current) setCopyState(ok ? 'copied' : 'failed');
             });
           }}
-          className="inline-flex items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11px] font-medium transition-colors"
+          className="inline-flex shrink-0 items-center gap-1 rounded-[8px] px-2 py-0.5 text-[11px] font-medium transition-colors"
           style={{
-            color: copied ? 'var(--success)' : 'var(--text-primary)',
-            background: copied ? 'var(--success-soft)' : 'transparent',
+            color: copied ? 'var(--success)' : failed ? 'var(--danger)' : 'var(--text-primary)',
+            background: copied ? 'var(--success-soft)' : failed ? 'var(--danger-soft)' : 'transparent',
           }}
-          aria-label={copied ? '已复制代码' : '复制代码'}
+          aria-label={copied ? '已复制代码' : failed ? '没复制上，可以选中代码后按 Ctrl+C 复制' : '复制代码'}
+          title={failed ? '没复制上，可以选中代码后按 Ctrl+C 复制' : undefined}
         >
-          {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? '已复制' : '复制'}</span>
+          {copied ? (
+            <Check className="h-3 w-3" />
+          ) : failed ? (
+            <AlertCircle className="h-3 w-3" />
+          ) : (
+            <Copy className="h-3 w-3" />
+          )}
+          <span>{copied ? '已复制' : failed ? '没复制上' : '复制'}</span>
         </button>
       </div>
-      <pre className="apple-scroll overflow-x-auto px-3 py-2.5 text-[12.5px] leading-[1.55] font-mono" style={{ margin: 0 }}>
+      <pre className="apple-scroll overflow-x-auto px-3 py-2.5 text-[13px] leading-[1.55] font-mono" style={{ margin: 0 }}>
         <code>{code}</code>
       </pre>
     </div>
@@ -259,7 +281,7 @@ function renderBlockTokens(tokens: Token[], keyPrefix: string): React.ReactNode 
       case 'table': {
         const table = token as Tokens.Table;
         return (
-          <div key={key} className="apple-scroll my-2 overflow-x-auto rounded-[10px]">
+          <div key={key} className="apple-scroll my-2 overflow-x-auto rounded-[12px]">
             <table>
               <thead>
                 <tr>
@@ -306,7 +328,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = React.memo(({ content, 
   const rendered = useMemo(() => {
     if (!content) return null;
     try {
-      const tokens = marked.lexer(content, { gfm: true, breaks: true });
+      const tokens = marked.lexer(protectKaomojiAsterisks(content), { gfm: true, breaks: true });
       return renderBlockTokens(tokens, 'md');
     } catch {
       return undefined;

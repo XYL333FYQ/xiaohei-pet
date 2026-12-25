@@ -135,4 +135,43 @@ describe('silhouette offscreen sampling & coordinate mapping', () => {
     reader.dispose();
     expect(gl.deleteBuffer).toHaveBeenCalledWith(pbo);
   });
+
+  it('skips the redundant scene matrix pass when the main canvas was just rendered', () => {
+    const fbo = { id: 3 } as unknown as WebGLFramebuffer;
+    const gl = {
+      PIXEL_PACK_BUFFER: 0x88eb, STREAM_READ: 0x88e2, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
+      SYNC_GPU_COMMANDS_COMPLETE: 0x9117, TIMEOUT_EXPIRED: 0x911b, WAIT_FAILED: 0x911d,
+      DRAW_FRAMEBUFFER_BINDING: 0x8ca6, READ_FRAMEBUFFER: 0x8ca8,
+      isContextLost: () => false, createBuffer: () => ({}), deleteBuffer: vi.fn(), bindBuffer: vi.fn(),
+      bufferData: vi.fn(), getParameter: () => fbo, bindFramebuffer: vi.fn(), readPixels: vi.fn(),
+      fenceSync: () => ({}), clientWaitSync: () => 0x911a, deleteSync: vi.fn(), flush: vi.fn(),
+      getBufferSubData: vi.fn(),
+    } as unknown as WebGL2RenderingContext;
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    const seen: boolean[] = [];
+    const renderer = {
+      autoClear: true,
+      getContext: () => gl,
+      getRenderTarget: () => null,
+      setRenderTarget: vi.fn(),
+      getClearColor: (out: THREE.Color) => out,
+      getClearAlpha: () => 0,
+      setClearColor: vi.fn(),
+      clear: vi.fn(),
+      // 和 WebGLRenderer 一样：只有 matrixWorldAutoUpdate 为 true 才重算整个场景
+      render: vi.fn((s: THREE.Scene, c: THREE.Camera) => {
+        seen.push(s.matrixWorldAutoUpdate, c.matrixWorldAutoUpdate);
+      }),
+    } as unknown as THREE.WebGLRenderer;
+    const reader = new SilhouetteReader(renderer, 0.25);
+    reader.read(0, scene, camera, 360, 440, false, [], true);
+    expect(seen).toEqual([false, false]);
+    // 用完恢复，主画布照常自动更新
+    expect(scene.matrixWorldAutoUpdate).toBe(true);
+    expect(camera.matrixWorldAutoUpdate).toBe(true);
+    // 默认（不确定矩阵是否新）仍让 renderer 自己更新
+    reader.read(1000, scene, camera, 360, 440, false);
+    expect(seen).toEqual([false, false, true, true]);
+  });
 });

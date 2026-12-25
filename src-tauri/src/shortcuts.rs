@@ -1,25 +1,60 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+use crate::shortcut_keys as keys;
 
 type Bindings = BTreeMap<String, Option<String>>;
 struct Shortcuts {
     file: PathBuf,
     live: Mutex<Bindings>,
 }
+/// 默认快捷键统一用 Ctrl+Alt+Shift+字母。Alt+字母 是 Office、浏览器、资源管理器的菜单键
+/// （Word 里 Alt+H 是“开始”选项卡）；Alt+A 是微信截图，Ctrl+Alt+A 是 QQ 截图，
+/// Ctrl+Alt+Z / Ctrl+Alt+W 也被 QQ、微信用掉了。三个修饰键一起按的组合，常用软件基本不占。
 const DEFAULTS: [(&str, &[&str]); 7] = [
-    ("boss", &["Alt+H", "Ctrl+Alt+H"]),
-    ("clipboard", &["Alt+X", "Ctrl+Alt+X"]),
-    ("capture", &["Alt+A", "Ctrl+Alt+A"]),
-    ("watch", &["Ctrl+Alt+P", "Ctrl+Alt+Shift+P"]),
-    ("chat", &["Alt+C", "Ctrl+Alt+C"]),
+    ("boss", &["Ctrl+Alt+Shift+H"]),
+    ("clipboard", &["Ctrl+Alt+Shift+X"]),
+    ("capture", &["Ctrl+Alt+Shift+A"]),
+    ("watch", &["Ctrl+Alt+Shift+P"]),
+    ("chat", &["Ctrl+Alt+Shift+C"]),
     ("office", &[]),
     ("focus", &[]),
 ];
-fn bind(app: &AppHandle, action: &str, key: &str) -> Result<(), String> {
+/// 旧版本的默认键。以前一改任何快捷键就会把当时所有默认键一起存进文件，
+/// 读到这些值时当作“没自定义过”，换成新的默认键。
+const LEGACY_DEFAULTS: [(&str, &[&str]); 5] = [
+    ("boss", &["Alt+H", "Ctrl+Alt+H"]),
+    ("clipboard", &["Alt+X", "Ctrl+Alt+X"]),
+    ("capture", &["Alt+A", "Ctrl+Alt+A"]),
+    ("watch", &["Ctrl+Alt+P"]),
+    ("chat", &["Alt+C", "Ctrl+Alt+C"]),
+];
+/// 报“撞键”时给用户看的中文名，和设置页 SHORTCUT_NAMES（src/ui/panels/shared.ts）一致。
+fn action_label(action: &str) -> &str {
+    match action {
+        "boss" => "隐藏 / 显示",
+        "clipboard" => "剪贴板",
+        "capture" => "框选截图",
+        "watch" => "暂停陪看",
+        "chat" => "聊天",
+        "office" => "整理文件",
+        "focus" => "专注",
+        other => other,
+    }
+}
+fn is_legacy_default(action: &str, key: &str) -> bool {
+    LEGACY_DEFAULTS
+        .iter()
+        .any(|(name, keys)| *name == action && keys.iter().any(|k| keys::same(k, key)))
+}
+/// 注册一个全局快捷键，成功时返回统一写法（存盘和界面展示都用它）。
+/// 调用方决定用严格解析（新填的键）还是宽松解析（旧存档里的键）。
+fn bind(app: &AppHandle, action: &str, shortcut: Shortcut) -> Result<String, String> {
+    let key = keys::display(&shortcut);
     let action = action.to_string();
     app.global_shortcut()
-        .on_shortcut(key, move |app, _, event| {
+        .on_shortcut(shortcut, move |app, _, event| {
             if event.state != ShortcutState::Pressed {
                 return;
             }
@@ -45,7 +80,19 @@ fn bind(app: &AppHandle, action: &str, key: &str) -> Result<(), String> {
                 }
             });
         })
-        .map_err(|e| format!("快捷键无法注册：{e}"))
+        .map_err(|e| {
+            eprintln!("[shortcut] register {key}: {e}");
+            "这个组合键注册不上，可能已被别的软件占用，换一个试试".to_string()
+        })?;
+    Ok(key)
+}
+fn unbind(app: &AppHandle, key: &str) -> Result<(), String> {
+    // 旧存档里可能是不带 Ctrl/Alt/Win 的键，这里也得能取消，不然用户永远改不掉它
+    let shortcut = keys::parse_saved(key)?;
+    app.global_shortcut().unregister(shortcut).map_err(|e| {
+        eprintln!("[shortcut] unregister {key}: {e}");
+        "旧的快捷键没能取消，请重启小黑后再试".to_string()
+    })
 }
 pub fn register(app: &AppHandle) -> tauri::Result<()> {
     let file = app
@@ -58,12 +105,15 @@ pub fn register(app: &AppHandle) -> tauri::Result<()> {
         .unwrap_or_default();
     let mut live = Bindings::new();
     for (name, defaults) in DEFAULTS {
-        let custom = saved.get(name).and_then(|x| x.as_deref());
+        let custom = saved
+            .get(name)
+            .and_then(|x| x.as_deref())
+            .filter(|k| !is_legacy_default(name, k));
         let key = custom
             .into_iter()
             .chain(defaults.iter().copied())
-            .find(|k| bind(app, name, k).is_ok());
-        live.insert(name.into(), key.map(str::to_owned));
+            .find_map(|k| bind(app, name, keys::parse_saved(k).ok()?).ok());
+        live.insert(name.into(), key);
     }
     app.manage(Shortcuts {
         file,
@@ -99,7 +149,7 @@ pub async fn cmd_set_shortcut(
     let (_, defaults) = DEFAULTS
         .iter()
         .find(|(id, _)| *id == action)
-        .ok_or("未知快捷键")?;
+        .ok_or("未知的快捷键项目")?;
     let key = key.trim();
     if key.is_empty() && !defaults.is_empty() {
         return Err("此操作需要保留快捷键".into());
@@ -107,38 +157,50 @@ pub async fn cmd_set_shortcut(
     let state = app.state::<Shortcuts>();
     let mut live = state.live.lock().unwrap_or_else(|e| e.into_inner());
     let old = live.get(&action).cloned().flatten();
-    if old.as_deref().unwrap_or("").eq_ignore_ascii_case(key) {
+    // 和现在用着的是同一个键就算没改（旧版存下的 F9 这类键原样再存一次，不报格式错）。
+    // live 里的键都注册成功过、一定能解析，所以这里按键比较不会把看不懂的文字当成“没改”。
+    let unchanged = match old.as_deref() {
+        Some(old) => !key.is_empty() && keys::same(old, key),
+        None => key.is_empty(),
+    };
+    if unchanged {
         return Ok(live.clone());
     }
     if !key.is_empty() {
-        if live.values().flatten().any(|k| k.eq_ignore_ascii_case(key)) {
-            return Err("快捷键已分配给另一项操作".into());
+        // 新填的键要按严格规则校验，看不懂的文字不存进文件
+        keys::parse(key)?;
+    }
+    let mut bound = None;
+    if !key.is_empty() {
+        if let Some((other, _)) = live
+            .iter()
+            .find(|(name, k)| **name != action && k.as_deref().is_some_and(|k| keys::same(k, key)))
+        {
+            return Err(format!("这个组合键已经给「{}」用了", action_label(other)));
         }
-        bind(&app, &action, key)?;
+        bound = Some(bind(&app, &action, keys::parse(key)?)?);
     }
     let mut next = live.clone();
-    next.insert(action.clone(), (!key.is_empty()).then(|| key.to_owned()));
+    next.insert(action.clone(), bound.clone());
     let file = &state.file;
     let temp = file.with_extension("tmp");
     let result = (|| -> Result<(), String> {
-        std::fs::write(&temp, serde_json::to_vec(&next).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(&next).map_err(|e| e.to_string())?;
+        std::fs::write(&temp, bytes).map_err(|e| format!("快捷键没保存上：{e}"))?;
         if let Some(k) = old.as_deref() {
-            app.global_shortcut()
-                .unregister(k)
-                .map_err(|e| e.to_string())?;
+            unbind(&app, k)?;
         }
         if let Err(e) = std::fs::rename(&temp, file) {
-            if let Some(k) = old.as_deref() {
+            if let Some(Ok(k)) = old.as_deref().map(keys::parse_saved) {
                 let _ = bind(&app, &action, k);
             }
-            return Err(e.to_string());
+            return Err(format!("快捷键没保存上：{e}"));
         }
         Ok(())
     })();
     if let Err(e) = result {
-        if !key.is_empty() {
-            let _ = app.global_shortcut().unregister(key);
+        if let Some(k) = bound.as_deref() {
+            let _ = unbind(&app, k);
         }
         return Err(e);
     }
@@ -157,7 +219,7 @@ mod tests {
             .find(|(name, _)| *name == "chat")
             .map(|(_, keys)| *keys)
             .unwrap();
-        assert_eq!(chat, &["Alt+C", "Ctrl+Alt+C"]);
+        assert_eq!(chat, &["Ctrl+Alt+Shift+C"]);
 
         let mut seen = std::collections::HashSet::new();
         for (_, keys) in DEFAULTS {
@@ -168,5 +230,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn defaults_avoid_keys_taken_by_wechat_qq_and_office() {
+        // 微信 Alt+A 截图、Ctrl+Alt+W；QQ Ctrl+Alt+A 截图、Ctrl+Alt+Z；Office 的 Alt+字母 菜单键
+        let taken = ["Alt+A", "Ctrl+Alt+A", "Ctrl+Alt+W", "Ctrl+Alt+Z", "Ctrl+Alt+X"];
+        for (_, keys) in DEFAULTS {
+            for key in keys {
+                assert!(
+                    !taken.iter().any(|t| t.eq_ignore_ascii_case(key)),
+                    "{key} 会和常用软件撞车"
+                );
+                let parts: Vec<&str> = key.split('+').collect();
+                assert!(
+                    parts.contains(&"Ctrl") && parts.contains(&"Alt") && parts.contains(&"Shift"),
+                    "{key} 不是 Ctrl+Alt+Shift 组合"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_default_is_a_valid_shortcut_in_its_normalized_form() {
+        for (_, keys) in DEFAULTS {
+            for key in keys {
+                assert_eq!(keys::normalize(key).as_deref(), Ok(*key));
+            }
+        }
+    }
+
+    #[test]
+    fn old_saved_defaults_are_replaced_but_real_customs_survive() {
+        assert!(is_legacy_default("chat", "Ctrl + Alt + C"));
+        assert!(is_legacy_default("chat", "alt+c"));
+        assert!(is_legacy_default("capture", "Ctrl+Alt+A"));
+        assert!(!is_legacy_default("chat", "Ctrl+Alt+Shift+K"));
+        assert!(!is_legacy_default("boss", "Alt+C"));
     }
 }

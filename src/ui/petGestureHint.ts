@@ -1,7 +1,10 @@
 import { readLocal, writeLocal } from './localPreferences';
 
 export const GESTURE_HINT_SEEN_KEY = 'xiaohei.pet.gesture-hint-seen';
-export const PET_GESTURE_HINT_TEXT = '双击聊天 · 右键菜单 · 拖动换位';
+export const PET_GESTURE_HINT_TEXT = '双击聊天 · 右键菜单 · 拖动或甩出去';
+export const PET_GESTURE_HINT_MORE = '在头上来回晃鼠标就是摸头';
+/** 提示分两页轮流显示，每页 displayMs；两页都看完才算看过。 */
+export const PET_GESTURE_HINT_PAGES = [PET_GESTURE_HINT_TEXT, PET_GESTURE_HINT_MORE] as const;
 const DEFAULT_DISPLAY_MS = 5500;
 
 export interface PetGestureHintOptions {
@@ -15,7 +18,8 @@ export interface PetGestureHintOptions {
 /**
  * 桌宠首次悬停手势提示控制器：
  * 在用户尚未熟悉基础手势前，悬停角色超过 delayMs（默认 700ms）后温和展示提示。
- * 只有“提示完整展示完毕”或用户发生点击、双击、右键、拖拽等交互后才永久记录已看；
+ * 只有“两页提示完整展示完毕”，或提示正在显示时用户点击、双击、右键、拖拽，才永久记录已看；
+ * 提示还没出来时就直接拖动或点击，不记已看（否则新用户第一下是拖动，就永远看不到提示了）；
  * 鼠标中途移开导致提示被提前收起时不记已看，下次悬停会再次提示，避免新用户错过后再也看不到。
  */
 export class PetGestureHintController {
@@ -59,12 +63,7 @@ export class PetGestureHintController {
         return;
       }
       this.showing = true;
-      this.onHintChange(PET_GESTURE_HINT_TEXT);
-      this.hideTimer = window.setTimeout(() => {
-        this.hideTimer = null;
-        // 提示完整展示完毕才算“已看”
-        this.dismiss(true);
-      }, this.displayMs);
+      this.showPage(0);
     }, this.delayMs);
   }
 
@@ -78,7 +77,21 @@ export class PetGestureHintController {
   markInteracted(): void {
     if (this.disposed) return;
     this.clearDelayTimer();
-    this.dismiss(true);
+    // 只有提示正在显示时的操作才说明用户看到了
+    if (this.showing) this.dismiss(true);
+  }
+
+  private showPage(index: number): void {
+    this.onHintChange(PET_GESTURE_HINT_PAGES[index]);
+    this.hideTimer = window.setTimeout(() => {
+      this.hideTimer = null;
+      if (index + 1 < PET_GESTURE_HINT_PAGES.length) {
+        this.showPage(index + 1);
+      } else {
+        // 两页都完整展示完才算“已看”
+        this.dismiss(true);
+      }
+    }, this.displayMs);
   }
 
   onHostHidden(): void {

@@ -171,6 +171,9 @@ export class BoneController {
   };
 
   private targets = clampPoseInput();
+  /** 短暂盖在当前姿态上的眼睛和耳朵（跳舞、睡觉时被摸头），到时间自己消失，下面的姿态一点不动 */
+  private flash: { eye: EyeStyleType; ears: EarPresetType } | null = null;
+  private flashLeft = 0;
   private gazeYaw = 0;
   private gazePitch = 0;
   private readonly numericKeys = Object.keys(POSE_LIMITS) as (keyof typeof POSE_LIMITS)[];
@@ -194,17 +197,32 @@ export class BoneController {
   }
 
   getCurrentEye(): EyeStyleType {
-    return this.targets.eye;
+    return this.flash?.eye ?? this.targets.eye;
+  }
+
+  flashExpression(eye: EyeStyleType, ears: EarPresetType, seconds: number): void {
+    this.flash = { eye, ears };
+    this.flashLeft = seconds;
+  }
+
+  clearFlash(): void {
+    this.flash = null;
   }
 
   reset(pose?: PetActionPayload['pose']): void {
     this.setTargetPose(pose);
     this.clearGaze();
+    this.clearFlash();
     for (const key of this.numericKeys) this.springs[key].reset(this.targets[key]);
   }
 
   update(dt: number, adapter: PetRigAdapter): void {
     const pose = { ...this.targets };
+    if (this.flash) {
+      this.flashLeft -= dt;
+      if (this.flashLeft <= 0) this.flash = null;
+      else Object.assign(pose, this.flash);
+    }
     for (const key of this.numericKeys) {
       let desired = this.targets[key];
       if (key === 'head_yaw') {
@@ -215,6 +233,9 @@ export class BoneController {
       const value = this.springs[key].step(desired, dt);
       pose[key] = clampFinite(value, POSE_LIMITS[key], desired);
     }
-    adapter.applyPose(pose);
+    // 调用方（petFSM.step）紧接着就 adapter.update(dt)，那里会按新姿态整体摆一遍：
+    // 这里只交姿态，不再先完整同步一遍骨骼、表情和整棵树的矩阵（每帧白算一次）
+    if (adapter.setPose) adapter.setPose(pose);
+    else adapter.applyPose(pose);
   }
 }

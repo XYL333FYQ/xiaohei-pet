@@ -76,7 +76,7 @@ impl ProcessJob {
 
 pub(super) fn binary(app: &AppHandle) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let executable_dir = exe.parent().ok_or("无法定位小黑安装目录")?;
+    let executable_dir = exe.parent().ok_or("找不到小黑的安装位置，请重新安装小黑")?;
     let bundled = executable_dir.join("crush.exe");
     let resources = app
         .path()
@@ -89,8 +89,9 @@ pub(super) fn binary(app: &AppHandle) -> Result<PathBuf, String> {
         .into_iter()
         .flatten()
         .find(|path| path.is_file())
+        // 开发时缺这个文件：先运行 pnpm.cmd run prepare:crush（给用户看的话里不提命令）
         .ok_or_else(|| {
-            "未检测到 Crush 引擎二进制（开发模式请运行 pnpm.cmd run prepare:crush）。左侧/上方「轻量工具箱」仍可离线直接整理工作区。".into()
+            "整理文件的组件还没装好，请重新安装小黑。左边的「离线小工具」不用联网，现在就能用。".into()
         })
 }
 
@@ -163,5 +164,7 @@ pub(super) fn read_log_tail(log_path: &Path, max_lines: usize) -> String {
 
 pub(super) fn has_workspace_config(workspace_path: &str) -> bool {
     let root = Path::new(workspace_path);
-    root.join(".crush.json").exists() || root.join("crush.json").exists()
+    [".crush.json", "crush.json", ".crushrc", "crushrc"]
+        .iter()
+        .any(|name| root.join(name).exists())
 }

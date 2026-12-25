@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GESTURE_HINT_SEEN_KEY,
+  PET_GESTURE_HINT_MORE,
   PET_GESTURE_HINT_TEXT,
   PetGestureHintController,
 } from '../src/ui/petGestureHint';
@@ -61,15 +62,22 @@ describe('PetGestureHintController', () => {
     vi.advanceTimersByTime(5499);
     expect(changes).toEqual([PET_GESTURE_HINT_TEXT]);
 
+    // 第二页只讲摸头（调音量太偏门，不放进第一次看到的提示）
     vi.advanceTimersByTime(1);
-    expect(changes).toEqual([PET_GESTURE_HINT_TEXT, undefined]);
+    expect(changes).toEqual([PET_GESTURE_HINT_TEXT, PET_GESTURE_HINT_MORE]);
+    expect(PET_GESTURE_HINT_MORE).toContain('摸头');
+    expect(PET_GESTURE_HINT_MORE).not.toContain('音量');
+    expect(storage.getItem(GESTURE_HINT_SEEN_KEY)).toBeNull();
+
+    vi.advanceTimersByTime(5500);
+    expect(changes).toEqual([PET_GESTURE_HINT_TEXT, PET_GESTURE_HINT_MORE, undefined]);
     expect(storage.getItem(GESTURE_HINT_SEEN_KEY)).toBe('1');
 
     // 已经看过的用户再次悬停不再打扰
     controller.onPointerOverPet(false);
     controller.onPointerOverPet(true);
     vi.advanceTimersByTime(5000);
-    expect(changes).toEqual([PET_GESTURE_HINT_TEXT, undefined]);
+    expect(changes).toEqual([PET_GESTURE_HINT_TEXT, PET_GESTURE_HINT_MORE, undefined]);
 
     controller.dispose();
   });
@@ -117,7 +125,7 @@ describe('PetGestureHintController', () => {
     controller.dispose();
   });
 
-  it('dismisses and marks seen immediately when user interacts via click, drag, or context menu', () => {
+  it('a first drag before the hint appears does not hide the hint for good', () => {
     const changes: Array<string | undefined> = [];
     const controller = new PetGestureHintController({
       canShow: () => true,
@@ -129,7 +137,30 @@ describe('PetGestureHintController', () => {
     controller.markInteracted();
     vi.advanceTimersByTime(2000);
     expect(changes).toEqual([]);
+    expect(storage.getItem(GESTURE_HINT_SEEN_KEY)).toBeNull();
+
+    // 下次悬停照样会提示
+    controller.onPointerOverPet(false);
+    controller.onPointerOverPet(true);
+    vi.advanceTimersByTime(700);
+    expect(changes).toEqual([PET_GESTURE_HINT_TEXT]);
+    controller.dispose();
+  });
+
+  it('dismisses and marks seen when user interacts while the hint is showing', () => {
+    const changes: Array<string | undefined> = [];
+    const controller = new PetGestureHintController({
+      canShow: () => true,
+      onHintChange: (text) => changes.push(text),
+    });
+
+    controller.onPointerOverPet(true);
+    vi.advanceTimersByTime(700);
+    controller.markInteracted();
+    vi.advanceTimersByTime(2000);
+    expect(changes).toEqual([PET_GESTURE_HINT_TEXT, undefined]);
     expect(storage.getItem(GESTURE_HINT_SEEN_KEY)).toBe('1');
+    changes.length = 0;
 
     // 即使重新构造，从 localStorage 读取后也不再展示
     const next = new PetGestureHintController({

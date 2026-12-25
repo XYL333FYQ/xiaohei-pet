@@ -44,6 +44,8 @@ export interface DesktopMotion {
   progress: number;
   seat_support: SeatSupport;
   air_speed: number;
+  /** 水平速度，±100 ≈ ±900px/s；旧版后端没有这个字段 */
+  drift?: number;
   impact: number;
   active_id: number | null;
   result: Result | null;

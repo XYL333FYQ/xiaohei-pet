@@ -66,7 +66,7 @@
   - 底部悬浮感输入区：无缝整合剪贴板、截取活动窗口、框选截图、深思开关、停止/重试。
 - **`office` 窗口核心体验**：
   - 复用同一套 React + Tailwind 组件库与主题变量；
-  - 突出工作目录状态、信任档位（计划 / 询问 / 完全信任）与高辨识度的工具审批卡片，保证交互清晰不压抑。
+  - 突出工作目录状态、信任档位（计划 / 询问 / 完全信任，按文件夹记住；没选过的文件夹从“询问”开始）与高辨识度的工具审批卡片，保证交互清晰不压抑。
 
 ---
 
@@ -78,7 +78,7 @@
 - **桌面物理**：`cmd_desktop_scene`、`cmd_desktop_action`、`cmd_desktop_cancel`、`cmd_desktop_pause`、`cmd_desktop_autonomy`、`evt_desktop_motion`
 - **聊天、记忆与云端**：`cmd_cloud_status`、`cmd_cloud_configure`、`cmd_cloud_test_connection`、`cmd_chat_send`、`cmd_chat_cancel`、`cmd_chat_execute_intent`、`cmd_chat_history`、`cmd_chat_conversations`、`cmd_search_chat_conversations`、`cmd_rename_chat_conversation`、`cmd_delete_chat_conversation`、`cmd_chat_memories`、`cmd_save_chat_memory`、`cmd_delete_chat_memory`、`cmd_ambient_plan`、`evt_chat_ack`、`evt_chat_stream`、`evt_chat_cancelled`、`evt_cloud_pet_reply`、`evt_preview_animation`
 - **陪看、截屏与系统**：`cmd_presence_status`、`cmd_set_focus`、`cmd_watch_targets`、`cmd_watch_control`、`cmd_watch_frame`、`cmd_watch_comment`、`cmd_capture_desktop`、`cmd_open_chat`、`cmd_open_capture`、`cmd_take_chat_input`、`cmd_shortcut_status`、`cmd_set_shortcut`、`cmd_get_autostart`、`cmd_set_autostart`、`evt_presence_changed`、`evt_system_state`、`evt_boss_toggle`、`evt_variant_changed`、`evt_close_pet_menu`、`evt_shortcuts_updated`
-- **办公（Crush + 原生轻办公）**：`office_open`、`office_pick_folder`、`office_status`、`office_check_binary_status`、`office_get_provider`、`office_test_provider`、`office_save_provider`、`office_connect`、`office_create_session`、`office_view_session`、`office_send`、`office_set_trust`、`office_set_ambient`、`office_approve`、`office_answer`、`office_cancel`、`office_local_overview`、`office_local_search`、`office_local_organize_preview`、`office_local_organize_apply`、`office_open_workspace_item`、`office-update`
+- **办公（Crush + 原生轻办公）**：`office_open`、`office_pick_folder`、`office_status`、`office_check_binary_status`、`office_get_provider`、`office_test_provider`、`office_save_provider`、`office_connect`、`office_create_session`、`office_view_session`、`office_send`、`office_set_trust`、`office_set_ambient`、`office_approve`、`office_answer`、`office_cancel`、`office_local_overview`、`office_local_search`、`office_local_organize_preview`、`office_local_organize_apply`、`office_local_organize_undo_info`、`office_local_organize_undo`、`office_open_workspace_item`、`office-update`
 
 ---
 

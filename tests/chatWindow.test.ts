@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SOUND_MUTED_STORAGE_KEY } from '../src/scene/soundEffects';
-import { diagnoseChatError, mountChatWindow } from '../src/ui/ChatWindow';
+import { diagnoseChatError, mountChatWindow, tooLongMessage } from '../src/ui/ChatWindow';
 
 const tauri = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -183,7 +183,10 @@ describe('React ChatWindow', () => {
     const events = new Map<string, (e: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      // 只删自己：旧的监听晚一步取消时，不能把新挂上的同名监听也删掉（真实 Tauri 也是各管各的）
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
     tauri.invoke.mockImplementation(async (cmd: string, args?: { conversationId?: number }) => {
       if (cmd === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
@@ -281,7 +284,10 @@ describe('React ChatWindow', () => {
     const events = new Map<string, (e: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      // 只删自己：旧的监听晚一步取消时，不能把新挂上的同名监听也删掉（真实 Tauri 也是各管各的）
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
     tauri.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
@@ -347,7 +353,7 @@ describe('React ChatWindow', () => {
     const root = document.body.appendChild(document.createElement('div'));
     const close = mountChatWindow(root);
 
-    await vi.waitFor(() => expect(root.querySelector('[data-ui="vision"]')?.textContent).toContain('Flash'));
+    await vi.waitFor(() => expect(root.querySelector('[data-ui="vision"]')?.textContent).toContain('云端模型'));
     expect(tauri.invoke).not.toHaveBeenCalledWith('cmd_chat_send', expect.anything());
 
     root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
@@ -371,7 +377,10 @@ describe('React ChatWindow', () => {
     const events = new Map<string, (event: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      // 只删自己：旧的监听晚一步取消时，不能把新挂上的同名监听也删掉（真实 Tauri 也是各管各的）
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
     const active = {
       scope: 'window',
@@ -396,7 +405,7 @@ describe('React ChatWindow', () => {
     const close = mountChatWindow(root);
 
     await vi.waitFor(() => expect(root.querySelector('[data-panel="onboarding"]')).not.toBeNull());
-    expect(root.querySelector('[data-field="guide-title"]')?.textContent).toContain('互动');
+    expect(root.querySelector('[data-field="guide-title"]')?.textContent).toContain('打个招呼');
 
     root.querySelector<HTMLButtonElement>('[data-field="skip"]')!.click();
     await vi.waitFor(() => expect(root.querySelector('[data-panel="onboarding"]')).toBeNull());
@@ -603,7 +612,10 @@ describe('React ChatWindow', () => {
     const events = new Map<string, (e: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      // 只删自己：旧的监听晚一步取消时，不能把新挂上的同名监听也删掉（真实 Tauri 也是各管各的）
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
 
     const initialClips = [
@@ -750,7 +762,7 @@ describe('React ChatWindow', () => {
       openCloudSettings: true,
     });
     expect(diagnoseChatError('402 insufficient_quota: 余额不足')).toMatchObject({
-      title: '账户额度不足或无权限访问',
+      title: '账户余额不够，或者这个 API Key 用不了',
       openCloudSettings: true,
     });
     expect(diagnoseChatError('404 model_not_found: bad-model')).toMatchObject({
@@ -758,11 +770,11 @@ describe('React ChatWindow', () => {
       openCloudSettings: true,
     });
     expect(diagnoseChatError('429 Too Many Requests: rate limit')).toMatchObject({
-      title: '请求过于频繁（触发限流）',
+      title: '发得太快了，模型那边暂时不接',
       openCloudSettings: true,
     });
     expect(diagnoseChatError('request timed out after 15s')).toMatchObject({
-      title: '连接云端模型超时或网络受阻',
+      title: '连不上模型，可能是网络不通',
       openCloudSettings: true,
     });
     expect(diagnoseChatError('云端返回的动作数据不完整')).toMatchObject({
@@ -780,9 +792,44 @@ describe('React ChatWindow', () => {
       });
     }
     expect(diagnoseChatError('模型账户余额不足').openCloudSettings).toBe(true);
-    expect(diagnoseChatError('模型调用频率过高，请稍后再试').title).toBe('请求过于频繁（触发限流）');
-    expect(diagnoseChatError('无法连接云端模型').title).toBe('连接云端模型超时或网络受阻');
-    expect(diagnoseChatError('云端模型响应超时').title).toBe('连接云端模型超时或网络受阻');
+    expect(diagnoseChatError('模型调用频率过高，请稍后再试').title).toBe('发得太快了，模型那边暂时不接');
+    expect(diagnoseChatError('连不上模型，请检查网络').title).toBe('连不上模型，可能是网络不通');
+    expect(diagnoseChatError('模型回复超时了，请重试').title).toBe('连不上模型，可能是网络不通');
+
+    // prompt.rs / stream.rs 里已经说清原因的几句，不能再笼统地说“遇到了问题”
+    for (const [raw, title, settings] of [
+      ['这个模型看不了图。可以去掉图片再发，或者到「设置 → 模型」换一个能看图的模型', '这个模型看不了图', true],
+      ['接口地址不对：打开的是一个网页。很多服务的地址要以 /v1 结尾', '接口地址不对', true],
+      ['找不到这个模型，请到「设置 → 模型」检查模型名称和接口地址', '模型名称或接口地址不匹配', true],
+      ['这家模型不支持你所在的地区，请换一家再试', '这家模型在你这里用不了', true],
+      ['这句话被模型那边的安全检查拦下了，换个说法试试', '这句话被拦下了', false],
+      ['小黑想得太久，还没来得及回答。可以关掉「深度思考」再发一次', '小黑想得太久了', false],
+      ['模型那边现在太忙了，请过一会儿再试', '模型那边现在太忙了', false],
+      ['模型那边出了故障，请过一会儿再试（错误码 500）', '模型那边出了故障', false],
+      ['发过去的内容太大了，换张小一点的图，或者少写几个字再试', '发过去的内容太大了', false],
+    ] as const) {
+      expect(diagnoseChatError(raw), raw).toMatchObject({ title, openCloudSettings: settings });
+    }
+  });
+
+  it.each([
+    ['密码管理器复制的内容', () => Promise.reject('剪贴板里是密码管理器复制的内容，小黑不读；需要的话请手动粘贴'), '小黑不读'],
+    ['空剪贴板', () => Promise.resolve(''), '剪贴板里没有文字'],
+  ])('clipboard shortcut explains why nothing was pasted: %s', async (_name, read, expected) => {
+    tauri.invoke.mockImplementation(async (command: string) => {
+      if (command === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
+      if (command === 'cmd_chat_conversations') return [];
+      // 快捷键那边没读到东西时，Rust 送来的文字是空的
+      if (command === 'cmd_take_chat_input') return [{ kind: 'clipboard', text: '' }];
+      if (command === 'cmd_read_clipboard') return read();
+      return { conversation_id: null, messages: [] };
+    });
+    const container = document.body.appendChild(document.createElement('div'));
+    const unmount = mountChatWindow(container);
+    await vi.waitFor(() => expect(container.textContent).toContain(expected));
+    expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="给小黑的消息"]')?.value).toBe('');
+    unmount();
+    container.remove();
   });
 
   it('opens cloud settings sheet when clicking error-open-cloud on a 401 failure', async () => {
@@ -819,6 +866,86 @@ describe('React ChatWindow', () => {
     await vi.waitFor(() => {
       expect(root.querySelector('[data-panel="settings"]')).not.toBeNull();
       expect(root.querySelector('[data-page="cloud"]')).not.toBeNull();
+    });
+
+    close();
+    root.remove();
+  });
+
+  it('tells the user why Send is grey when the key is missing but old messages are on screen', async () => {
+    tauri.invoke.mockImplementation(async (command: string) => {
+      if (command === 'cmd_cloud_status') return { chat_configured: false, model: 'deepseek-flash' };
+      if (command === 'cmd_chat_history')
+        return {
+          conversation_id: 3,
+          messages: [
+            { id: 1, role: 'user', text: '在吗' },
+            { id: 2, role: 'assistant', text: '在呀' },
+          ],
+        };
+      return [];
+    });
+
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+
+    const notice = await vi.waitFor(() => {
+      const el = root.querySelector('[data-ui="connect-notice"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(notice.textContent).toContain('还没填 API Key');
+    const send = root.querySelector<HTMLButtonElement>('.xchat-send')!;
+    expect(send.disabled).toBe(true);
+    expect(send.title).toContain('填好 API Key');
+
+    notice.querySelector<HTMLButtonElement>('[data-action="connect-cloud"]')!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-page="cloud"]')).not.toBeNull();
+    });
+
+    close();
+    root.remove();
+  });
+
+  it('says how much to cut instead of "16 KB", and warns while typing', async () => {
+    expect(tooLongMessage('短消息')).toBeNull();
+    const longChinese = '字'.repeat(6000);
+    expect(tooLongMessage(longChinese)).toMatch(/大约要删掉 \d+ 个字/);
+    expect(tooLongMessage(longChinese)).not.toContain('KB');
+    // 6000 个汉字 = 18000 字节，上限 16000：大约要删 667 个字
+    expect(tooLongMessage(longChinese)).toContain('667');
+
+    tauri.invoke.mockImplementation(async (command: string) => {
+      if (command === 'cmd_cloud_status') return { chat_configured: true, model: 'deepseek-flash' };
+      if (command === 'cmd_chat_history') return { conversation_id: null, messages: [] };
+      return [];
+    });
+    const root = document.body.appendChild(document.createElement('div'));
+    const close = mountChatWindow(root);
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLButtonElement>('.xchat-send')?.disabled).toBe(false);
+    });
+    const input = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="给小黑的消息"]')!;
+    setControlValue(input, longChinese);
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-ui="status"]')?.textContent).toContain('大约要删掉');
+    });
+    root.querySelector<HTMLButtonElement>('.xchat-send')!.click();
+    expect(tauri.invoke).not.toHaveBeenCalledWith('cmd_chat_send', expect.anything());
+
+    // 粘贴一篇超过输入框上限的长文：说清楚截掉了多少，不再悄悄截断
+    setControlValue(input, '');
+    const paste = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
+      clipboardData: { items: unknown[]; getData: (type: string) => string };
+    };
+    paste.clipboardData = { items: [], getData: () => 'a'.repeat(12_500) };
+    input.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    await vi.waitFor(() => {
+      const status = root.querySelector('[data-ui="status"]')?.textContent ?? '';
+      expect(status).toContain('只放进了前 12,000 个字');
+      expect(status).toContain('后面 500 个字没放进来');
     });
 
     close();

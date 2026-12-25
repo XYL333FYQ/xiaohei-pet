@@ -93,7 +93,7 @@ describe('React OfficeWindow', () => {
 
     await vi.waitFor(() => {
       expect(root.querySelector('.xoffice-path')?.textContent).toBe('D:/projects/demo');
-      expect(root.textContent).toContain('小黑办公已就绪');
+      expect(root.textContent).toContain('可以开始了');
     });
 
     expect(root.querySelector('strong')?.textContent).toBe('状态检查');
@@ -103,7 +103,7 @@ describe('React OfficeWindow', () => {
     await vi.waitFor(() => {
       expect(tauri.invoke).toHaveBeenCalledWith('office_set_trust', { trust: 'plan' });
       expect(root.querySelector('[data-trust="plan"]')?.getAttribute('aria-pressed')).toBe('true');
-      expect(root.querySelector('[role="status"]')?.textContent).toBe('小黑办公已就绪');
+      expect(root.querySelector('[role="status"]')?.textContent).toBe('可以开始了');
     });
 
     // 切换允许聊天任务转交开关
@@ -111,20 +111,20 @@ describe('React OfficeWindow', () => {
     await vi.waitFor(() => {
       expect(tauri.invoke).toHaveBeenCalledWith('office_set_ambient', { allowed: true });
       expect(root.querySelector<HTMLInputElement>('[data-field="office-ambient"]')?.checked).toBe(true);
-      expect(root.querySelector('[role="status"]')?.textContent).toBe('小黑办公已就绪');
+      expect(root.querySelector('[role="status"]')?.textContent).toBe('可以开始了');
     });
 
     // 在 sess-1 输入草稿后切到 sess-2，再切回 sess-1 验证草稿恢复
-    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]')!;
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]')!;
     setControlValue(textarea, '修改 CHANGELOG.md');
-    const sess2Btn = [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="办公会话"] button')].find(
+    const sess2Btn = [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="整理文件的对话"] button')].find(
       (b) => b.textContent?.includes('核对单元测试'),
     )!;
     await vi.waitFor(() => expect(sess2Btn.disabled).toBe(false));
     sess2Btn.click();
     await vi.waitFor(() => expect(textarea.value).toBe(''));
 
-    const sess1Btn = [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="办公会话"] button')].find(
+    const sess1Btn = [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="整理文件的对话"] button')].find(
       (b) => b.textContent?.includes('整理发布清单'),
     )!;
     await vi.waitFor(() => expect(sess1Btn.disabled).toBe(false));
@@ -133,12 +133,12 @@ describe('React OfficeWindow', () => {
 
     // 展开办公模型面板并保存单独模型配置
     const modelToggle = [...root.querySelectorAll<HTMLButtonElement>('.xoffice-model button')].find(
-      (b) => b.textContent?.includes('办公模型'),
+      (b) => b.textContent?.includes('整理文件用的模型'),
     )!;
     modelToggle.click();
     await vi.waitFor(() => expect(root.querySelector('.xoffice-model form')).not.toBeNull());
     const separateTab = [...root.querySelectorAll<HTMLButtonElement>('.xoffice-model button')].find(
-      (b) => b.textContent === '单独配置',
+      (b) => b.textContent === '单独设置',
     )!;
     separateTab.click();
     await vi.waitFor(() => expect(root.querySelector('.xoffice-model input[type="url"]')).not.toBeNull());
@@ -164,7 +164,9 @@ describe('React OfficeWindow', () => {
     const events = new Map<string, (e: { payload: unknown }) => void>();
     tauri.listen.mockImplementation(async (event: string, fn: (e: { payload: unknown }) => void) => {
       events.set(event, fn);
-      return () => events.delete(event);
+      return () => {
+        if (events.get(event) === fn) events.delete(event);
+      };
     });
 
     const withReview = makeView({
@@ -215,7 +217,7 @@ describe('React OfficeWindow', () => {
     const preTexts = [...root.querySelectorAll('.xoffice-review-card pre')].map((el) => el.textContent).join('\n');
     expect(preTexts).toContain('"line": 42');
     const sessionAllowBtn = [...root.querySelectorAll<HTMLButtonElement>('.xoffice-review-card button')].find(
-      (b) => b.textContent === '本会话允许',
+      (b) => b.textContent === '这次对话里都允许',
     )!;
     expect(sessionAllowBtn.disabled).toBe(true);
 
@@ -227,6 +229,8 @@ describe('React OfficeWindow', () => {
     const qSubmitBtn = root.querySelector<HTMLButtonElement>('form.xoffice-review-card button[type="submit"]')!;
     await vi.waitFor(() => {
       expect(tauri.invoke).toHaveBeenCalledWith('office_approve', { id: 'perm-1', action: 'allow' });
+      // 点过的卡片马上收起来，不等后台推送
+      expect(root.textContent).not.toContain('写入 README.md');
       expect(qSubmitBtn.disabled).toBe(false);
     });
 
@@ -247,7 +251,7 @@ describe('React OfficeWindow', () => {
     // 推送比当前 revision=20 更旧的 revision=5，状态必须保持不受污染
     events.get('office-update')?.({ payload: makeView({ revision: 5, problem: 'stale error' }) });
     expect(root.querySelector('[role="alert"]')).toBeNull();
-    expect(root.textContent).toContain('写入 README.md');
+    expect(root.textContent).not.toContain('stale error');
 
     unmount();
     root.remove();
@@ -305,7 +309,7 @@ describe('React OfficeWindow', () => {
     });
 
     // 即使 session 为 null 但 connected=true，输入框直接可用；Shift+Enter 不发送，Enter 直接发送
-    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]')!;
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]')!;
     expect(textarea.disabled).toBe(false);
     setControlValue(textarea, '写一个 800 字文档');
 
@@ -356,9 +360,9 @@ describe('React OfficeWindow', () => {
     const organizeBtn = root.querySelector<HTMLButtonElement>('[data-office-template="整理杂乱文件"]')!;
     organizeBtn.click();
 
-    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="办公任务"]')!;
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="要小黑做的事"]')!;
     await vi.waitFor(() => {
-      expect(textarea.value).toContain('列出当前工作目录的文件结构');
+      expect(textarea.value).toContain('列出这个文件夹里有哪些文件');
       expect(document.activeElement).toBe(textarea);
     });
     expect(tauri.invoke).not.toHaveBeenCalledWith('office_send', expect.anything());
@@ -399,7 +403,7 @@ describe('React OfficeWindow', () => {
       expect(root.querySelector('[data-action="empty-pick-folder"]')).not.toBeNull();
     });
     expect(root.querySelector('[data-ui="office-templates"]')).toBeNull();
-    expect(root.textContent).toContain('常用场景');
+    expect(root.textContent).toContain('比如：整理下载文件夹');
 
     unmount();
     root.remove();

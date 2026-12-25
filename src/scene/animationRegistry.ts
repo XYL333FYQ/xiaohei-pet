@@ -15,6 +15,12 @@ export interface VrmaClipDefinition {
   fadeOutSec: number;
   /** Whether to anchor the ankles to floor height during playback. */
   groundFoot: boolean;
+  /** 允许手停在脸前（例如打哈欠捂嘴）。默认 false：手会被自动压到下巴以下，避免挡脸。 */
+  handsNearFace?: boolean;
+  /** 动捕里身体往上离地的那段放大几倍（原片只跳起一两个像素，看不出在跳） */
+  liftScale?: number;
+  /** 按骨骼收紧身体前后左右的倾斜上限（弧度），覆盖默认值。例如伸懒腰时头别仰太多、露出下巴底。 */
+  swingLimits?: Partial<Record<string, number>>;
   sourceKind?: VrmaSourceKind;
   license: string;
   source: string;
@@ -125,6 +131,8 @@ export const BUILTIN_VRMA_CLIPS: readonly VrmaClipDefinition[] = [
     license: 'MIT',
     source: 'https://github.com/tk256ailab/vrm-viewer',
     description: '舒展筋骨、放松深呼吸',
+    // 原动作仰头太多，正面看只剩下巴底和脖子，脸被挡住
+    swingLimits: { head: 0.12, neck: 0.1 },
   }),
   def({
     id: 'sleepy',
@@ -137,6 +145,7 @@ export const BUILTIN_VRMA_CLIPS: readonly VrmaClipDefinition[] = [
     license: 'MIT',
     source: 'https://github.com/tk256ailab/vrm-viewer',
     description: '犯困晃头打盹循环',
+    handsNearFace: true,
   }),
   def({
     id: 'look_around',
@@ -207,6 +216,7 @@ export const BUILTIN_VRMA_CLIPS: readonly VrmaClipDefinition[] = [
     fadeInSec: 0.25,
     fadeOutSec: 0.32,
     groundFoot: false,
+    liftScale: 2.4,
     license: 'MIT',
     source: 'https://github.com/tk256ailab/vrm-viewer',
     description: '兴奋轻跳欢呼',
@@ -229,12 +239,12 @@ export const BUILTIN_VRMA_IDS: ReadonlySet<string> = new Set(
 export const BASE_ANIM_TO_VRMA: Readonly<Partial<Record<BaseAnimType, string>>> = {
   idle: 'idle',
   walk: 'walk',
-  stretch: 'relax',
   sleep: 'sleepy',
-  thinking: 'thinking',
+  // 伸懒腰和思考用程序化姿势：relax 动捕的手臂平举像 T 字，thinking 动捕是双手抱胸，
+  // 都不像“伸懒腰”和“托腮想事情”
 };
 
-export const PRELOAD_VRMA_IDS = ['idle', 'walk', 'thinking'] as const;
+export const PRELOAD_VRMA_IDS = ['idle', 'walk'] as const;
 
 export function getVrmaClip(id: string): VrmaClipDefinition | undefined {
   return registry.get(id);

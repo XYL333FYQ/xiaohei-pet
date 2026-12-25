@@ -32,7 +32,13 @@ function ensureCapsuleStyles(): void {
       animation: xhCapsuleBounce 210ms cubic-bezier(0.22, 1.25, 0.36, 1);
       white-space: nowrap;
       overflow: hidden;
+    }
+    /* 胶囊是 flex 容器，省略号要加在文字这一格上，否则长文字被硬切、没有“…” */
+    .xh-status-capsule-label {
+      min-width: 0;
+      overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .xh-status-capsule-dot {
       width: 6px;
@@ -52,6 +58,11 @@ function ensureCapsuleStyles(): void {
         background: #0a84ff;
       }
     }
+    @media (prefers-reduced-motion: reduce) {
+      .xh-status-capsule {
+        animation: none;
+      }
+    }
     @keyframes xhCapsuleBounce {
       from {
         opacity: 0;
@@ -66,6 +77,12 @@ function ensureCapsuleStyles(): void {
   document.head.appendChild(style);
 }
 
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 /**
  * 承接“你好呀 / 好舒服 / 思考中…”等短状态提示的 Apple 磨砂圆角小胶囊，
  * 取代原本硬直角的 3D 黄底黑字木牌。
@@ -76,6 +93,9 @@ export class PetStatusCapsule {
   private text: string | undefined;
   private lastX = Number.NaN;
   private lastY = Number.NaN;
+  /** 胶囊宽度只随文字和窗口宽度变；缓存起来，免得每帧 getBoundingClientRect 强制重排 */
+  private measuredWidth = 0;
+  private measuredForVw = 0;
   private disposed = false;
 
   constructor(root: HTMLElement) {
@@ -91,6 +111,7 @@ export class PetStatusCapsule {
     dot.setAttribute('aria-hidden', 'true');
 
     this.labelEl = document.createElement('span');
+    this.labelEl.className = 'xh-status-capsule-label';
     this.el.append(dot, this.labelEl);
     root.appendChild(this.el);
   }
@@ -100,6 +121,7 @@ export class PetStatusCapsule {
     const normalized = text?.trim() || undefined;
     if (this.text === normalized) return;
     this.text = normalized;
+    this.measuredWidth = 0;
     if (!normalized) {
       this.el.style.display = 'none';
       this.labelEl.textContent = '';
@@ -108,9 +130,10 @@ export class PetStatusCapsule {
       return;
     }
     this.labelEl.textContent = normalized;
-    // 重播入场弹性动效
-    this.el.style.animation = 'none';
     this.el.style.display = 'inline-flex';
+    // 重播入场动效；系统设置了“减少动画”时不播
+    if (prefersReducedMotion()) return;
+    this.el.style.animation = 'none';
     void this.el.offsetWidth;
     this.el.style.animation = '';
   }
@@ -134,7 +157,16 @@ export class PetStatusCapsule {
       }
     }
 
-    const clampedX = Math.round(Math.min(Math.max(76, anchorX), vw - 76));
+    // 胶囊以 anchorX 为中心；按它实际宽度的一半夹在窗口里，长文字靠边时也不会被窗口切掉一截
+    if (this.measuredWidth <= 0 || this.measuredForVw !== vw) {
+      this.measuredWidth = this.el.getBoundingClientRect().width;
+      this.measuredForVw = vw;
+    }
+    const measured = this.measuredWidth;
+    const halfW = measured > 0 ? Math.min(measured, vw - 16) / 2 : 76;
+    const minX = 8 + halfW;
+    const maxX = Math.max(minX, vw - 8 - halfW);
+    const clampedX = Math.round(Math.min(Math.max(minX, anchorX), maxX));
     const clampedY = Math.round(Math.min(Math.max(10, anchorY), vh - 36));
     if (clampedX === this.lastX && clampedY === this.lastY) return;
     this.lastX = clampedX;

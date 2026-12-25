@@ -19,7 +19,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 9
+          version: 10.28.0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -54,3 +54,34 @@ jobs:
 
       - name: Cargo unit tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+  # 整理文件的 agent 流程：真的 Crush + 本机假模型接口（不需要 Key，不访问外网模型）
+  agent-sidecar:
+    name: Agent mode end-to-end (real Crush, loopback mock model)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Placeholder frontend bundle
+        run: mkdir dist
+
+      - name: Download and verify the pinned Crush binary
+        run: node scripts/prepare-crush.mjs
+
+      - name: Agent sidecar integration tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml _tests -- --ignored --skip live_tests --test-threads=1 --nocapture

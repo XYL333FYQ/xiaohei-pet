@@ -1,7 +1,7 @@
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HistoryDrawer, SettingsSheet, WatchSheet } from '../src/ui/ChatPanels';
+import { HistoryDrawer, ReminderSheet, SettingsSheet, WatchSheet } from '../src/ui/ChatPanels';
 import { TTS_STORAGE_KEY } from '../src/scene/tts';
 
 const tauri = vi.hoisted(() => ({
@@ -156,6 +156,71 @@ describe('ChatPanels modules', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('WatchSheet says screenshots go to the cloud and will not start without a key', () => {
+    tauri.invoke.mockResolvedValue([]);
+    const onOpenCloudSettings = vi.fn();
+    const props = {
+      open: true,
+      presence: { focus: 'auto' as const, quiet: false, watch: 'off' as const, scope: 'window' as const, target: '', reason: '', epoch: 0 },
+      onClose: vi.fn(),
+      onPresenceUpdate: vi.fn(),
+      onOpenCloudSettings,
+    };
+    const host = mount(React.createElement(WatchSheet, { ...props, cloudReady: false }));
+
+    const note = host.querySelector('[data-field="watch-privacy"]');
+    expect(note?.textContent).toContain('发给你在设置里连接的云端模型');
+    expect(note?.textContent).toContain('网银');
+    const start = host.querySelector<HTMLButtonElement>('[data-watch="start"]')!;
+    expect(start.disabled).toBe(true);
+    expect(host.querySelector('[data-field="watch-needs-key"]')?.textContent).toContain('先在「设置 → 模型」填好 API Key');
+    React.act(() => {
+      host.querySelector<HTMLButtonElement>('[data-action="watch-connect-cloud"]')!.click();
+    });
+    expect(onOpenCloudSettings).toHaveBeenCalledTimes(1);
+
+    React.act(() => {
+      root!.render(React.createElement(WatchSheet, { ...props, cloudReady: true }));
+    });
+    expect(host.querySelector<HTMLButtonElement>('[data-watch="start"]')!.disabled).toBe(false);
+    expect(host.querySelector('[data-field="watch-needs-key"]')).toBeNull();
+    expect(host.querySelector('[data-field="watch-privacy"]')).not.toBeNull();
+  });
+
+  it('ReminderSheet sends a checked reminder to Xiaohei, lists what is waiting and can cancel it', async () => {
+    let onChanged: ((e: { payload: unknown }) => void) | undefined;
+    tauri.listen.mockImplementation(async (name: string, handler: (e: { payload: unknown }) => void) => {
+      if (name === 'evt_reminders_changed') onChanged = handler;
+      return () => {};
+    });
+    tauri.emit.mockClear();
+    const host = mount(React.createElement(ReminderSheet, { open: true, onClose: vi.fn() }));
+    await vi.waitFor(() => expect(tauri.emit).toHaveBeenCalledWith('evt_reminders_request'));
+
+    const label = host.querySelector<HTMLInputElement>('[data-field="reminder-label"]')!;
+    React.act(() => setInputValue(label, '喝水'));
+    React.act(() => host.querySelector<HTMLButtonElement>('[data-preset="25"]')!.click());
+    await React.act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-action="reminder-add"]')!.click();
+    });
+    expect(tauri.emit).toHaveBeenCalledWith('evt_reminder_add', { label: '喝水', minutes: 25 });
+    await vi.waitFor(() =>
+      expect(host.querySelector('[data-field="reminder-status"]')?.textContent).toContain('25 分钟后小黑提醒你“喝水”'),
+    );
+
+    // 分钟数填错时不能提交
+    const minutes = host.querySelector<HTMLInputElement>('[data-field="reminder-minutes"]')!;
+    React.act(() => setInputValue(minutes, '0'));
+    expect(host.querySelector<HTMLButtonElement>('[data-action="reminder-add"]')!.disabled).toBe(true);
+
+    React.act(() => onChanged?.({ payload: [{ id: 'rem-1', label: '喝水', minutesLeft: 25 }] }));
+    const row = host.querySelector('[data-reminder="rem-1"]')!;
+    expect(row.textContent).toContain('还有 25 分钟');
+    React.act(() => row.querySelector<HTMLButtonElement>('[data-action="reminder-cancel"]')!.click());
+    expect(tauri.emit).toHaveBeenCalledWith('evt_reminder_cancel', { id: 'rem-1' });
+    tauri.listen.mockResolvedValue(() => {});
+  });
+
   it('SettingsSheet renders default-off TTS toggle and emits preview event for custom animation', async () => {
     tauri.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'cmd_get_autostart') return false;
@@ -203,6 +268,10 @@ describe('ChatPanels modules', () => {
       }),
     );
 
+    // 角色大小滑块只到 145%：再往上窗口装不下，以前拖到 250% 看起来和 145% 一样大
+    const scaleSlider = host.querySelector<HTMLInputElement>('input[data-field="scale"]');
+    expect(scaleSlider?.max).toBe('1.45');
+
     const ttsToggle = host.querySelector<HTMLInputElement>('input[data-field="tts-enabled"]')!;
     expect(ttsToggle).not.toBeNull();
     expect(ttsToggle.disabled).toBe(false);
@@ -224,8 +293,73 @@ describe('ChatPanels modules', () => {
     expect(tauri.emit).toHaveBeenCalledWith('evt_preview_animation', { clipId: 'happy_hop' });
   });
 
+  it('SettingsSheet memory page shows the count and warns before the 300 cap drops old memories', async () => {
+    const full = Array.from({ length: 285 }, (_, i) => ({ id: i + 1, text: `记忆 ${i + 1}` }));
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_get_autostart') return false;
+      if (cmd === 'cmd_presence_status') return { quiet: false, watch: 'off', focus: 'auto' };
+      if (cmd === 'cmd_get_settings') return { humanoid_variant: 'black', fullscreen_mode: 'hide', pet_scale: 1 };
+      if (cmd === 'cmd_chat_memories') return full;
+      return [];
+    });
+
+    const host = mount(
+      React.createElement(SettingsSheet, {
+        open: true,
+        activeTab: 'memory',
+        onTabChange: vi.fn(),
+        cloud: { chat_configured: true, model: 'deepseek-flash', base_url: 'https://api.deepseek.com' },
+        onCloudChange: vi.fn(),
+        presence: { quiet: false, watch: 'off', focus: 'auto', scope: 'window', target: '', reason: '', epoch: 1 },
+        onPresenceUpdate: vi.fn(),
+        shortcuts: {},
+        onShortcutsUpdate: vi.fn(),
+        memoryRefreshToken: 0,
+        onClose: vi.fn(),
+        onOpenOnboarding: vi.fn(),
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-field="memory-capacity"]')?.textContent).toContain('已记住 285 / 300 条');
+    });
+    const warning = host.querySelector('[data-field="memory-full-warning"]');
+    expect(warning?.textContent).toContain('记忆快满了');
+    expect(warning?.textContent).toContain('你亲手添加或改过的会留到最后');
+  });
+
+  it('SettingsSheet sound toggle description names every interaction sound, including the bonk', async () => {
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_get_autostart') return false;
+      if (cmd === 'cmd_get_settings') return { humanoid_variant: 'black', fullscreen_mode: 'hide', pet_scale: 1 };
+      return [];
+    });
+    const host = mount(
+      React.createElement(SettingsSheet, {
+        open: true,
+        activeTab: 'general',
+        onTabChange: vi.fn(),
+        cloud: { chat_configured: false, model: 'deepseek-flash', base_url: 'https://api.deepseek.com' },
+        onCloudChange: vi.fn(),
+        presence: { quiet: false, watch: 'off', focus: 'auto', scope: 'window', target: '', reason: '', epoch: 1 },
+        onPresenceUpdate: vi.fn(),
+        shortcuts: {},
+        onShortcutsUpdate: vi.fn(),
+        memoryRefreshToken: 0,
+        onClose: vi.fn(),
+        onOpenOnboarding: vi.fn(),
+      }),
+    );
+    expect(host.textContent).toContain('摔晕时的“咚”');
+    expect(host.textContent).toContain('打招呼、摸头、传送门、摔晕时的“咚”时播放很轻的短音效');
+  });
+
   it('SettingsSheet supports behavior presets and fine-grained desktop freedom controls', async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    let saved: Record<string, unknown> = {
+      humanoid_variant: 'black', fullscreen_mode: 'hide', pet_scale: 1,
+      roam_range: 'normal', roam_frequency: 'medium', window_interaction: true,
+    };
     tauri.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'cmd_get_autostart') return false;
       if (cmd === 'cmd_presence_status') return { quiet: false, watch: 'off', focus: 'auto' };
@@ -241,12 +375,9 @@ describe('ChatPanels modules', () => {
         };
       }
       if (cmd === 'cmd_save_settings') {
-        return {
-          humanoid_variant: 'black',
-          fullscreen_mode: 'hide',
-          pet_scale: 1,
-          ...(args?.settings as Record<string, unknown>),
-        };
+        // 和真后端一样：返回合并后的完整设置
+        saved = { ...saved, ...(args?.settings as Record<string, unknown>) };
+        return saved;
       }
       return [];
     });
@@ -289,7 +420,15 @@ describe('ChatPanels modules', () => {
       settings: { roam_range: 'wide', roam_frequency: 'high', window_interaction: true },
     });
 
-    // 关闭“爬上/跳上桌面窗口”开关，状态应切换为自定义
+    // 选了预设时三个细项收起来，点“自定义”才展开
+    expect(host.querySelector('[data-section="behavior-custom"]')).toBeNull();
+    await React.act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-action="toggle-custom-behavior"]')!.click();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-section="behavior-custom"]')).not.toBeNull();
+
+    // 关闭“爬到窗口上坐着”开关，状态应切换为自定义
     const winSwitch = host.querySelector<HTMLInputElement>('input[data-field="window-interaction"]')!;
     await React.act(async () => {
       winSwitch.click();
@@ -299,7 +438,9 @@ describe('ChatPanels modules', () => {
       settings: { window_interaction: false },
     });
     await vi.waitFor(() => {
-      expect(freedomSection.textContent).toContain('自定义');
+      expect(freedomSection.textContent).toContain('自定义（正在使用）');
     });
+    // 预设只管走动，不再顺带改“陪伴”页的说话节奏
+    expect(window.localStorage.getItem('xiaohei.companion.v1')).toBeNull();
   });
 });

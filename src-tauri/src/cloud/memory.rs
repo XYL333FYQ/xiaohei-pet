@@ -129,11 +129,14 @@ pub(super) fn evict_memories_if_needed(db: &Connection, incoming: usize) -> rusq
     let target_total = current + incoming as i64;
     if target_total > cap {
         let excess = target_total - cap;
+        // 用户亲手写/改过的记忆（origin='manual'）最后才动：先淘汰小黑自己从聊天里记下的，
+        // 同一类里再按重要度、最近使用、命中次数排。
         db.execute(
             "DELETE FROM memories
              WHERE id IN (
                SELECT id FROM memories
-               ORDER BY importance ASC, last_used_at ASC, hit_count ASC, updated_at ASC, id ASC
+               ORDER BY CASE origin WHEN 'manual' THEN 1 ELSE 0 END ASC,
+                        importance ASC, last_used_at ASC, hit_count ASC, updated_at ASC, id ASC
                LIMIT ?1
              )",
             [excess],
@@ -193,6 +196,44 @@ pub(super) fn store_memory_with_meta(
             })
         },
     )
+}
+
+/// 用户在设置里改一条记忆。改成和另一条一模一样的文字时给出明白的提示，
+/// 而不是笼统的“无法读写聊天记录”。
+pub(super) fn update_memory_text(db: &Connection, id: i64, text: &str) -> Result<Memory, String> {
+    let duplicate: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE text=?1 AND id<>?2)",
+            params![text, id],
+            |r| r.get(0),
+        )
+        .map_err(|_| "无法读取或写入小黑的聊天记录".to_string())?;
+    if duplicate {
+        return Err("已经有一条一模一样的记忆了".into());
+    }
+    let count = db
+        .execute(
+            "UPDATE memories SET text=?1,origin='manual',updated_at=unixepoch() WHERE id=?2",
+            params![text, id],
+        )
+        .map_err(|_| "无法读取或写入小黑的聊天记录".to_string())?;
+    if count == 0 {
+        return Err("这条记忆已经不存在".into());
+    }
+    db.query_row(
+        "SELECT id,text,category,importance,hit_count FROM memories WHERE id=?1",
+        [id],
+        |r| {
+            Ok(Memory {
+                id: r.get(0)?,
+                text: r.get(1)?,
+                category: r.get(2)?,
+                importance: r.get(3)?,
+                hit_count: r.get(4)?,
+            })
+        },
+    )
+    .map_err(|_| "无法读取或写入小黑的聊天记录".to_string())
 }
 
 #[cfg(test)]

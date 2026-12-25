@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { BoneController } from './boneController';
+import { BASE_ANIM_TO_VRMA } from './animationRegistry';
 import type { FormCoordinator } from './formCoordinator';
 import type { HeixiuEffect } from './heixiuEffect';
 import type {
@@ -28,6 +29,9 @@ export interface PetFSMDeps {
 
 const MAX_FRAME_DT = 0.1;
 const IDLE_THROTTLE_SEC = 10;
+const PETTING_SEC = 1.6;
+/** 待机、走路、打盹自带的片段；除此之外的片段在放，就是在跳舞或表演 */
+const BASE_CLIP_IDS = new Set(Object.values(BASE_ANIM_TO_VRMA));
 const RAPID_CLICK_WINDOW_MS = 1400;
 const RAPID_CLICK_THRESHOLD = 4;
 const DEFAULT_VIEWPORT_W = 1280;
@@ -63,6 +67,52 @@ export function computeTargetFps(
     return 24;
   }
   return 60;
+}
+
+/**
+ * 定时器提前多少毫秒醒来、再交给 rAF 对齐下一次垂直同步。
+ * 要比 Windows 定时器的误差大：WebView2 用电池时不开高精度定时器，setTimeout 按 15.6ms 一跳，
+ * 最多晚到 15.6ms；提前量比这小的话，待机那一帧会错过垂直同步、晚一个刷新周期，呼吸动作一卡一卡的。
+ */
+export const RAF_WAKE_LEAD_MS = 20;
+
+/**
+ * 渲染完一帧后，离下一帧还有多久才需要 rAF。
+ * 24 FPS 待机时一帧要等约 42ms：一直挂着 rAF 的话，60Hz 屏每渲染一帧要空醒 2~3 次、
+ * 144Hz 屏要空醒 5~6 次（每次都让合成器跑一轮），整天待机就是白白耗电。
+ * 还早就先用定时器睡到“下一帧前 RAF_WAKE_LEAD_MS”，再交给 rAF；快到点（60 FPS）直接 rAF。
+ * 返回 0 表示直接请求 rAF。
+ */
+export function computeFrameWakeDelayMs(nowMs: number, nextFrameMs: number): number {
+  const wait = nextFrameMs - nowMs;
+  if (!Number.isFinite(wait) || wait <= RAF_WAKE_LEAD_MS + 8) return 0;
+  return Math.floor(wait - RAF_WAKE_LEAD_MS);
+}
+
+/**
+ * 这一帧要不要先跳过（还没到出帧时间）。
+ * 用“上一帧 + 当前帧间隔”和排好的下一帧取早的：待机 24 FPS 排到 42ms 后，
+ * 这时用户一碰（拖动、说话、动作）目标变成 60 FPS，就按 60 FPS 的节奏马上出帧，不再干等完那 42ms。
+ */
+export function shouldSkipFrame(
+  nowMs: number,
+  lastRenderMs: number | null,
+  nextFrameMs: number,
+  intervalMs: number
+): boolean {
+  if (lastRenderMs === null) return false;
+  return nowMs + 0.75 < Math.min(nextFrameMs, lastRenderMs + intervalMs);
+}
+
+/** 出完一帧后排下一帧：小数帧间隔跨刷新周期累计（60Hz 上跑 24 FPS），落后太多或提前出帧时从现在重排 */
+export function advanceNextFrameMs(
+  nowMs: number,
+  lastRenderMs: number | null,
+  nextFrameMs: number,
+  intervalMs: number
+): number {
+  if (lastRenderMs === null || nowMs - nextFrameMs > intervalMs) return nowMs + intervalMs;
+  return Math.min(nextFrameMs + intervalMs, nowMs + intervalMs);
 }
 
 /**
@@ -142,6 +192,30 @@ export function projectScreenHitbox(
 /**
  * 沿相机射线将屏幕 NDC 坐标反投影到世界平面 `z = 0`。
  */
+/**
+ * 舞台绕自身原点（脚底）转 theta 时，算出新的原点位置，让 pivot 这个点看起来没动。
+ * 用在拖拽摆动上：鼠标抓住的位置当支点，身体绕着手摆，而不是绕脚转、让抓住的地方滑走。
+ * 坐标在 z=0 平面上，y 向上，theta 逆时针为正。
+ */
+export function pivotStageOrigin(
+  origin: { x: number; y: number },
+  pivot: { x: number; y: number },
+  theta: number,
+  target = new THREE.Vector3()
+): THREE.Vector3 {
+  const dx = origin.x - pivot.x;
+  const dy = origin.y - pivot.y;
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+  return target.set(pivot.x + c * dx - s * dy, pivot.y + s * dx + c * dy, 0);
+}
+
+const unprojectOrigin = new THREE.Vector3();
+const unprojectDir = new THREE.Vector3();
+
+/**
+ * 把屏幕 NDC 坐标沿相机射线投到 z=0 平面。每帧都会调用，所以复用临时向量、不分配内存。
+ */
 export function unprojectNdcToZ0(
   ndcX: number,
   ndcY: number,
@@ -149,14 +223,19 @@ export function unprojectNdcToZ0(
   target = new THREE.Vector3()
 ): THREE.Vector3 {
   camera.updateMatrixWorld();
-  const origin = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
-  const point = new THREE.Vector3(ndcX, ndcY, 0.5).unproject(camera);
-  const dir = point.sub(origin);
-  if (Math.abs(dir.z) < 1e-6) {
+  const origin = unprojectOrigin.setFromMatrixPosition(camera.matrixWorld);
+  const point = unprojectDir.set(ndcX, ndcY, 0.5).unproject(camera);
+  const dz = point.z - origin.z;
+  if (Math.abs(dz) < 1e-6) {
+    // 射线和平面平行（正交相机侧视等极端情况）：直接取该点在平面上的投影
     return target.set(point.x, point.y, 0);
   }
-  const t = -origin.z / dir.z;
-  return target.copy(origin).addScaledVector(dir, t).setZ(0);
+  const t = -origin.z / dz;
+  return target.set(
+    origin.x + (point.x - origin.x) * t,
+    origin.y + (point.y - origin.y) * t,
+    0
+  );
 }
 
 /**
@@ -287,6 +366,7 @@ export class PetFSM {
   private setBaseAnimSafe(anim: BaseAnimType): void {
     const prev = this.baseAnim;
     this.baseAnim = anim;
+    if (prev === 'sleep' && anim !== 'sleep') this.boneController.clearFlash();
     if (!this.motionAnimation) this.formCoordinator.getAdapter()?.setBaseAnim(anim);
     if (!this.externalPoseActive && !this.thinkingActive && this.state === 'idle') {
       if (anim === 'sleep' && prev !== 'sleep') {
@@ -384,6 +464,11 @@ export class PetFSM {
   setDesktopAnimation(anim?: BaseAnimType): void {
     if (this.motionAnimation === anim) return;
     this.motionAnimation = anim;
+    if (anim === 'drag') {
+      // 正摸着头就被拎起来：享受的表情和“好舒服”马上收掉，不能一边吃惊一边挂着
+      if (this.state === 'petting') this.finishReaction();
+      this.boneController.clearFlash();
+    }
     this.formCoordinator.getAdapter()?.setBaseAnim(anim ?? this.baseAnim);
     this.notifyActivity();
   }
@@ -397,6 +482,7 @@ export class PetFSM {
     if (active) {
       this.idleSec = 0;
       this.boneController.clearGaze();
+      this.boneController.clearFlash();
     }
   }
 
@@ -481,14 +567,28 @@ export class PetFSM {
     this.screenY = clampFinite(screenY, 0, this.viewportHeight, this.groundY);
   }
 
+  /** 正在说话、跳舞、演动作（导演安排的，或设置里点的预览） */
+  private isPerforming(): boolean {
+    if (this.externalPoseActive) return true;
+    if (this.state !== 'idle') return false;
+    const clip = this.formCoordinator.getAdapter()?.getActiveClip?.();
+    return Boolean(clip && !BASE_CLIP_IDS.has(clip));
+  }
+
   onPetHead(): void {
     if (this.disposed || this.thinkingActive) {
       return;
     }
     this.idleSec = 0;
+    if (this.isPerforming() || this.baseAnim === 'sleep') {
+      // 舞照跳、觉照睡，只眯眼、抖耳朵、冒爱心；动作、姿势和它举的牌子都不碰
+      this.onSound?.('pet');
+      this.boneController.flashExpression('happy_squint', 'twitch', PETTING_SEC);
+      return;
+    }
     this.heixiu.setSignText('好舒服');
     this.state = 'petting';
-    this.stateTimer = 1.6;
+    this.stateTimer = PETTING_SEC;
     this.onSound?.('pet');
 
     const keepAnim: BaseAnimType = this.baseAnim === 'sit' ? 'sit' : 'idle';
@@ -503,11 +603,21 @@ export class PetFSM {
     });
   }
 
+  /** 清空连点计数，让紧接着的点击不会凑满 4 下触发“吓了一跳”。 */
+  resetClickStreak(): void {
+    this.clickTimestamps = [];
+  }
+
   onClick(timestampMs?: number): void {
     if (this.disposed) {
       return;
     }
     this.idleSec = 0;
+    // 思考中点它不打招呼：不然“思考中…”的牌子和姿势会被换掉，看着像没在想了（双击开聊天不受影响）
+    if (this.thinkingActive) {
+      this.clickTimestamps = [];
+      return;
+    }
 
     const now =
       timestampMs !== undefined && Number.isFinite(timestampMs)
@@ -592,6 +702,15 @@ export class PetFSM {
     }
   }
 
+  /** 摸头、打招呼这些反应演完：原来坐着的继续坐着（和菜单里“起来走走”对得上），别的回到站着 */
+  private finishReaction(): void {
+    this.state = 'idle';
+    this.setBaseAnimSafe(this.cornerMini || this.baseAnim === 'sit' ? 'sit' : 'idle');
+    this.boneController.setTargetPose(undefined);
+    this.formCoordinator.getAdapter()?.stopClip?.();
+    this.heixiu.setSignText(undefined);
+  }
+
   step(rawDt: number): void {
     if (
       this.disposed ||
@@ -625,14 +744,7 @@ export class PetFSM {
       case 'startled':
       case 'ai_action': {
         this.stateTimer -= dt;
-        if (this.stateTimer <= 0) {
-          this.state = 'idle';
-          this.setBaseAnimSafe(this.cornerMini ? 'sit' : 'idle');
-          this.boneController.setTargetPose(undefined);
-          this.formCoordinator.getAdapter()?.stopClip?.();
-          this.formCoordinator.getAdapter()?.setSpeechActive(false);
-          this.heixiu.setSignText(undefined);
-        }
+        if (this.stateTimer <= 0) this.finishReaction();
         break;
       }
       case 'idle':
@@ -670,9 +782,15 @@ export interface PetPointerControllerOptions {
   onNativeDrag?: (x: number, y: number) => void;
   onPetPointerDown?: () => void;
   onPetDoubleClick?: () => void;
+  /** 认出双击后再等多久才开聊天，期间来第 3 下就当成连点逗小黑，不开窗。 */
   doubleClickDelayMs?: number;
+  /** 两下点击最多隔多久算双击，默认 500 毫秒（Windows 默认值），启动后会换成系统里设的值。 */
+  doubleClickWindowMs?: number;
   now?: () => number;
 }
+
+export const DEFAULT_DOUBLE_CLICK_WINDOW_MS = 500;
+export const DEFAULT_DOUBLE_CLICK_CONFIRM_MS = 170;
 
 const DRAG_THRESHOLD_PX = 5;
 
@@ -692,6 +810,7 @@ export class PetPointerController {
   private readonly onPetPointerDown?: () => void;
   private readonly onPetDoubleClick?: () => void;
   private readonly doubleClickDelayMs: number;
+  private doubleClickWindowMs: number;
   private readonly now: () => number;
   private readonly ac = new AbortController();
 
@@ -723,7 +842,10 @@ export class PetPointerController {
     this.onNativeDrag = options.onNativeDrag;
     this.onPetPointerDown = options.onPetPointerDown;
     this.onPetDoubleClick = options.onPetDoubleClick;
-    this.doubleClickDelayMs = options.doubleClickDelayMs ?? 260;
+    this.doubleClickDelayMs = options.doubleClickDelayMs ?? DEFAULT_DOUBLE_CLICK_CONFIRM_MS;
+    this.doubleClickWindowMs = PetPointerController.sanitizeDoubleClickWindow(
+      options.doubleClickWindowMs ?? DEFAULT_DOUBLE_CLICK_WINDOW_MS
+    );
     this.now = options.now ?? (() => performance.now());
 
     this.domElement.addEventListener(
@@ -901,7 +1023,7 @@ export class PetPointerController {
       if (this.onPetDoubleClick) {
         const withinWindow =
           clickAt >= this.lastPetTapAt &&
-          clickAt - this.lastPetTapAt <= 320 &&
+          clickAt - this.lastPetTapAt <= this.doubleClickWindowMs &&
           Math.hypot(
             this.lastPointerX - this.lastPetTapX,
             this.lastPointerY - this.lastPetTapY
@@ -913,6 +1035,8 @@ export class PetPointerController {
           this.lastPetTapY = this.lastPointerY;
         } else if (withinWindow) {
           this.lastPetTapAt = Number.NEGATIVE_INFINITY;
+          // 双击是要开聊天，不算进“连点 4 下吓一跳”的次数
+          this.petFSM.resetClickStreak();
           if (this.doubleClickDelayMs <= 0) {
             this.onPetDoubleClick();
           } else {
@@ -933,6 +1057,20 @@ export class PetPointerController {
 
     this.pointerOnPet = false;
     this.pointerMoved = false;
+  }
+
+  /** 换成系统里设的双击速度（毫秒），限制在 200–900。 */
+  setDoubleClickWindowMs(ms: number): void {
+    this.doubleClickWindowMs = PetPointerController.sanitizeDoubleClickWindow(ms);
+  }
+
+  getDoubleClickWindowMs(): number {
+    return this.doubleClickWindowMs;
+  }
+
+  private static sanitizeDoubleClickWindow(ms: number): number {
+    if (!Number.isFinite(ms) || ms <= 0) return DEFAULT_DOUBLE_CLICK_WINDOW_MS;
+    return Math.min(900, Math.max(200, Math.round(ms)));
   }
 
   cancel(): void {

@@ -10,6 +10,11 @@ const WATCH_REACTION_MS = 2 * 60_000;
 
 const SIGNALS = ['music', 'focus', 'power', 'idle'] as const;
 export type CompanionSignal = typeof SIGNALS[number];
+/**
+ * 没设置过时默认用的信号：不含“前台应用与标题”。
+ * 窗口标题里常有文件名、网页标题、聊天对象，默认不发给云端，也不因切换窗口而开口。
+ */
+export const DEFAULT_SIGNALS: readonly CompanionSignal[] = ['music', 'power', 'idle'];
 
 export interface CompanionPreferences {
   mode: 'events' | 'occasional' | 'manual';
@@ -55,19 +60,22 @@ interface CompanionOptions {
   request?(context: PlanContext): Promise<AmbientReply>;
   capture?(): Promise<DesktopCapture | undefined>;
   onError?(error: unknown): void;
+  /** 陪看截了图、但发给云端失败时调用（Key 不对、没网、额度用完等），让小黑说一声，别悄悄没反应。 */
+  onWatchError?(error: unknown): void;
 }
 
 export function normalizeCompanionPreferences(value: unknown): CompanionPreferences {
   const data = value && typeof value === 'object' ? value as Partial<CompanionPreferences> : {};
   return {
-    mode: data.mode === 'events' || data.mode === 'occasional' ? data.mode : 'manual',
+    // 默认“有事回应”：开箱就会偶尔说句话；没填 Key 时云端请求直接空回，不会报错
+    mode: data.mode === 'manual' || data.mode === 'occasional' ? data.mode : 'events',
     capture: data.capture === 'events' || data.capture === 'continuous' ? data.capture : 'explicit',
     watching: false,
-    sharing: Array.isArray(data.sharing) ? SIGNALS.filter(key=>data.sharing?.includes(key)) : [...SIGNALS],
+    sharing: Array.isArray(data.sharing) ? SIGNALS.filter(key=>data.sharing?.includes(key)) : [...DEFAULT_SIGNALS],
     effects: data.effects === 'open' || data.effects === 'files' ? data.effects : 'performance',
     signals: Array.isArray(data.signals)
       ? SIGNALS.filter(signal => data.signals?.includes(signal))
-      : [...SIGNALS],
+      : [...DEFAULT_SIGNALS],
   };
 }
 
@@ -194,6 +202,9 @@ export class CompanionController {
   private checkTimers(): void {
     if (!this.allowed()) return;
     const now = Date.now();
+    // 系统时间被往回调过：下次开口的时间不能停在“未来”，不然会安静好几个小时
+    this.nextWatchReaction = Math.min(this.nextWatchReaction, now + WATCH_REACTION_MS);
+    this.nextQuietReaction = Math.min(this.nextQuietReaction, now + IDLE_REACTION_MS);
     if (this.presence.watch === 'active' && now >= this.nextWatchReaction) {
       this.nextWatchReaction = now + WATCH_REACTION_MS;
       this.enqueue('watch');
@@ -209,7 +220,7 @@ export class CompanionController {
     if (event !== 'watch') {
       const c=this.context;
       const signature=JSON.stringify([event,event==='music'?c?.track:event==='focus'?c?.app_name:event==='power'?[c?.charging,(c?.battery_percent??100)<=20]:null]);
-      for (const [key,at] of this.recent) if(now-at>300_000) this.recent.delete(key);
+      for (const [key,at] of this.recent) if(Math.abs(now-at)>300_000) this.recent.delete(key);
       if(this.recent.has(signature)) return;
       this.recent.set(signature,now);
     }
@@ -219,7 +230,7 @@ export class CompanionController {
 
   private schedule(): void {
     if (this.timeout !== undefined || this.waiting || !this.allowed() || this.events.size === 0) return;
-    const delay = Math.max(COALESCE_MS, this.previousSent + COOLDOWN_MS - Date.now());
+    const delay = Math.max(COALESCE_MS, Math.min(COOLDOWN_MS, this.previousSent + COOLDOWN_MS - Date.now()));
     this.timeout = window.setTimeout(() => {
       this.timeout = undefined;
       void this.flush();
@@ -237,7 +248,8 @@ export class CompanionController {
 
     const snapshot = this.context;
     const {epoch,watch}=this.presence;
-    const sharing=this.preferences.sharing ?? SIGNALS;
+    const sharing=this.preferences.sharing ?? DEFAULT_SIGNALS;
+    let sentFrame=false;
     try {
       const wantsFrame=keys.includes('watch') && watch==='active';
       const takeFrame=this.options.capture ?? (()=>invoke<DesktopCapture | undefined>('cmd_watch_frame',{epoch}));
@@ -259,6 +271,7 @@ export class CompanionController {
         ...(screenshot?{image:screenshot.image,watch_epoch:epoch,image_rect:{x:screenshot.x,y:screenshot.y,width:screenshot.width,height:screenshot.height}}:{}),
       };
       this.previousSent=Date.now();
+      sentFrame=Boolean(screenshot);
       const request = this.options.request ??
         (payload => invoke<AmbientReply>('cmd_ambient_plan', { context: payload }));
       const result = await request(context);
@@ -273,7 +286,10 @@ export class CompanionController {
         });
       }
     } catch (error) {
-      if (version === this.version && this.allowed()) this.options.onError?.(error);
+      if (version === this.version && this.allowed()) {
+        this.options.onError?.(error);
+        if (sentFrame) this.options.onWatchError?.(error);
+      }
     } finally {
       this.waiting = false;
       this.schedule();

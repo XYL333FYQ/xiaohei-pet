@@ -1,10 +1,14 @@
 use crate::desktop_world::{PatrolConfig, RoamFrequency, RoamRange};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 const MIN_PET_SCALE: f32 = 0.5;
-const MAX_PET_SCALE: f32 = 2.5;
+/// 小黑窗口是 360×440，145% 已经顶满；以前滑块能拉到 250%，但 145% 以上看起来一样大。
+const MAX_PET_SCALE: f32 = 1.45;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,9 +53,10 @@ impl Default for AppSettings {
             humanoid_variant: HumanoidVariant::Black,
             fullscreen_mode: FullscreenMode::Hide,
             pet_scale: 1.0,
-            roam_range: RoamRange::Normal,
-            roam_frequency: RoamFrequency::Medium,
-            window_interaction: true,
+            // 默认就是“安静伴读”：留在附近、2~4 分钟才动一次、不爬窗
+            roam_range: RoamRange::Compact,
+            roam_frequency: RoamFrequency::Low,
+            window_interaction: false,
         }
     }
 }
@@ -67,21 +72,82 @@ pub struct SettingsPatch {
     pub window_interaction: Option<bool>,
 }
 
+/// 设置读写失败给用户看的话；技术细节只打到日志里。
+fn settings_error(e: rusqlite::Error) -> String {
+    eprintln!("[settings] {e}");
+    if matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    ) {
+        "设置文件正忙，请稍后再试".into()
+    } else {
+        "设置没能保存或读取，请稍后再试".into()
+    }
+}
+
+/// 打开数据库；文件坏了（断电写了一半、被别的软件改过）就把它改名留底，换一份新的继续用。
+/// 不这样做的话，小黑会从此每次启动都直接退出，用户只能自己去找文件删。
+/// 只认“确实坏了”的错误码：被占用、没权限这类情况不动用户的文件。
+pub fn open_or_replace_broken<T>(
+    path: &Path,
+    open: impl Fn(&Path) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let error = match open(path) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    let broken = matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    );
+    if !broken || !set_aside(path) {
+        return Err(error);
+    }
+    eprintln!("[storage] {} 已损坏，改名留底后重新创建：{error}", path.display());
+    open(path)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// 把坏掉的数据库连同它的 -wal / -shm 一起改名；主文件改不动就算失败。
+fn set_aside(path: &Path) -> bool {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let backup = with_suffix(path, &format!(".broken-{stamp}"));
+    if std::fs::rename(path, &backup).is_err() {
+        return false;
+    }
+    for suffix in ["-wal", "-shm"] {
+        // 旧的 -wal 要是留在原地，会被当成新数据库的日志
+        let _ = std::fs::rename(with_suffix(path, suffix), with_suffix(&backup, suffix));
+    }
+    true
+}
+
 pub struct SettingsStore {
     conn: Mutex<Connection>,
 }
 
 impl SettingsStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
-        let conn =
-            Connection::open(path).map_err(|e| format!("failed to open settings db: {e}"))?;
-        conn.execute_batch(
-            "PRAGMA busy_timeout = 3000;
-             PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             DELETE FROM settings WHERE key IN ('form_mode', 'auto_return_delay_sec');",
-        )
-        .map_err(|e| format!("failed to initialize settings: {e}"))?;
+        let conn = open_or_replace_broken(path.as_ref(), |path| {
+            let conn = Connection::open(path)?;
+            conn.execute_batch(
+                "PRAGMA busy_timeout = 3000;
+                 PRAGMA journal_mode = WAL;
+                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 DELETE FROM settings WHERE key IN ('form_mode', 'auto_return_delay_sec');",
+            )?;
+            // 表头没坏、里面坏了的，要真读一遍才知道
+            Self::load(&conn)?;
+            Ok(conn)
+        })
+        .map_err(|e| format!("打不开小黑的设置文件：{e}"))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -109,8 +175,10 @@ impl SettingsStore {
                     }
                 }
                 ("roam_range", "compact") => result.roam_range = RoamRange::Compact,
+                ("roam_range", "normal") => result.roam_range = RoamRange::Normal,
                 ("roam_range", "wide") => result.roam_range = RoamRange::Wide,
                 ("roam_frequency", "low") => result.roam_frequency = RoamFrequency::Low,
+                ("roam_frequency", "medium") => result.roam_frequency = RoamFrequency::Medium,
                 ("roam_frequency", "high") => result.roam_frequency = RoamFrequency::High,
                 ("window_interaction", "false") => result.window_interaction = false,
                 ("window_interaction", "true") => result.window_interaction = true,
@@ -121,18 +189,19 @@ impl SettingsStore {
     }
 
     pub fn load_settings(&self) -> Result<AppSettings, String> {
-        let conn = self.conn.lock().map_err(|_| "settings lock poisoned")?;
-        Self::load(&conn).map_err(|e| e.to_string())
+        // 别的线程写设置时崩了也不要让设置从此再也读不出来：锁中毒时照样拿到连接
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Self::load(&conn).map_err(settings_error)
     }
 
     pub fn update(&self, patch: &SettingsPatch) -> Result<AppSettings, String> {
-        let mut conn = self.conn.lock().map_err(|_| "settings lock poisoned")?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction().map_err(settings_error)?;
         let write = |key: &str, value: &str| {
             tx.execute(
                 "INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 params![key, value],
-            ).map_err(|e| format!("failed to save {key}: {e}"))
+            ).map_err(settings_error)
         };
         if let Some(variant) = patch.humanoid_variant {
             write(
@@ -155,7 +224,7 @@ impl SettingsStore {
         }
         if let Some(scale) = patch.pet_scale {
             if !scale.is_finite() {
-                return Err("pet_scale must be finite".to_string());
+                return Err("角色大小的数值无效".to_string());
             }
             write(
                 "pet_scale",
@@ -185,8 +254,8 @@ impl SettingsStore {
         if let Some(interact) = patch.window_interaction {
             write("window_interaction", if interact { "true" } else { "false" })?;
         }
-        let settings = Self::load(&tx).map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+        let settings = Self::load(&tx).map_err(settings_error)?;
+        tx.commit().map_err(settings_error)?;
         Ok(settings)
     }
 }
@@ -235,6 +304,58 @@ mod tests {
     }
 
     #[test]
+    fn broken_database_files_are_kept_aside_and_the_pet_still_starts() {
+        let dir = std::env::temp_dir().join(format!("xiaohei-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("xiaohei.db");
+        let white = SettingsPatch {
+            humanoid_variant: Some(HumanoidVariant::White),
+            ..Default::default()
+        };
+        SettingsStore::open(&path).unwrap().update(&white).unwrap();
+        let healthy = std::fs::read(&path).unwrap();
+        let mut backups = 0;
+        for broken in [
+            // 断电只写了一半、整个文件被写成乱码、被清零
+            healthy[..healthy.len() / 2].to_vec(),
+            b"not a database".repeat(400),
+            vec![0; healthy.len()],
+        ] {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            std::fs::write(&path, &broken).unwrap();
+            let store = SettingsStore::open(&path).unwrap();
+            assert_eq!(store.load_settings().unwrap(), AppSettings::default());
+            // 换新以后照常能存
+            store.update(&white).unwrap();
+            drop(store);
+            let kept = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| {
+                    let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                    name.starts_with("xiaohei.db.broken-")
+                        && !name.ends_with("-wal")
+                        && !name.ends_with("-shm")
+                });
+            if let Some(kept) = kept {
+                assert_eq!(std::fs::read(kept).unwrap(), broken);
+                backups += 1;
+            }
+            let reopened = SettingsStore::open(&path).unwrap().load_settings().unwrap();
+            assert_eq!(reopened.humanoid_variant, HumanoidVariant::White);
+        }
+        assert_eq!(backups, 3);
+        // 好的文件不会被换掉：重新打开后没有多出留底文件
+        let count = std::fs::read_dir(&dir).unwrap().count();
+        drop(SettingsStore::open(&path).unwrap());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), count);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn fresh_and_corrupt_settings_load_valid_defaults() {
         let store = SettingsStore::open(":memory:").unwrap();
         assert_eq!(
@@ -243,9 +364,9 @@ mod tests {
                 "humanoid_variant": "black",
                 "fullscreen_mode": "hide",
                 "pet_scale": 1.0,
-                "roam_range": "normal",
-                "roam_frequency": "medium",
-                "window_interaction": true,
+                "roam_range": "compact",
+                "roam_frequency": "low",
+                "window_interaction": false,
             })
         );
         store.conn.lock().unwrap().execute_batch("INSERT INTO settings VALUES ('humanoid_variant','blue'),('pet_scale','NaN'),('fullscreen_mode','zoom'),('roam_range','galaxy'),('roam_frequency','turbo'),('window_interaction','maybe')").unwrap();
@@ -276,7 +397,7 @@ mod tests {
             AppSettings {
                 humanoid_variant: HumanoidVariant::White,
                 fullscreen_mode: FullscreenMode::Keep,
-                pet_scale: 2.5,
+                pet_scale: 1.45,
                 roam_range: RoamRange::Wide,
                 roam_frequency: RoamFrequency::High,
                 window_interaction: false,
@@ -292,6 +413,53 @@ mod tests {
                 .pet_scale,
             0.5
         );
+    }
+
+    #[test]
+    fn explicitly_saved_middle_values_survive_new_quiet_defaults() {
+        // 默认改成安静档后，以前主动选过“日常”档的人不能被悄悄改回安静
+        let store = SettingsStore::open(":memory:").unwrap();
+        let saved = store
+            .update(&SettingsPatch {
+                roam_range: Some(RoamRange::Normal),
+                roam_frequency: Some(RoamFrequency::Medium),
+                window_interaction: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(saved.roam_range, RoamRange::Normal);
+        assert_eq!(saved.roam_frequency, RoamFrequency::Medium);
+        assert!(saved.window_interaction);
+        assert_eq!(store.load_settings().unwrap(), saved);
+    }
+
+    #[test]
+    fn settings_keep_working_after_a_panic_while_saving_and_errors_are_chinese() {
+        let store = SettingsStore::open(":memory:").unwrap();
+        let poisoned = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _guard = store.conn.lock().unwrap();
+                    panic!("模拟写设置时崩溃");
+                })
+                .join()
+        });
+        assert!(poisoned.is_err() && store.conn.is_poisoned());
+        assert_eq!(store.load_settings().unwrap(), AppSettings::default());
+        let saved = store
+            .update(&SettingsPatch {
+                humanoid_variant: Some(HumanoidVariant::White),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(saved.humanoid_variant, HumanoidVariant::White);
+        let err = store
+            .update(&SettingsPatch {
+                pet_scale: Some(f32::INFINITY),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(!err.is_ascii(), "{err}");
     }
 
     #[test]
