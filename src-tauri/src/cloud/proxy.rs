@@ -43,7 +43,7 @@ fn wildcard(pattern: &str, host: &str) -> bool {
             rest = &rest[at + middle.len()..];
         }
     }
-    tail.map_or_else(|| rest.is_empty(), |last| rest.ends_with(last))
+    tail.map_or(rest.is_empty(), |last| rest.ends_with(last))
 }
 
 /// 「不使用代理」名单（ProxyOverride）：分号隔开，可以带 `*`，`<local>` 指不带点的主机名。
